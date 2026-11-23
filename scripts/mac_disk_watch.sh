@@ -44,7 +44,7 @@ case "$index" in
 esac
 
 level=healthy
-if [ "$spotlight" = read-only ] || [ "$spotlight" = disabled ] ||
+if [ "$spotlight" != writable ] ||
     [ "$bytes" -lt 45000000000 ] ||
     { [ "${previous%%:*}" = critical ] && [ "$bytes" -lt 50000000000 ]; }; then
     level=critical
