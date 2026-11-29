@@ -224,6 +224,15 @@ def expected_states(
     return expected
 
 
+def unreachable_lights(expected: dict[str, LightState], observed: dict[str, Any]) -> list[str]:
+    """Planned lights the bridge cannot talk to: unpowered at the wall, or out of range."""
+    return [
+        light_id
+        for light_id in expected
+        if light_id in observed and observed[light_id]["connectivity"] != "connected"
+    ]
+
+
 def readback_mismatches(expected: dict[str, LightState], observed: dict[str, Any]) -> list[str]:
     mismatches = []
     for light_id, desired in expected.items():

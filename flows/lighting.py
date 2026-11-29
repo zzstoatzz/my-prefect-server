@@ -4,24 +4,36 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 
 from mps.home_lighting import LightChange
-from mps.lighting import WindDownResult, apply_wind_down
+from mps.lighting import (
+    UNREACHABLE_STATE,
+    PlanResult,
+    WindDownResult,
+    apply_wind_down,
+    unreachable_notice,
+)
 from mps.wind_down import HOME_TIMEZONE, MAX_START_DELAY, WindDown, override_name
 from prefect import flow, task
 from prefect.concurrency.sync import concurrency
 from prefect.runtime import flow_run
+from prefect.states import Completed, State
 from prefect.variables import Variable
 
 
 @flow(name="lighting", timeout_seconds=300, log_prints=True, retries=0)
 def lighting(
     changes: list[LightChange] | None = None, wind_down: WindDown | None = None
-) -> int | WindDownResult | str:
+) -> int | WindDownResult | str | State:
     """Apply requested changes or hand off a gradual wind-down to Hue."""
     if (changes is None) == (wind_down is None):
         raise ValueError("Give exactly one of changes or wind_down")
     with concurrency("home-presence-writer", strict=True):
         if changes is not None:
-            return apply_changes(changes)
+            result = apply_changes(changes)
+            if result.unreachable:
+                return Completed(
+                    name=UNREACHABLE_STATE, message=unreachable_notice(result.unreachable)
+                )
+            return result.verified
         assert wind_down is not None
         return start_wind_down(wind_down)
 
@@ -43,9 +55,9 @@ def start_wind_down(plan: WindDown) -> WindDownResult | str:
 
 
 @task(retries=3, retry_delay_seconds=[2, 5, 10], retry_jitter_factor=1, persist_result=False)
-def apply_changes(changes: list[LightChange]) -> int:
+def apply_changes(changes: list[LightChange]) -> PlanResult:
     from mps.lighting import apply_changes as apply
 
-    verified_lights = asyncio.run(apply(changes))
-    print(f"verified {verified_lights} lights")
-    return verified_lights
+    result = asyncio.run(apply(changes))
+    print(f"verified {result.verified} lights; unreachable: {result.unreachable}")
+    return result

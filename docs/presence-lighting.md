@@ -17,8 +17,10 @@ in the private ATProto record, verifies the stored value, and applies the preset
 
 The entire plan and expected state are validated before writing. Commands to
 remaining lights continue if a bulb reports an error. Readback must verify every
-light before the persistent marker advances; failures are visible in Prefect
-and retry. A repeated state preserves manual lighting adjustments after a
+light the bridge can reach before the persistent marker advances; failures are
+visible in Prefect and retry. Lights the bridge cannot reach are reported by the
+`LightsUnreachable` state described in [lighting](lighting.md), and the marker
+advances, because the rest of the home did change. A repeated state preserves manual lighting adjustments after a
 successful application. An incomplete application retries the preset, so it can
 reapply settings to lights that already succeeded. Older reports cannot actuate.
 
@@ -30,8 +32,8 @@ away. Setting `apply_lighting=false` disables writes and returns the determinist
 policy decision. No LLM is needed for this fixed policy.
 
 A bulb that rejects a command logs `Command not confirmed: <tool> <light>:
-<the bridge's own error>`, and the run fails only if readback disagrees with
-the plan. Until 2026-09-28 the bridge's text was dropped (and the older
+<the bridge's own error>`, and the run fails only if a reachable light's
+readback disagrees with the plan. Until 2026-09-28 the bridge's text was dropped (and the older
 subprocess version surfaced only a truncated Rich traceback), so the 2026-09
 failures — bulbs switched off at the wall, Zigbee "communication issues" — were
 inferred by autofix rather than shown in the log.

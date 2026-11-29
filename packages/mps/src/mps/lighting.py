@@ -20,6 +20,7 @@ from mps.home_lighting import (
     lighting_calls,
     plan_changes,
     readback_mismatches,
+    unreachable_lights,
 )
 
 if TYPE_CHECKING:
@@ -34,6 +35,26 @@ class WindDownResult:
     accepted: list[str] = field(default_factory=list)
     unreachable: list[str] = field(default_factory=list)
     unconfirmed: list[str] = field(default_factory=list)
+
+
+UNREACHABLE_STATE = "LightsUnreachable"
+
+
+@dataclass
+class PlanResult:
+    verified: int
+    unreachable: list[str] = field(default_factory=list)
+
+
+def unreachable_notice(unreachable: list[str]) -> str:
+    """What the owner reads in the alert, so it says what to do."""
+    count = len(unreachable)
+    return (
+        f"{count} light{'s' if count != 1 else ''} did not respond: {', '.join(unreachable)}. "
+        "The bridge cannot reach them, which usually means a wall switch is off. "
+        "Every other light was set and verified. "
+        "Restore power and they follow the next lighting change."
+    )
 
 
 @asynccontextmanager
@@ -95,11 +116,11 @@ async def apply_wind_down(end: datetime, brightness: float) -> WindDownResult:
     return result
 
 
-async def apply_lighting(state: Literal["home", "away"]) -> int:
+async def apply_lighting(state: Literal["home", "away"]) -> PlanResult:
     return await apply_plan(partial(lighting_calls, state), needs_scenes=state == "home")
 
 
-async def apply_changes(changes: list[LightChange]) -> int:
+async def apply_changes(changes: list[LightChange]) -> PlanResult:
     return await apply_plan(
         partial(plan_changes, changes),
         needs_scenes=any(change.scene is not None for change in changes),
@@ -107,7 +128,8 @@ async def apply_changes(changes: list[LightChange]) -> int:
     )
 
 
-async def apply_plan(plan: Planner, *, needs_scenes: bool, every_light: bool = True) -> int:
+async def apply_plan(plan: Planner, *, needs_scenes: bool, every_light: bool = True) -> PlanResult:
+    """Unreachable lights are reported, not failed: no retry restores power at a wall switch."""
     async with hue_client() as client:
         rooms = await read_inventory(client, "read_rooms")
         lights = await read_inventory(client, "read_lights")
@@ -128,7 +150,20 @@ async def apply_plan(plan: Planner, *, needs_scenes: bool, every_light: bool = T
         for _attempt in range(4):
             await asyncio.sleep(1)
             observed = await read_inventory(client, "read_lights")
-            mismatches = readback_mismatches(expected, observed)
-            if not mismatches:
-                return len(expected)
-        raise ValueError(f"Lighting readback did not match: {mismatches}")
+            unreachable = unreachable_lights(expected, observed)
+            reachable = {key: want for key, want in expected.items() if key not in unreachable}
+            mismatches = readback_mismatches(reachable, observed)
+            if not mismatches and not unreachable:
+                break
+        if mismatches:
+            raise ValueError(f"Lighting readback did not match: {mismatches}")
+        room_of = {key: room["name"] for room in rooms.values() for key in room["lights"]}
+        return PlanResult(
+            verified=len(reachable),
+            unreachable=[
+                f"{observed[key]['name']} ({room_of[key]})"
+                if key in room_of
+                else observed[key]["name"]
+                for key in unreachable
+            ],
+        )

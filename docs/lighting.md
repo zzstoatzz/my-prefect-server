@@ -23,7 +23,11 @@ The whole list is resolved against the bridge inventory before any write, so a
 misspelled room, light or scene fails the run without touching a bulb. A change
 to `all` or a room gives each bulb the fields it supports; a change to one named
 light fails if that bulb cannot honor it. After writing, the flow reads the
-bridge back and fails unless every touched light matches.
+bridge back and fails unless every touched light it can reach matches. A light
+the bridge cannot reach, usually one switched off at the wall, does not fail
+the run: the run finishes `LightsUnreachable`, a Completed state whose message
+names each light and its room and says to restore power. `flow-run failure ->
+discord` lists that state name, so the message is posted.
 
 Runs take the `home-presence-writer` lock that [presence](presence-lighting.md)
 uses, so the two never interleave. This flow does not read or write the presence

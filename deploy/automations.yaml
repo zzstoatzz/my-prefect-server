@@ -24,7 +24,9 @@ automations:
   - name: flow-run failure -> discord
     description: >-
       Any deployment failing, crashing, or timing out. This is the operational
-      floor — it fires on flow runs, not on repository activity.
+      floor — it fires on flow runs, not on repository activity. LightsUnreachable
+      is a Completed state the lighting flows return when a bulb has no power;
+      its message tells the owner which switch to check.
     enabled: true
     trigger:
       type: event
@@ -33,6 +35,7 @@ automations:
         - prefect.flow-run.Failed
         - prefect.flow-run.Crashed
         - prefect.flow-run.TimedOut
+        - prefect.flow-run.LightsUnreachable
       threshold: 1
       within: 60
     actions:

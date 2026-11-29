@@ -1,5 +1,6 @@
 import pytest
 from mps.home_lighting import LightChange, expected_states, lighting_calls, plan_changes
+from mps.lighting import PlanResult
 
 
 def inventory():
@@ -74,16 +75,16 @@ def test_lighting_marker_advances_only_after_verified_success(tmp_path, monkeypa
         calls.append(state)
         if not succeeds:
             raise ValueError("Lighting readback failed")
-        return 13
+        return PlanResult(verified=13)
 
     monkeypatch.setattr("mps.lighting.apply_lighting", run)
     record = PresenceRecord(
         uri="test", cid="test", value=Presence(state="home", observedAt=datetime.now(UTC))
     )
     if succeeds:
-        assert apply_presence_lighting.fn(record) == "ARRIVAL_LOOK"
+        assert apply_presence_lighting.fn(record) == ("ARRIVAL_LOOK", [])
         assert marker.read_text().strip() == "home"
-        assert apply_presence_lighting.fn(record) == "NO_CHANGE"
+        assert apply_presence_lighting.fn(record) == ("NO_CHANGE", [])
         assert len(calls) == 1
     else:
         with pytest.raises(ValueError, match="Lighting readback failed"):
@@ -116,7 +117,45 @@ def test_stale_report_cannot_actuate_newer_presence(monkeypatch):
     )
 
 
-def test_unreachable_light_does_not_block_remaining_writes(tmp_path, monkeypatch, capsys):
+def test_unreachable_lights_become_a_named_notice_not_a_failure(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from datetime import UTC, datetime
+
+    from mps.lighting import UNREACHABLE_STATE
+    from mps.presence import Presence, PresenceRecord, PresenceUpdate
+
+    from flows import presence_lighting
+
+    marker = tmp_path / "lighting-state"
+    marker.write_text("home\n")
+    monkeypatch.setenv("PRESENCE_LIGHTING_STATE_FILE", str(marker))
+    now = datetime.now(UTC)
+    record = PresenceRecord(uri="test", cid="test", value=Presence(state="away", observedAt=now))
+    monkeypatch.setattr("flows.presence_lighting.concurrency", lambda *a, **k: nullcontext())
+    monkeypatch.setattr("flows.presence_lighting.store_presence", lambda report: record)
+
+    async def run(state):
+        return PlanResult(verified=10, unreachable=["east third (kitchen)"])
+
+    monkeypatch.setattr("mps.lighting.apply_lighting", run)
+    monkeypatch.setattr(
+        presence_lighting, "apply_presence_lighting", presence_lighting.apply_presence_lighting.fn
+    )
+    state = presence_lighting.report_presence.fn(
+        PresenceUpdate(state="away", observedAt=now), apply_lighting=True
+    )
+    assert state.is_completed()
+    assert state.name == UNREACHABLE_STATE
+    assert "east third (kitchen)" in state.message
+    assert "wall switch" in state.message
+    # the reachable lights were set, so the next arrival is a real change
+    assert marker.read_text().strip() == "away"
+
+
+@pytest.mark.parametrize("online_is_on", [False, True])
+def test_unreachable_light_does_not_block_remaining_writes(
+    tmp_path, monkeypatch, capsys, online_is_on
+):
     import asyncio
     import sys
     from types import ModuleType, SimpleNamespace
@@ -127,8 +166,9 @@ def test_unreachable_light_does_not_block_remaining_writes(tmp_path, monkeypatch
             "connectivity": "connectivity_issue",
             "state": {"on": False},
         },
-        "online": {"name": "online", "connectivity": "connected", "state": {"on": False}},
+        "online": {"name": "online", "connectivity": "connected", "state": {"on": online_is_on}},
     }
+    rooms = {"kitchen": {"name": "kitchen", "lights": ["offline"]}}
     writes = []
 
     class Client:
@@ -143,7 +183,8 @@ def test_unreachable_light_does_not_block_remaining_writes(tmp_path, monkeypatch
 
         async def call_tool(self, tool, arguments, **kwargs):
             if tool.startswith("read_"):
-                return SimpleNamespace(structured_content=lights if tool == "read_lights" else {})
+                content = {"read_lights": lights, "read_rooms": rooms}.get(tool, {})
+                return SimpleNamespace(structured_content=content)
             writes.append(arguments["target"])
             if arguments["target"] == "offline":
                 bridge_error = (
@@ -168,8 +209,14 @@ def test_unreachable_light_does_not_block_remaining_writes(tmp_path, monkeypatch
     monkeypatch.setattr(asyncio, "sleep", sleep)
     from mps.lighting import apply_lighting
 
-    with pytest.raises(ValueError, match="offline"):
-        asyncio.run(apply_lighting("away"))
+    if online_is_on:
+        # a reachable light that ignored the command is still a failure, and names only itself
+        with pytest.raises(ValueError, match=r"\['online'\]"):
+            asyncio.run(apply_lighting("away"))
+    else:
+        assert asyncio.run(apply_lighting("away")) == PlanResult(
+            verified=1, unreachable=["offline (kitchen)"]
+        )
     assert writes == ["offline", "online"]
     # the bridge's own words, not just "not confirmed", so the next failing bulb names its cause
     assert "soft off" in capsys.readouterr().err
@@ -323,8 +370,28 @@ def test_lighting_flow_hands_validated_changes_to_the_executor(monkeypatch):
 
     async def run(changes):
         seen.extend(changes)
-        return 13
+        return PlanResult(verified=13)
 
     monkeypatch.setattr("mps.lighting.apply_changes", run)
-    assert apply_changes.fn([change(state={"on": False})]) == 13
+    assert apply_changes.fn([change(state={"on": False})]) == PlanResult(verified=13)
     assert seen == [change(state={"on": False})]
+
+
+@pytest.mark.parametrize("unreachable", [[], ["lamp (office)"]])
+def test_lighting_flow_reports_unreachable_lights_by_state_name(monkeypatch, unreachable):
+    from contextlib import nullcontext
+
+    from mps.lighting import UNREACHABLE_STATE
+
+    from flows import lighting
+
+    monkeypatch.setattr(lighting, "concurrency", lambda *a, **k: nullcontext())
+    monkeypatch.setattr(
+        lighting, "apply_changes", lambda changes: PlanResult(verified=12, unreachable=unreachable)
+    )
+    result = lighting.lighting.fn(changes=[change(state={"on": False})])
+    if unreachable:
+        assert result.name == UNREACHABLE_STATE
+        assert "lamp (office)" in result.message
+    else:
+        assert result == 12

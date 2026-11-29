@@ -5,6 +5,7 @@ import os
 from datetime import UTC, datetime
 from pathlib import Path
 
+from mps.lighting import UNREACHABLE_STATE, unreachable_notice
 from mps.presence import (
     PresenceRecord,
     PresenceUpdate,
@@ -16,6 +17,7 @@ from mps.presence import (
 )
 from prefect import flow, task
 from prefect.concurrency.sync import concurrency
+from prefect.states import Completed, State
 
 
 @task(retries=3, retry_delay_seconds=[2, 5, 10], retry_jitter_factor=1, persist_result=False)
@@ -27,14 +29,17 @@ def store_presence(report: PresenceUpdate) -> PresenceRecord:
 
 
 @flow(name="report-presence", timeout_seconds=300, log_prints=True)
-def report_presence(report: PresenceUpdate, apply_lighting: bool = False) -> str:
+def report_presence(report: PresenceUpdate, apply_lighting: bool = False) -> str | State:
     """record the phone's home/away report and, when enabled, apply the lighting preset."""
     with concurrency("home-presence-writer", strict=True):
         record = store_presence(report)
         if record.value.observedAt != report.observedAt:
             return "NO_CHANGE"
         if apply_lighting:
-            return apply_presence_lighting(record)
+            action, unreachable = apply_presence_lighting(record)
+            if unreachable:
+                return Completed(name=UNREACHABLE_STATE, message=unreachable_notice(unreachable))
+            return action
         return presence_lighting()
 
 
@@ -53,19 +58,19 @@ def presence_lighting() -> str:
 
 
 @task(retries=3, retry_delay_seconds=[2, 5, 10], retry_jitter_factor=1, persist_result=False)
-def apply_presence_lighting(record: PresenceRecord) -> str:
-    """Called only under the writer lock; failed/partial writes never advance the marker."""
+def apply_presence_lighting(record: PresenceRecord) -> tuple[str, list[str]]:
+    """Called only under the writer lock; returns the action and the lights that did not respond."""
     marker = Path(os.environ["PRESENCE_LIGHTING_STATE_FILE"])
     state = record.value.state
     if state == "unknown":
-        return "NO_CHANGE"
+        return "NO_CHANGE", []
     if marker.exists() and marker.read_text().strip() == state:
-        return "NO_CHANGE"
+        return "NO_CHANGE", []
     from mps.lighting import apply_lighting
 
-    verified_lights = asyncio.run(apply_lighting(state))
+    result = asyncio.run(apply_lighting(state))
     temporary = marker.with_suffix(".tmp")
     temporary.write_text(state + "\n")
     temporary.replace(marker)
-    print(f"{state}: verified {verified_lights} lights")
-    return "ARRIVAL_LOOK" if state == "home" else "LIGHTS_OFF"
+    print(f"{state}: verified {result.verified} lights; unreachable: {result.unreachable}")
+    return ("ARRIVAL_LOOK" if state == "home" else "LIGHTS_OFF"), result.unreachable
