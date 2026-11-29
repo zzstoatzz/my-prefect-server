@@ -57,6 +57,12 @@ def presence_lighting() -> str:
     return action
 
 
+def write_marker(marker: Path, value: str) -> None:
+    temporary = marker.with_suffix(".tmp")
+    temporary.write_text(value + "\n")
+    temporary.replace(marker)
+
+
 @task(retries=3, retry_delay_seconds=[2, 5, 10], retry_jitter_factor=1, persist_result=False)
 def apply_presence_lighting(record: PresenceRecord) -> tuple[str, list[str]]:
     """Called only under the writer lock; returns the action and the lights that did not respond."""
@@ -68,9 +74,9 @@ def apply_presence_lighting(record: PresenceRecord) -> tuple[str, list[str]]:
         return "NO_CHANGE", []
     from mps.lighting import apply_lighting
 
+    # A failed attempt may have changed some lights, so the old state no longer holds.
+    write_marker(marker, "applying")
     result = asyncio.run(apply_lighting(state))
-    temporary = marker.with_suffix(".tmp")
-    temporary.write_text(state + "\n")
-    temporary.replace(marker)
+    write_marker(marker, state)
     print(f"{state}: verified {result.verified} lights; unreachable: {result.unreachable}")
     return ("ARRIVAL_LOOK" if state == "home" else "LIGHTS_OFF"), result.unreachable

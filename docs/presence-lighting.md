@@ -22,7 +22,9 @@ visible in Prefect and retry. Lights the bridge cannot reach are reported by the
 `LightsUnreachable` state described in [lighting](lighting.md), and the marker
 advances, because the rest of the home did change. A repeated state preserves manual lighting adjustments after a
 successful application. An incomplete application retries the preset, so it can
-reapply settings to lights that already succeeded. Older reports cannot actuate.
+reapply settings to lights that already succeeded. The marker reads `applying`
+from the first write until readback passes, so after a failed attempt the next
+report of either state applies its preset in full. Older reports cannot actuate.
 
 The marker is a small file on the single home worker, protected by the same
 writer lock. It survives flow processes and worker restarts. Deleting it makes

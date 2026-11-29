@@ -89,7 +89,39 @@ def test_lighting_marker_advances_only_after_verified_success(tmp_path, monkeypa
     else:
         with pytest.raises(ValueError, match="Lighting readback failed"):
             apply_presence_lighting.fn(record)
-        assert marker.read_text().strip() == "away"
+        assert marker.read_text().strip() == "applying"
+
+
+def test_arrival_after_a_failed_departure_still_applies(tmp_path, monkeypatch):
+    from datetime import UTC, datetime
+
+    from mps.presence import Presence, PresenceRecord
+
+    from flows.presence_lighting import apply_presence_lighting
+
+    marker = tmp_path / "lighting-state"
+    marker.write_text("home\n")
+    monkeypatch.setenv("PRESENCE_LIGHTING_STATE_FILE", str(marker))
+    applied = []
+
+    async def run(state):
+        if state == "away":
+            raise ValueError("Lighting readback failed")
+        applied.append(state)
+        return PlanResult(verified=13)
+
+    monkeypatch.setattr("mps.lighting.apply_lighting", run)
+
+    def record(state):
+        return PresenceRecord(
+            uri="test", cid="test", value=Presence(state=state, observedAt=datetime.now(UTC))
+        )
+
+    with pytest.raises(ValueError):
+        apply_presence_lighting.fn(record("away"))
+    # the failed departure may have switched lights off, so home is not a repeat
+    assert apply_presence_lighting.fn(record("home")) == ("ARRIVAL_LOOK", [])
+    assert applied == ["home"]
 
 
 def test_stale_report_cannot_actuate_newer_presence(monkeypatch):
