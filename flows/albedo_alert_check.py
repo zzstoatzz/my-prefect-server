@@ -36,7 +36,7 @@ WRAPPER = Path(__file__).resolve().parents[1] / "deploy/albedo-sandbox/sandbox.s
 EVIDENCE_LIMIT = 12_000
 ALBEDO_PDS = "https://pds.zat.dev"
 ALBEDO_DID = "did:plc:estjd2oox7koen44l3sj2cek"
-OPS_SPACE = "at://did:plc:siv7zbedip4vcet4v67piibr/space/tech.waow.ops.space/alerts"
+OPS_SPACE = "at:space/did:plc:siv7zbedip4vcet4v67piibr/tech.waow.ops.space/alerts"
 FINDING = "tech.waow.ops.finding"
 # Everything except the kernel and the shell, which the check runs on.
 DISABLED_EXTENSIONS = [

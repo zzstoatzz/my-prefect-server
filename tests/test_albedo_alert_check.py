@@ -71,7 +71,8 @@ def test_a_finding_is_written_into_the_ops_space_as_albedo(monkeypatch):
     assert write.url.path == "/xrpc/com.atproto.space.createRecord"
     assert write.headers["authorization"] == "Bearer jwt"
     body = json.loads(write.content)
-    assert body["space"] == check.OPS_SPACE
+    # ZDS 0.19 answers 400 "Invalid space URI" for the earlier at://<did>/space/ form
+    assert body["space"] == "at:space/did:plc:siv7zbedip4vcet4v67piibr/tech.waow.ops.space/alerts"
     assert body["repo"] == check.ALBEDO_DID
     assert body["record"]["$type"] == "tech.waow.ops.finding"
     assert body["record"]["alertKey"] == "fleet-unhealthy/x"
