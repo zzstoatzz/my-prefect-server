@@ -109,3 +109,24 @@ def test_lapsed_grant_says_what_the_owner_must_do(tmp_path, monkeypatch):
         presence.presence_session(client),
     ):
         pass
+
+
+def test_edge_publishes_the_metadata_the_worker_authenticates_with():
+    import json
+    import re
+    from pathlib import Path
+
+    from mps.presence import OAUTH_CLIENT
+
+    config = (Path(__file__).parents[1] / "deploy/prefect-edge/nginx.conf").read_text()
+    path = OAUTH_CLIENT.client_id.removeprefix("https://prefect-server.waow.tech")
+    block = config[config.index(f"location = {path} ") :]
+    metadata = json.loads(re.search(r"return 200 '(.*)';", block).group(1))
+    assert metadata["client_id"] == OAUTH_CLIENT.client_id
+    assert metadata["redirect_uris"] == [OAUTH_CLIENT.redirect_uri]
+    assert metadata["scope"] == OAUTH_CLIENT.scope
+    assert metadata["token_endpoint_auth_method"] == "private_key_jwt"
+    assert metadata["dpop_bound_access_tokens"] is True
+    assert all("d" not in key for key in metadata["jwks"]["keys"]), "public keys only"
+    callback = OAUTH_CLIENT.redirect_uri.removeprefix("https://prefect-server.waow.tech")
+    assert f"location = {callback} " in config
