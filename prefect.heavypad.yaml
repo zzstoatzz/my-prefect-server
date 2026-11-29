@@ -32,12 +32,12 @@ deployments:
       job_variables:
         command: >-
           uv run --no-project --with prefect==3.9.3
-          --with 'my-prefect-server[lighting] @ git+https://github.com/zzstoatzz/my-prefect-server.git@67beffccea8b4182ca33538ad7e770e7d963b8ce'
+          --with 'my-prefect-server[lighting] @ git+https://github.com/zzstoatzz/my-prefect-server.git@b2e1eeeaee1fcb580e19eb9c3c841e3acbec2cc8'
           prefect flow-run execute
         env:
           PRESENCE_SOURCE_URL: https://github.com/zzstoatzz/my-prefect-server.git
-          PRESENCE_SOURCE_REVISION: 67beffccea8b4182ca33538ad7e770e7d963b8ce
-          MPS_PIN: '@67beffccea8b4182ca33538ad7e770e7d963b8ce'
+          PRESENCE_SOURCE_REVISION: b2e1eeeaee1fcb580e19eb9c3c841e3acbec2cc8
+          MPS_PIN: '@b2e1eeeaee1fcb580e19eb9c3c841e3acbec2cc8'
           PRESENCE_OAUTH_DIR: /home/stoat/.config/presence/oauth
           PRESENCE_HUE_ENV_FILE: /home/stoat/.config/presence/hue-env.json
           PRESENCE_LIGHTING_STATE_FILE: /home/stoat/.config/presence/lighting-state
