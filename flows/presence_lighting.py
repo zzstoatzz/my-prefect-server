@@ -5,13 +5,14 @@ import os
 from datetime import UTC, datetime
 from pathlib import Path
 
+from mps.atproto_oauth import AuthorizationRequired
 from mps.lighting import UNREACHABLE_STATE, unreachable_notice
 from mps.presence import (
     PresenceRecord,
     PresenceUpdate,
     apply_presence_update,
-    authenticate_presence,
     presence_client,
+    presence_session,
     proposed_action,
     read_presence,
 )
@@ -20,12 +21,27 @@ from prefect.concurrency.sync import concurrency
 from prefect.states import Completed, State
 
 
-@task(retries=3, retry_delay_seconds=[2, 5, 10], retry_jitter_factor=1, persist_result=False)
+def worth_retrying(task, task_run, state) -> bool:
+    """A lapsed grant needs its owner; trying again only delays telling them."""
+    try:
+        state.result()
+    except AuthorizationRequired:
+        return False
+    except Exception:
+        return True
+    return True
+
+
+@task(
+    retries=3,
+    retry_delay_seconds=[2, 5, 10],
+    retry_jitter_factor=1,
+    retry_condition_fn=worth_retrying,
+    persist_result=False,
+)
 def store_presence(report: PresenceUpdate) -> PresenceRecord:
-    password = Path(os.environ["PRESENCE_CREDENTIAL_FILE"]).read_text().strip()
-    with presence_client() as client:
-        authenticate_presence(client, password)
-        return apply_presence_update(client, report, datetime.now(UTC))
+    with presence_client() as client, presence_session(client) as session:
+        return apply_presence_update(session, report, datetime.now(UTC))
 
 
 @flow(name="report-presence", timeout_seconds=300, log_prints=True)
@@ -43,10 +59,15 @@ def report_presence(report: PresenceUpdate, apply_lighting: bool = False) -> str
         return presence_lighting()
 
 
-@task(retries=3, retry_delay_seconds=[2, 5, 10], retry_jitter_factor=1, persist_result=False)
+@task(
+    retries=3,
+    retry_delay_seconds=[2, 5, 10],
+    retry_jitter_factor=1,
+    retry_condition_fn=worth_retrying,
+    persist_result=False,
+)
 def current_presence() -> PresenceRecord:
-    password = Path(os.environ["PRESENCE_CREDENTIAL_FILE"]).read_text().strip()
-    return read_presence(password)
+    return read_presence()
 
 
 @flow(name="presence-lighting", timeout_seconds=240, log_prints=True)

@@ -83,6 +83,11 @@ heavypad-status:
 presence-deploy:
     uv run scripts/prefect_cli.py --no-prompt deploy --prefect-file prefect.heavypad.yaml --name phone-presence
 
+# Approve the presence worker's OAuth grant; its key and grant are made and kept on HeavyPad.
+[positional-arguments]
+presence-authorize *args:
+    ssh -t -o ConnectTimeout=10 stoat@heavypad "PRESENCE_OAUTH_DIR=\$HOME/.config/presence/oauth \$HOME/.local/bin/uv run -q --no-project --with 'mps @ git+https://github.com/zzstoatzz/my-prefect-server.git@$(git rev-parse HEAD)#subdirectory=packages/mps' python -m mps.presence_authorize $*"
+
 # Fast, read-only deployment contracts (also enforced in CI).
 validate-deployments *args:
     uv run scripts/validate_deployments.py {{ args }}

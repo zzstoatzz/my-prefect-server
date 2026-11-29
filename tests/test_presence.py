@@ -65,7 +65,7 @@ def test_update_orders_reports_and_verifies_readback(seconds_newer, expected_wri
 
     with httpx.Client(base_url="https://example.test", transport=httpx.MockTransport(handle)) as c:
         report = PresenceUpdate(state="home", observedAt=at + timedelta(seconds=seconds_newer))
-        result = apply_presence_update(c, report, at + timedelta(minutes=2))
+        result = apply_presence_update(c, report, at + timedelta(minutes=2))  # ty: ignore[invalid-argument-type]
     assert len(writes) == expected_writes
     assert result.value.state == ("home" if expected_writes else "away")
 
@@ -84,3 +84,28 @@ def test_presence_client_targets_the_owners_resolved_pds(monkeypatch):
         assert client.base_url == "https://pds.test"
     assert resolved == [presence.OWNER]
     assert f"at:space/{presence.OWNER}/io.zzstoatzz.home.space/home" == presence.SPACE
+
+
+def test_grant_names_only_the_presence_record():
+    from mps.presence import OAUTH_CLIENT, OWNER
+
+    scopes = OAUTH_CLIENT.scope.split()
+    assert scopes == [
+        "atproto",
+        f"space:io.zzstoatzz.home.space?authority={OWNER}&skey=home"
+        "&collection=io.zzstoatzz.home.presence&action=read&action=create&action=update",
+    ]
+
+
+def test_lapsed_grant_says_what_the_owner_must_do(tmp_path, monkeypatch):
+    import httpx
+    from mps import presence
+    from mps.atproto_oauth import AuthorizationRequired
+
+    monkeypatch.setenv("PRESENCE_OAUTH_DIR", str(tmp_path))
+    with (
+        httpx.Client(base_url="https://pds.test") as client,
+        pytest.raises(AuthorizationRequired, match="just presence-authorize"),
+        presence.presence_session(client),
+    ):
+        pass

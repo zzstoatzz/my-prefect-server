@@ -45,6 +45,7 @@ inferred by autofix rather than shown in the log.
 - `web/src/routes/api/presence/+server.ts`: authenticated JSON ingress, queuing
   only. HTTP 202 means queued, not that storage or lighting succeeded.
 - `packages/mps/src/mps/presence.py`: private record validation and storage.
+- `packages/mps/src/mps/atproto_oauth.py`: the worker's OAuth client and stored grant.
 - `flows/presence_lighting.py`: serialized orchestration, retries, and marker.
 - `packages/mps/src/mps/home_lighting.py`: preset planning and readback contract.
 - `packages/mps/src/mps/lighting.py`: asynchronous smart-home MCP execution.
@@ -55,7 +56,7 @@ Lighting dependencies are in the `lighting` project extra, pinned to FastMCP
 ## Deployment
 
 `phone-presence` is declared in [prefect.heavypad.yaml](../prefect.heavypad.yaml),
-including its source URL/revision, persistent marker and credential file paths.
+including its source URL/revision, persistent marker and OAuth grant directory.
 Its selected revision is deliberately pinned independently of other deployments.
 `just presence-deploy` registers that definition against production; it does not
 accept a separate set of source variables or register a second manifest.
@@ -90,10 +91,29 @@ a `com.atproto.personalspace.policy`, so only the owner reads or writes. The
 record is `io.zzstoatzz.home.presence/self`. Anonymous reads are rejected with
 401. The code resolves the host from the owner's DID document.
 
-The worker signs in with a dedicated app password (`presence 2026-11-14`),
-canonical at `atproto.zzstoatzz-io.presence-app-password` in the secret store
-and derived to `~/.config/presence/zzstoatzz-io-app-password` on heavypad. An
-app password can write anything in the account, not only this space.
+The worker holds an OAuth grant, not a password. ZDS answers an app password
+with 401 `InvalidToken` on every space method, which stopped this flow on
+2026-11-29. The grant's scope names this space, this collection and the read,
+create and update actions, so it cannot touch anything else in the account.
+
+The client is confidential: `https://prefect-server.waow.tech/oauth/presence/client-metadata.json`,
+served by the edge proxy with the client's public key inline. Its private key,
+the DPoP key and the rotating refresh token live only in
+`~/.config/presence/oauth/` on heavypad, mode 600, and are made there; they are
+not in the secret store, because each refresh replaces the token. A
+confidential client's grant lasts while it is used at least once in three
+months, for at most two years.
+
+`just presence-authorize` prints a link. Open it as `zzstoatzz.io`, approve,
+and paste the address of the page you land on back into the terminal. Do this
+once, and again when a run fails with `AuthorizationRequired`; that failure is
+not retried and its message repeats this instruction. Replacing the client key
+means publishing the new public key (`just presence-authorize public-key`) in
+`deploy/prefect-edge/nginx.conf` before authorizing.
+
+The `presence 2026-11-14` app password and its secret-store entry
+`atproto.zzstoatzz-io.presence-app-password` no longer authorize anything this
+flow does.
 
 Until 2026-11-14 the record lived in a space of the same type and key owned by
 `nate.spaces-alpha.bsky.network` (`did:plc:x5vcg5tj466g64de3jvvkzjg`) on
