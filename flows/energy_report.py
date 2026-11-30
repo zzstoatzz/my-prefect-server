@@ -3,10 +3,11 @@ expose a Prometheus /metrics page but do not publish their own, starting with
 stream.waow.tech.
 
 Each run reads the target's process CPU and memory, takes the change since the
-previous run (kept in a small state file), and writes the record for the UTC
-hour that just closed. Watts come from the same coefficients zds uses
-(Cloud Carbon Footprint averages), so the numbers compare: see zds
-docs/energy.md and the lexicon in the energy-map repo.
+kept reading (in a small state file), and writes the record for the closed UTC
+hour that holds the midpoint of the two readings. A run too soon to publish
+keeps the earlier reading, so it does not disturb the next one. Watts come from
+the same coefficients zds uses (Cloud Carbon Footprint averages), so the numbers
+compare: see zds docs/energy.md and the lexicon in the energy-map repo.
 """
 
 from __future__ import annotations
@@ -30,6 +31,9 @@ STATE = Path("/home/stoat/.local/state/prefect-home/energy-report.json")
 CORE_W = 3.0
 MEMORY_W_PER_GB = 0.392
 STORAGE_WH_PER_TB_HOUR = 1.2
+
+MIN_GAP_S = 1800
+MAX_GAP_S = 7200
 
 
 @dataclass(frozen=True)
@@ -92,12 +96,30 @@ def iso(seconds: float) -> str:
     return dt.datetime.fromtimestamp(seconds, dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def record(target: Target, prev: dict, now: dict) -> tuple[str, dict] | None:
-    """The record for the hour that closed between two readings, or None when
-    the readings cannot say (no earlier reading, or more than two hours apart)."""
+def closed_hour(prev: dict, now: dict) -> int | None:
+    """Start of the UTC hour holding the readings' midpoint, or None when they
+    are too close, too far apart, or that hour is still open."""
     elapsed = now["at"] - prev["at"]
-    if elapsed <= 0 or elapsed > 7200:
+    if not MIN_GAP_S <= elapsed <= MAX_GAP_S:
         return None
+    hour = int((prev["at"] + now["at"]) / 2 // 3600) * 3600
+    return hour if hour + 3600 <= now["at"] else None
+
+
+def kept(prev: dict | None, now: dict) -> dict:
+    """The reading the next run compares against: the earlier one while it can
+    still close an hour, otherwise this one."""
+    if prev and 0 <= now["at"] - prev["at"] <= MAX_GAP_S and closed_hour(prev, now) is None:
+        return prev
+    return now
+
+
+def record(target: Target, prev: dict, now: dict) -> tuple[str, dict] | None:
+    """The record for the hour the readings cover, or None (see `closed_hour`)."""
+    hour = closed_hour(prev, now)
+    if hour is None:
+        return None
+    elapsed = now["at"] - prev["at"]
     if now["start"] != prev["start"]:
         # restarted: only the new process's time is known
         cpu = now["cpu_s"]
@@ -112,7 +134,6 @@ def record(target: Target, prev: dict, now: dict) -> tuple[str, dict] | None:
     cpu_j = round(cpu * scale * CORE_W)
     memory_j = round(rss_gb * MEMORY_W_PER_GB * seconds)
     storage_j = round(stored_tb * STORAGE_WH_PER_TB_HOUR * seconds)
-    hour = int(now["at"] // 3600 - 1) * 3600
     host = httpx.URL(target.service).host
     value = {
         "$type": COLLECTION,
@@ -148,10 +169,10 @@ async def energy_report(
             page = gauges((await http.get(target.metrics)).raise_for_status().text)
             now = reading(target, page, now_s)
             prev = state.get(target.service)
-            state[target.service] = now
+            state[target.service] = kept(prev, now)
             out = record(target, prev, now) if prev else None
             if out is None:
-                logger.info("%s: first reading or a gap; nothing to publish yet", target.service)
+                logger.info("%s: no closed hour to publish yet", target.service)
                 continue
             rkey, value = out
             if session is None:
