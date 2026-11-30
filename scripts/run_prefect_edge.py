@@ -23,6 +23,12 @@ if args.service in {"grafana", "prometheus"}:
         command += [
             "--env-file",
             str(config / "grafana.env"),
+            # gzip allocates ~6 MiB per response, so a burst of scanner 404s
+            # outgrows the container. Cloudflare compresses for visitors.
+            "--env",
+            "GF_SERVER_ENABLE_GZIP=false",
+            "--env",
+            "GOMEMLIMIT=300MiB",
             "--memory",
             "384m",
             "--volume",

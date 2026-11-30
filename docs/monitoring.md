@@ -84,6 +84,13 @@ The repository's custom dashboards remain in `deploy/dashboards/`. Inspect the
 installed provisioning paths before changing them; the retired Helm ConfigMap
 commands no longer manage production.
 
+Grafana runs with gzip off and `GOMEMLIMIT=300MiB` inside its 384 MiB
+container. Its gzip writer allocates about 6 MiB per response (Grafana 13.0.2),
+and every missing page renders the full HTML shell, so one internet scan of
+about 350 URLs needed over 600 MiB. The extra spilled into swap until host swap
+filled, and then the container was OOM-killed. Capping `GOMAXPROCS` does not
+help. Recheck the allocation before turning gzip back on.
+
 After a monitoring change, check target health, rule/query errors and actual
 Grafana queries. Lower scrape volume alone does not establish lower retained
 memory usage. Monitor the host's independent bandwidth/storage watchdog as well
