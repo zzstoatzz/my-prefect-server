@@ -458,6 +458,27 @@ deployments:
         timezone: UTC
         active: true
 
+  - name: energy-report
+    entrypoint: flows/energy_report.py:energy_report
+    tags: [watch, heavypad]
+    work_pool:
+      name: heavypad-pool
+      job_variables:
+        command: >-
+          uv run --no-project --with prefect==3.9.3
+          --with 'mps @ git+https://github.com/zzstoatzz/my-prefect-server.git{{ $MPS_PIN }}#subdirectory=packages/mps'
+          prefect flow-run execute
+        env:
+          MPS_PIN: "{{ $MPS_PIN }}"
+          PREFECT_LOCAL_STORAGE_PATH: /home/stoat/.local/share/prefect-home/results
+    concurrency_limit:
+      limit: 1
+      collision_strategy: CANCEL_NEW
+    schedules:
+      - cron: '3 * * * *'
+        timezone: UTC
+        active: true
+
   - name: strata-hourly
     tags:
     - watch
