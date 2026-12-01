@@ -353,8 +353,8 @@ def test_cache_key_stable_for_same_content_and_rubric():
     makes the cache useful day-to-day."""
     policy = ByClusterContentHash()
     ctx = _make_ctx()
-    key1 = policy.compute_key(None, {"ctx": ctx}, {})  # type: ignore[arg-type]
-    key2 = policy.compute_key(None, {"ctx": ctx}, {})  # type: ignore[arg-type]
+    key1 = policy.compute_key(None, {"ctx": ctx}, {})
+    key2 = policy.compute_key(None, {"ctx": ctx}, {})
     assert key1 == key2
     assert key1 is not None
     assert key1.startswith("docket-synth/")
@@ -367,11 +367,11 @@ def test_cache_key_changes_when_rubric_changes(monkeypatch):
 
     policy = ByClusterContentHash()
     ctx = _make_ctx()
-    key_v1 = policy.compute_key(None, {"ctx": ctx}, {})  # type: ignore[arg-type]
+    key_v1 = policy.compute_key(None, {"ctx": ctx}, {})
 
     # Simulate a rubric edit by swapping the module-level RUBRIC_HASH.
     monkeypatch.setattr(docket_mod, "RUBRIC_HASH", "different")
-    key_v2 = policy.compute_key(None, {"ctx": ctx}, {})  # type: ignore[arg-type]
+    key_v2 = policy.compute_key(None, {"ctx": ctx}, {})
 
     assert key_v1 != key_v2, (
         "rubric edit must invalidate the cache; the cache key needs to "
@@ -386,8 +386,8 @@ def test_cache_key_changes_when_cluster_content_changes():
     ctx_a = _make_ctx()
     ctx_b = _make_ctx()
     ctx_b.evidence.append(EvidenceRef(atlas_point_id="p-3", kind="observation", snippet="c"))
-    key_a = policy.compute_key(None, {"ctx": ctx_a}, {})  # type: ignore[arg-type]
-    key_b = policy.compute_key(None, {"ctx": ctx_b}, {})  # type: ignore[arg-type]
+    key_a = policy.compute_key(None, {"ctx": ctx_a}, {})
+    key_b = policy.compute_key(None, {"ctx": ctx_b}, {})
     assert key_a != key_b
 
 
@@ -395,7 +395,7 @@ def test_cache_key_none_when_no_ctx():
     """Defensive: if the task is somehow called without a ctx kwarg, the
     cache policy returns None (Prefect interprets that as no cache)."""
     policy = ByClusterContentHash()
-    assert policy.compute_key(None, {}, {}) is None  # type: ignore[arg-type]
+    assert policy.compute_key(None, {}, {}) is None
 
 
 def test_replaced_evidence_cannot_supply_candidate_density():

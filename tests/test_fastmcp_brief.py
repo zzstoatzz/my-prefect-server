@@ -34,7 +34,7 @@ def _enrich_against(responses: dict[str, dict], threads: list[dict]) -> list[dic
     transport = httpx.MockTransport(handler)
     real_client = httpx.Client
 
-    class StubClient(real_client):  # type: ignore[misc,valid-type]
+    class StubClient(real_client):
         def __init__(self, *a, **kw):
             kw["transport"] = transport
             super().__init__(*a, **kw)
