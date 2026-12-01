@@ -105,6 +105,7 @@ python = ".venv"
 [tool.ty.analysis]
 # installed only in the job environments of the deployments that import them
 allowed-unresolved-imports = ["atproto_docs_ingest.**"]
+respect-type-ignore-comments = false
 
 [tool.ty.terminal]
 error-on-warning = true
