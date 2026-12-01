@@ -63,7 +63,7 @@ members = ["packages/*"]
 
 [dependency-groups]
 dev = [
-    "ty>=0.0.23",
+    "ty>=1.0.0",
     "pytest>=8",
     # phi_atlas imports numpy at module scope and hdbscan/sklearn inside its
     # clustering task; without these `pytest tests/` cannot even collect
