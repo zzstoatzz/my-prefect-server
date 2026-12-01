@@ -7,14 +7,10 @@
 
 	// Define the tags which can be applied to devices and by which users.
 	"tagOwners": {
-		"tag:docs-mcp":       ["autogroup:admin"],
-		"tag:gardener-vm":    ["autogroup:admin"],
-		"tag:prefect-server": ["autogroup:admin"],
-	},
-
-	"hosts": {
-		// hetzner-edge; replaced by tag:prefect-server once the node is tagged
-		"prefect-server": "100.78.52.120",
+		"tag:docs-mcp":    ["autogroup:admin"],
+		"tag:gardener-vm": ["autogroup:admin"],
+		// public servers: no grants, so they reach nothing on the tailnet
+		"tag:server": ["autogroup:admin"],
 	},
 
 	// Define grants that govern access for users, groups, autogroups, tags,
@@ -28,14 +24,6 @@
 		{"src": ["tag:docs-mcp"], "dst": ["100.96.216.23"], "ip": ["tcp:8798"]},
 		// nate's own devices reach each other, as before.
 		{"src": ["autogroup:member"], "dst": ["*"], "ip": ["*"]},
-
-		// A gardener run (ts-unplug, per-run ephemeral key) reaches the Prefect
-		// API's tailnet-only listener on hetzner-edge and nothing else.
-		{
-			"src": ["tag:gardener-vm"],
-			"dst": ["prefect-server"],
-			"ip":  ["tcp:4200"],
-		},
 
 		// Allow users in "group:example" to access "tag:example", but only from
 		// devices that are running macOS and have enabled Tailscale client auto-updating.
@@ -89,29 +77,27 @@
 
 	// Test access rules every time they're saved.
 	"tests": [
+		{"src": "tag:server", "deny": [
+			"100.96.216.23:22",
+			"100.96.216.23:6555",
+			"100.96.216.23:14200",
+			"100.123.180.96:22",
+		]},
 		{
 			"src":    "tag:gardener-vm",
 			"accept": ["100.96.216.23:14200"],
-			"deny":   ["100.96.216.23:22", "100.96.216.23:6555", "100.96.216.23:10443"],
+			"deny": [
+				"100.96.216.23:22",
+				"100.96.216.23:6555",
+				"100.96.216.23:10443",
+				"100.123.180.96:22",
+			],
 		},
 		{"src": "tag:docs-mcp", "accept": ["100.96.216.23:8798"], "deny": [
 			"100.96.216.23:22",
 			"100.96.216.23:6555",
 			"100.96.216.23:8797",
-			"prefect-server:4200",
 			"100.123.180.96:22",
 		]},
-		{
-			"src":    "tag:gardener-vm",
-			"accept": ["prefect-server:4200"],
-			"deny": [
-				"prefect-server:22",
-				"prefect-server:443",
-				"prefect-server:6443",
-				"100.96.216.23:22",
-				"100.96.216.23:6555",
-				"100.123.180.96:22",
-			],
-		},
 	],
 }
