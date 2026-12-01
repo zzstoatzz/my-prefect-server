@@ -5,7 +5,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal, Protocol
 
 import httpx
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
@@ -93,8 +93,14 @@ def proposed_action(presence: Presence, now: datetime) -> str:
     return "LIGHTS_OFF" if presence.state == "away" else "ARRIVAL_LOOK"
 
 
+class Requester(Protocol):
+    def request(
+        self, method: str, url: str, *, params: Any = None, json: Any = None
+    ) -> httpx.Response: ...
+
+
 def apply_presence_update(
-    session: OAuthSession, update: PresenceUpdate, now: datetime
+    session: Requester, update: PresenceUpdate, now: datetime
 ) -> PresenceRecord:
     """Apply a report with the worker's grant, under the presence writer lock."""
     if update.observedAt > now:

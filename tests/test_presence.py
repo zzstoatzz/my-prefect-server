@@ -65,7 +65,7 @@ def test_update_orders_reports_and_verifies_readback(seconds_newer, expected_wri
 
     with httpx.Client(base_url="https://example.test", transport=httpx.MockTransport(handle)) as c:
         report = PresenceUpdate(state="home", observedAt=at + timedelta(seconds=seconds_newer))
-        result = apply_presence_update(c, report, at + timedelta(minutes=2))  # ty: ignore[invalid-argument-type]
+        result = apply_presence_update(c, report, at + timedelta(minutes=2))
     assert len(writes) == expected_writes
     assert result.value.state == ("home" if expected_writes else "away")
 

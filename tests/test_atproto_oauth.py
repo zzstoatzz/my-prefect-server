@@ -203,3 +203,9 @@ def test_a_spent_or_revoked_grant_asks_for_its_owner(tmp_path, client_key):
 def test_missing_files_ask_for_authorization(tmp_path):
     with httpx.Client() as client, pytest.raises(oauth.AuthorizationRequired):
         oauth.OAuthSession(client, CLIENT, tmp_path / "client-key.json", tmp_path / "session.json")
+
+
+def test_signing_rejects_a_public_key():
+    public = oauth.public_jwk(oauth.new_private_jwk())
+    with pytest.raises(ValueError, match="private JWK"):
+        oauth.sign(public, {}, {})

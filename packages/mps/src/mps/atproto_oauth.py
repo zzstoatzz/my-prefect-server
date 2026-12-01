@@ -91,7 +91,9 @@ def write_private(path: Path, content: str) -> None:
 
 def sign(private: dict[str, str], claims: dict[str, Any], headers: dict[str, Any]) -> str:
     key = ECAlgorithm.from_jwk(private)
-    return jwt.encode(claims, key, algorithm="ES256", headers=headers)  # ty: ignore[invalid-argument-type]
+    if not isinstance(key, ec.EllipticCurvePrivateKey):
+        raise ValueError("signing needs a private JWK")
+    return jwt.encode(claims, key, algorithm="ES256", headers=headers)
 
 
 def dpop_proof(
