@@ -248,7 +248,7 @@ deployments:
       job_variables:
         command: >-
           uv run --no-project --with prefect==3.9.3 --with 'nodejs-wheel>=22'
-          --with 'atproto-docs-ingest @ git+https://tangled.org/zzstoatzz.io/atproto-docs-mcp.git@d58bb827b8945d7639019e762d55615daec105ca#subdirectory=packages/ingestion_pipeline'
+          --with 'atproto-docs-ingest @ git+https://tangled.org/zzstoatzz.io/atproto-docs-mcp.git@808d4f881162f131549c1427ed01e6952d76ebdf#subdirectory=packages/ingestion_pipeline'
           prefect flow-run execute
         env:
           MPS_PIN: "{{ $MPS_PIN }}"
