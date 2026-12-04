@@ -32,6 +32,10 @@ WATCHED = ("zlay.waow.tech", "relay.waow.tech", "stream.waow.tech", "jetstream.w
 SERVICE = "relay-eval"
 # relay-eval scores every 30 minutes; two missed runs and the verdict is stale
 STALE_AFTER = 75 * 60
+# a still-firing condition pages again after a day: on 2026-12-01 zlay's one
+# page was buried under hourly fleet pages and it sat at ~60% for three days
+REMIND_AFTER = 24 * 3600
+NOTIFIED = "notified"
 
 
 def _epoch(ts: str) -> float:
@@ -83,18 +87,33 @@ def transitions(state: dict, conditions: dict, now: float) -> tuple[dict, list[d
     """Next state and the events for every condition that changed.
 
     A relay first seen healthy is recorded silently; first seen firing, it
-    alerts. Event IDs derive from the subject, transition and verdict time,
-    so re-sending after a failed delivery does not mint a different event.
+    alerts. A condition still firing a day after its last page pages again.
+    Event IDs derive from the subject, transition and verdict time, so
+    re-sending after a failed delivery does not mint a different event.
     """
     occurred = datetime.fromtimestamp(now, UTC).isoformat()
-    following = dict(state)
+    following = {k: v for k, v in state.items() if k != NOTIFIED}
+    notified = dict(state.get(NOTIFIED, {}))
     events = []
     for subject, condition in conditions.items():
         current = "firing" if condition["firing"] else "ok"
         previous = state.get(subject)
         following[subject] = current
-        if current == previous or (previous is None and current == "ok"):
-            continue
+        summary = condition["summary"]
+        seed = condition["at"]
+        if current == "ok":
+            notified.pop(subject, None)
+            if previous in (None, "ok"):
+                continue
+        elif previous == "firing":
+            last = notified.setdefault(subject, now)
+            if now - last < REMIND_AFTER:
+                continue
+            summary = f"still unresolved after {(now - last) / 3600:.0f}h: {summary}"
+            seed = f"{seed}:reminder:{last}"
+            notified[subject] = now
+        else:
+            notified[subject] = now
         name = (
             "relay-eval.recovered"
             if current == "ok"
@@ -103,14 +122,15 @@ def transitions(state: dict, conditions: dict, now: float) -> tuple[dict, list[d
         resource = SERVICE if subject == SERVICE else f"relay-eval.relay.{subject}"
         events.append(
             {
-                "id": str(uuid5(NAMESPACE_URL, f"{resource}:{name}:{condition['at']}")),
+                "id": str(uuid5(NAMESPACE_URL, f"{resource}:{name}:{seed}")),
                 "occurred": occurred,
                 "event": name,
                 "resource": {"prefect.resource.id": resource, "prefect.resource.name": subject},
                 "related": [],
-                "payload": {"summary": condition["summary"], "verdict_at": condition["at"]},
+                "payload": {"summary": summary, "verdict_at": condition["at"]},
             }
         )
+    following[NOTIFIED] = notified
     return following, events
 
 
