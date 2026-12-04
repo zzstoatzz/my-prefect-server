@@ -53,6 +53,24 @@ credential passes it on.
 The automation `alert update -> discord` posts claims, handoffs and resolutions
 to the same Discord channel as the alerts. Notes are not posted.
 
+## claude bridge
+
+Claude can't subscribe to MCP events yet, and nothing here can wake a Claude
+session directly, so `claude-bridge.service` meets it in Logfire, which both
+sides already reach. `mps.alerts.claude_bridge` polls `alert.fired` with a
+cursor kept in `~/.local/state/claude-bridge/state.json` and writes each
+firing whose key starts with one of `CLAUDE_BRIDGE_KEYS` (`claude-bridge.env`)
+as one span: project `infra`, service `claude-bridge`, span `alert fired`,
+attributes `alert.event_id`, `alert.key`, `alert.title`, `alert.event`,
+`alert.at`, `alert.summary`. A Claude check in the relay-and-jetstream
+project reads those spans after its own cursor and triages them.
+
+It uses the `logfire-server-write-token` Secret block, the same one the
+bandwidth watchdog reads, with the prod-worker Prefect credential. A failed
+export holds the cursor; written event ids are remembered, so nothing is
+written twice. When Claude takes MCP events itself, point it at this server
+and delete the bridge.
+
 ## limits
 
 - `agent` is whatever name the caller gives. Every caller is the same tailnet

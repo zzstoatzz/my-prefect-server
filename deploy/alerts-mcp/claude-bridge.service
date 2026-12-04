@@ -1,0 +1,19 @@
+[Unit]
+Description=Claude bridge: alert.fired events from the alerts MCP -> Logfire, where Claude reads them
+After=alerts-mcp.service
+Wants=alerts-mcp.service
+
+[Service]
+WorkingDirectory=%h/alerts-mcp/current
+EnvironmentFile=%h/.config/prod-worker/env
+EnvironmentFile=%h/alerts-mcp/current/claude-bridge.env
+Environment=PYTHONPATH=%h/alerts-mcp/current
+ExecStart=%h/alerts-mcp/current/.venv/bin/python -m mps.alerts.claude_bridge
+Restart=always
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+MemoryMax=128M
+
+[Install]
+WantedBy=default.target

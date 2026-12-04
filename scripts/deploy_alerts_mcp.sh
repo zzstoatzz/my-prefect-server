@@ -8,8 +8,8 @@ if ! git diff --quiet HEAD -- packages/mps/src/mps/alerts deploy/alerts-mcp scri
 fi
 release="/home/stoat/alerts-mcp/releases/$sha"
 ssh heavypad "mkdir -p '$release/mps/alerts'"
-scp packages/mps/src/mps/alerts/{__init__,model,recovery,server}.py "heavypad:$release/mps/alerts/"
-scp deploy/alerts-mcp/{pyproject.toml,uv.lock,env,alerts-mcp.service} "heavypad:$release/"
+scp packages/mps/src/mps/alerts/{__init__,model,recovery,server,claude_bridge}.py "heavypad:$release/mps/alerts/"
+scp deploy/alerts-mcp/{pyproject.toml,uv.lock,env,alerts-mcp.service,claude-bridge.service,claude-bridge.env} "heavypad:$release/"
 ssh heavypad bash -s -- "$release" <<'REMOTE'
 set -euo pipefail
 release=$1
@@ -24,9 +24,13 @@ fi
 mkdir -p "$HOME/.config/alerts-mcp" "$HOME/.config/systemd/user"
 install -m 0600 env "$HOME/.config/alerts-mcp/env"
 install -m 0644 alerts-mcp.service "$HOME/.config/systemd/user/alerts-mcp.service"
+install -m 0644 claude-bridge.service "$HOME/.config/systemd/user/claude-bridge.service"
 ln -sfn "$release" "$HOME/alerts-mcp/current"
 systemctl --user daemon-reload
 systemctl --user enable alerts-mcp.service
 systemctl --user restart alerts-mcp.service
 systemctl --user is-active alerts-mcp.service
+systemctl --user enable claude-bridge.service
+systemctl --user restart claude-bridge.service
+systemctl --user is-active claude-bridge.service
 REMOTE
