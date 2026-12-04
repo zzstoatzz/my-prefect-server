@@ -9,7 +9,9 @@ a finding, not a failed sweep.
 Failure semantics mirror fleet_health.py: unhealthy servers are logged,
 recorded in the markdown artifact, and emitted as `fleet-health.unhealthy`
 (resource id `mcp-fleet-health`) so the existing "fleet unhealthy -> discord"
-automation pages on them. The flow run fails only when the sweep itself cannot
+automation pages on them. Most of the fleet is other people's servers, so a
+page goes out when the set of failing servers changes and again once a day
+while it holds, not every hourly sweep. The flow run fails only when the sweep itself cannot
 run (the atlas registry is unreachable after retries).
 """
 
@@ -25,10 +27,23 @@ from prefect import flow, get_run_logger, task
 from prefect.artifacts import acreate_markdown_artifact
 from prefect.cache_policies import NO_CACHE
 from prefect.events import emit_event
+from prefect.variables import Variable
 
 from flows.fleet_events import unhealthy_payload
 
 DEFAULT_ATLAS_URL = "https://mcp.waow.tech/api/atlas.json"
+STATE = "mcp-fleet-health"
+REMIND_AFTER = 24 * 3600
+
+
+def page_decision(state: dict, failing: list[str], now: float) -> tuple[bool, dict]:
+    """Whether this sweep pages, and the state to keep for the next one."""
+    if not failing:
+        return False, {}
+    names = sorted(failing)
+    if names != state.get("failing") or now - state.get("paged", 0) >= REMIND_AFTER:
+        return True, {"failing": names, "paged": now}
+    return False, state
 
 
 @dataclass
@@ -127,8 +142,19 @@ async def mcp_fleet_health(
     logger.info("%d/%d servers healthy", len(up), len(fleet))
     if unhealthy:
         logger.warning("%d unhealthy: %s", len(unhealthy), " | ".join(unhealthy))
+    state = await Variable.aget(STATE, default={})
+    page, following = page_decision(
+        state if isinstance(state, dict) else {},
+        [r.name for r in results if not r.healthy],
+        time.time(),
+    )
+    if page:
         emit_event(
             event="fleet-health.unhealthy",
             resource={"prefect.resource.id": "mcp-fleet-health"},
             payload=unhealthy_payload(unhealthy),
         )
+    elif unhealthy:
+        logger.info("same failing set as the last page; not paging again yet")
+    if following != state:
+        await Variable.aset(STATE, following, overwrite=True)

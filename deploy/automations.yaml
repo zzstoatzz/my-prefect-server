@@ -49,6 +49,8 @@ automations:
   - name: fleet unhealthy -> discord
     description: >-
       Endpoint or Stream deep-check findings; full results live in Hub.
+      mcp-fleet-health emits only when its failing set changes, or daily
+      while it holds.
     enabled: true
     trigger:
       type: event
@@ -407,7 +409,8 @@ automations:
     description: >-
       One of the operator's relays fell behind the network, or recovered, by
       relay-eval's network-absolute verdict; or relay-eval stopped scoring.
-      Emitted by the relay-health flow on transitions only. On 2026-08-18
+      Emitted by the relay-health flow on transitions, and again each day a
+      condition stays unresolved. On 2026-08-18
       zlay.waow.tech carried about 18% of the network for 16.5 hours and nobody
       was told, because reporting was left to Phi's judgment.
     enabled: true
