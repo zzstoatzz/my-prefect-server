@@ -36,9 +36,9 @@ def _sandbox_projects() -> list[str]:
     ]
 
 
-@task(retries=3, retry_delay_seconds=[2, 5, 10], retry_jitter_factor=0.5)
+@task(retries=3, retry_delay_seconds=[30, 120, 300], retry_jitter_factor=0.5)
 def pull(checkout: Path) -> str:
-    _run("git", "pull", "--quiet", "--ff-only", cwd=checkout)
+    _run("git", "pull", "--quiet", "--rebase", cwd=checkout)
     return _run("git", "rev-parse", "--short", "HEAD", cwd=checkout).strip()
 
 
@@ -72,15 +72,19 @@ def daily(checkout: Path, env: dict) -> int:
     return (checkout / "history" / "runs.jsonl").read_text().count("\n") - before
 
 
-@task(retries=3, retry_delay_seconds=[2, 5, 10], retry_jitter_factor=0.5)
+@task(retries=3, retry_delay_seconds=[30, 120, 300], retry_jitter_factor=0.5)
 def push(checkout: Path, runs: int) -> str:
-    if not _run("git", "status", "--porcelain", "history/runs.jsonl", cwd=checkout).strip():
-        return _run("git", "rev-parse", "--short", "HEAD", cwd=checkout).strip()
-    _run("git", "add", "history/runs.jsonl", cwd=checkout)
-    day = datetime.datetime.now(datetime.UTC).date().isoformat()
-    _run(
-        "git", "commit", "--quiet", "-m", f"history: daily pass, {day} ({runs} runs)", cwd=checkout
-    )
+    if _run("git", "status", "--porcelain", "history/runs.jsonl", cwd=checkout).strip():
+        _run("git", "add", "history/runs.jsonl", cwd=checkout)
+        day = datetime.datetime.now(datetime.UTC).date().isoformat()
+        _run(
+            "git",
+            "commit",
+            "--quiet",
+            "-m",
+            f"history: daily pass, {day} ({runs} runs)",
+            cwd=checkout,
+        )
     _run("git", "pull", "--quiet", "--rebase", cwd=checkout)
     _run("git", "push", "--quiet", "origin", "HEAD:main", cwd=checkout)
     return _run("git", "rev-parse", "--short", "HEAD", cwd=checkout).strip()

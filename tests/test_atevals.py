@@ -49,3 +49,13 @@ def test_sandbox_stop_touches_only_eval_projects(monkeypatch):
     ]
     monkeypatch.setattr(atevals, "_run", lambda *args, cwd, env=None: json.dumps(listed))
     assert atevals._sandbox_projects() == ["atproto-sandbox", "atevals-account"]
+
+
+def test_push_retry_pushes_a_commit_an_earlier_attempt_made(tmp_path):
+    remote, work = checkout_with_remote(tmp_path)
+    with (work / "history" / "runs.jsonl").open("a") as f:
+        f.write('{"eval": "b"}\n')
+    git("add", ".", cwd=work)
+    git("commit", "--quiet", "-m", "history: daily pass", cwd=work)
+    pushed = atevals.push.fn(work, 1)
+    assert git("rev-parse", "--short", "main", cwd=remote) == pushed
