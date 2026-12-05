@@ -24,7 +24,7 @@ environment:
 # uv's download cache persists between runs, so a run fetches only the wheels
 # a uv.lock change adds instead of the whole environment from PyPI.
 cache:
-  - key: uv
+  - key: uv-v2
     hash:
       - uv.lock
     fallback: true
