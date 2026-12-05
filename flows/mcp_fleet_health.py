@@ -11,8 +11,11 @@ recorded in the markdown artifact, and emitted as `fleet-health.unhealthy`
 (resource id `mcp-fleet-health`) so the existing "fleet unhealthy -> discord"
 automation pages on them. Most of the fleet is other people's servers, so a
 page goes out when the set of failing servers changes and again once a day
-while it holds, not every hourly sweep. The flow run fails only when the sweep itself cannot
-run (the atlas registry is unreachable after retries).
+while it holds, not every hourly sweep. Servers named in `quiet` are still swept
+and shown in the artifact but never page: Atmosphere MCP is a third party's
+server that has been broken for days, and paging on it is noise. The flow run
+fails only when the sweep itself cannot run (the atlas registry is unreachable
+after retries).
 """
 
 import asyncio
@@ -34,6 +37,7 @@ from flows.fleet_events import unhealthy_payload
 DEFAULT_ATLAS_URL = "https://mcp.waow.tech/api/atlas.json"
 STATE = "mcp-fleet-health"
 REMIND_AFTER = 24 * 3600
+QUIET = ("Atmosphere MCP",)
 
 
 def page_decision(state: dict, failing: list[str], now: float) -> tuple[bool, dict]:
@@ -93,7 +97,9 @@ async def discover(group: ClientGroup) -> tuple[dict[str, int], dict[str, str | 
 async def mcp_fleet_health(
     atlas_url: str = DEFAULT_ATLAS_URL,
     connect_timeout_s: float = 20,
+    quiet: list[str] | None = None,
 ) -> None:
+    quiet = list(QUIET) if quiet is None else quiet
     logger = get_run_logger()
     logger.info("fastmcp %s", version("fastmcp"))
     fleet = await fetch_fleet(atlas_url)
@@ -128,9 +134,11 @@ async def mcp_fleet_health(
             return_exceptions=True,
         )
 
-    unhealthy = [f"{r.name}: {r.detail}" for r in results if not r.healthy]
+    loud = [r for r in results if not r.healthy and r.name not in quiet]
+    unhealthy = [f"{r.name}: {r.detail}" for r in loud]
     rows = ["| server | status | detail |", "| --- | --- | --- |"] + [
-        f"| {r.name} | {'ok' if r.healthy else '**DOWN**'} | {r.detail} |"
+        f"| {r.name} | {'ok' if r.healthy else 'down (quiet)' if r.name in quiet else '**DOWN**'}"
+        f" | {r.detail} |"
         for r in sorted(results, key=lambda r: r.name)
     ]
     await acreate_markdown_artifact(
@@ -142,10 +150,13 @@ async def mcp_fleet_health(
     logger.info("%d/%d servers healthy", len(up), len(fleet))
     if unhealthy:
         logger.warning("%d unhealthy: %s", len(unhealthy), " | ".join(unhealthy))
+    for r in results:
+        if not r.healthy and r.name in quiet:
+            logger.info("quiet, not paging: %s: %s", r.name, r.detail)
     state = await Variable.aget(STATE, default={})
     page, following = page_decision(
         state if isinstance(state, dict) else {},
-        [r.name for r in results if not r.healthy],
+        [r.name for r in loud],
         time.time(),
     )
     if page:

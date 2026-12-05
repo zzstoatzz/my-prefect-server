@@ -23,3 +23,9 @@ def test_a_change_in_the_failing_set_pages_and_recovery_resets():
     assert not page and state == {}
     page, _ = page_decision(state, ["a"], NOW + 240)
     assert page
+
+
+def test_atmosphere_is_quiet_by_default():
+    from flows.mcp_fleet_health import QUIET
+
+    assert "Atmosphere MCP" in QUIET
