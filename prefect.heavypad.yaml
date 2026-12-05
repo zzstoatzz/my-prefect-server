@@ -261,6 +261,37 @@ deployments:
         timezone: UTC
         active: true
 
+  - name: atevals-daily
+    entrypoint: flows/atevals.py:atevals_daily
+    tags: [publish, heavypad]
+    parameters:
+      checkout: ~/tangled.org/zzstoatzz.io/evals
+      sandbox: ~/tangled.org/kandake.africa/atmosphereinabox
+      pi_bin: ~/.local/share/atevals/pi/node_modules/.bin
+    work_pool:
+      name: heavypad-build-pool
+      job_variables:
+        command: >-
+          env PREFECT_LOCAL_STORAGE_PATH=/home/stoat/prefect-analytics/storage PREFECT_PLUGINS_ENABLED=true
+          PREFECT_PLUGINS_ALLOW=mps-secrets uv run --no-project --python 3.13.11 --with prefect==3.9.3
+          --with 'my-prefect-server @ git+https://github.com/zzstoatzz/my-prefect-server.git{{ $MPS_PIN }}'
+          prefect flow-run execute
+        env:
+          MPS_PIN: "{{ $MPS_PIN }}"
+          PREFECT_PLUGINS_ENABLED: "true"
+          PREFECT_PLUGINS_ALLOW: mps-secrets
+          PREFECT_LOCAL_STORAGE_PATH: /home/stoat/prefect-analytics/storage
+          DOCKER_HOST: unix:///var/run/docker.sock
+          OPENROUTER_API_KEY: prefect-block://openrouter-api-key
+          EVAL_APP_PASSWORD: prefect-block://atevals-app-password
+    concurrency_limit:
+      limit: 1
+      collision_strategy: CANCEL_NEW
+    schedules:
+      - cron: "30 8 * * *"
+        timezone: UTC
+        active: true
+
   - name: bisk-snapshot
     entrypoint: flows/bisk.py:bisk_snapshot
     tags: [publish, heavypad]
