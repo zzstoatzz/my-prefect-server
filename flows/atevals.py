@@ -111,7 +111,7 @@ def _commit_and_push(checkout: Path, runs: int, env: dict | None) -> str:
 def atevals_daily(
     checkout: str, sandbox: str, pi_bin: str, push_key_block: str | None = None
 ) -> str:
-    """run every atevals eval on every daily model, with and without docs, and push the history."""
+    """run the atevals evals whose inputs changed, within the monthly budget, and push the history."""
     checkout_path, sandbox_path = Path(checkout).expanduser(), Path(sandbox).expanduser()
     env = {
         **{k: v for k, v in os.environ.items() if k != "UV_PYTHON"},
