@@ -1,4 +1,4 @@
-"""atevals-daily — run every atevals eval once and push the day's history.
+"""atevals-daily — run every atevals eval once and push the history.
 
 The evals live in tangled.org/zzstoatzz.io/evals and run from a checkout on
 heavypad: `scripts/daily.py` runs each eval on each model in its `daily.md`,

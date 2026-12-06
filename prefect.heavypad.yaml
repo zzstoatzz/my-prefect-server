@@ -289,7 +289,7 @@ deployments:
       limit: 1
       collision_strategy: CANCEL_NEW
     schedules:
-      - cron: "30 8 * * *"
+      - cron: "30 8 * * 1"
         timezone: UTC
         active: true
 
