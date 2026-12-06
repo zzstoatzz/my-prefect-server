@@ -13,8 +13,10 @@ import datetime
 import json
 import os
 import subprocess
+import tempfile
 from pathlib import Path
 
+from mps.blocks import secret_sync
 from prefect import flow, get_run_logger, task
 
 
@@ -73,7 +75,22 @@ def daily(checkout: Path, env: dict) -> int:
 
 
 @task(retries=3, retry_delay_seconds=[30, 120, 300], retry_jitter_factor=0.5)
-def push(checkout: Path, runs: int) -> str:
+def push(checkout: Path, runs: int, ssh_key: str | None = None) -> str:
+    """commit the new history lines and push them; ssh_key, when given, is the only key git offers."""
+    with tempfile.TemporaryDirectory() as keys:
+        env = None
+        if ssh_key:
+            key = Path(keys) / "id"
+            key.touch(mode=0o600)
+            key.write_text(ssh_key.rstrip("\n") + "\n")
+            env = {
+                **os.environ,
+                "GIT_SSH_COMMAND": f"ssh -i {key} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new",
+            }
+        return _commit_and_push(checkout, runs, env)
+
+
+def _commit_and_push(checkout: Path, runs: int, env: dict | None) -> str:
     if _run("git", "status", "--porcelain", "history/runs.jsonl", cwd=checkout).strip():
         _run("git", "add", "history/runs.jsonl", cwd=checkout)
         day = datetime.datetime.now(datetime.UTC).date().isoformat()
@@ -85,13 +102,15 @@ def push(checkout: Path, runs: int) -> str:
             f"history: daily pass, {day} ({runs} runs)",
             cwd=checkout,
         )
-    _run("git", "pull", "--quiet", "--rebase", cwd=checkout)
-    _run("git", "push", "--quiet", "origin", "HEAD:main", cwd=checkout)
+    _run("git", "pull", "--quiet", "--rebase", cwd=checkout, env=env)
+    _run("git", "push", "--quiet", "origin", "HEAD:main", cwd=checkout, env=env)
     return _run("git", "rev-parse", "--short", "HEAD", cwd=checkout).strip()
 
 
 @flow(name="atevals-daily", log_prints=True)
-def atevals_daily(checkout: str, sandbox: str, pi_bin: str) -> str:
+def atevals_daily(
+    checkout: str, sandbox: str, pi_bin: str, push_key_block: str | None = None
+) -> str:
     """run every atevals eval on every daily model, with and without docs, and push the history."""
     checkout_path, sandbox_path = Path(checkout).expanduser(), Path(sandbox).expanduser()
     env = {
@@ -106,6 +125,7 @@ def atevals_daily(checkout: str, sandbox: str, pi_bin: str) -> str:
         runs = daily(checkout_path, env)
     finally:
         sandbox_stop()
-    pushed = push(checkout_path, runs)
+    key = secret_sync(push_key_block) if push_key_block else None
+    pushed = push(checkout_path, runs, key)
     print(f"{runs} runs recorded, history at {pushed}")
     return pushed

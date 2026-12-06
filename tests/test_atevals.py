@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 
 from flows import atevals
@@ -59,3 +60,22 @@ def test_push_retry_pushes_a_commit_an_earlier_attempt_made(tmp_path):
     git("commit", "--quiet", "-m", "history: daily pass", cwd=work)
     pushed = atevals.push.fn(work, 1)
     assert git("rev-parse", "--short", "main", cwd=remote) == pushed
+
+
+def test_push_offers_only_the_given_key(tmp_path, monkeypatch):
+    _remote, work = checkout_with_remote(tmp_path)
+    seen = []
+    real = atevals._run
+
+    def spy(*args, cwd, env=None):
+        if args[1] == "push":
+            seen.append((env or {}).get("GIT_SSH_COMMAND", ""))
+        return real(*args, cwd=cwd, env=env)
+
+    monkeypatch.setattr(atevals, "_run", spy)
+    with (work / "history" / "runs.jsonl").open("a") as f:
+        f.write('{"eval": "b"}\n')
+    atevals.push.fn(work, 1, "-----BEGIN OPENSSH PRIVATE KEY-----\nfake\n")
+    assert len(seen) == 1 and "IdentitiesOnly=yes" in seen[0]
+    key = seen[0].split("-i ")[1].split()[0]
+    assert not os.path.exists(key)

@@ -268,6 +268,7 @@ deployments:
       checkout: ~/tangled.org/zzstoatzz.io/evals
       sandbox: ~/tangled.org/kandake.africa/atmosphereinabox
       pi_bin: ~/.local/share/atevals/pi/node_modules/.bin
+      push_key_block: atevals-push-ssh-key
     work_pool:
       name: heavypad-build-pool
       job_variables:
