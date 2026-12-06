@@ -1,12 +1,12 @@
-"""atevals-daily — run every atevals eval once and push the history.
+"""atevals-daily — rerun the atevals evals whose inputs changed and push the history.
 
 The evals live in tangled.org/zzstoatzz.io/evals and run from a checkout on
-heavypad: `scripts/daily.py` runs each eval on each model in its `daily.md`,
-without and with the atproto docs MCP, and appends one line per run to
-`history/runs.jsonl`. This flow brings up the atmosphere-in-a-box sandbox the
-sandbox evals need, runs the pass, stops the sandbox again, and commits and
-pushes the new history lines. A pass is about an hour of mostly waiting on
-OpenRouter; measured on 2026-12-05 it averaged under a tenth of a core.
+heavypad. `scripts/daily.py` plans first: a run (one eval on one model, without
+or with the atproto docs MCP) is due only when an input changed since its last
+run, or when that run is a month old, and the plan stops at the monthly budget
+in the checkout's `daily.md`. Most days nothing is due and no model is called.
+This flow brings up the atmosphere-in-a-box sandbox the sandbox evals need,
+runs the plan, stops the sandbox again, and pushes any new history lines.
 """
 
 import datetime
