@@ -84,6 +84,9 @@ SUPPLEMENTAL_CHECKS: list[tuple[str, str]] = [
     # the autofix revise path (mps.pull_comment_bridge); 503 once its stream
     # subscription has been down past STALE_AFTER_S. localhost: both run on heavypad
     ("pull-comment-bridge", "http://127.0.0.1:8791/health"),
+    # 503 when noti's sweep cron stops ticking or its due accounts stop refreshing;
+    # the JSON body says which (observe skill in the noti repo)
+    ("noti sync", "https://noti.waow.tech/health/sync"),
 ]
 
 
