@@ -749,14 +749,7 @@ deployments:
     - pipeline
     - heavypad
     entrypoint: flows/brief.py:brief
-    triggers:
-    - type: event
-      expect:
-      - prefect.flow-run.Completed
-      match_related:
-        prefect.resource.name: transform
-        prefect.resource.role: deployment
-      enabled: true
+    triggers: []
     work_pool:
       name: heavypad-background-pool
       job_variables:

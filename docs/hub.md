@@ -1,12 +1,11 @@
 # hub
 
 Action item dashboard and intelligence pipeline at [hub.waow.tech](https://hub.waow.tech).
-It scores GitHub and Tangled issues, PRs and email, generates briefings after
-successful transforms, and maintains Phi's long-term memory.
+It scores GitHub and Tangled issues, PRs and email, and generates a private briefing on request.
 
 ## data sources
 
-a single `ingest` flow runs hourly on cron and fetches all data sources concurrently, then writes to DuckDB sequentially. downstream flows (classify-emails, transform, brief, phi-memory-synthesis) are event-driven via deployment triggers — they only run when upstream completes.
+a single `ingest` flow runs hourly on cron and fetches all data sources concurrently, then writes to DuckDB sequentially. downstream flows (classify-emails and transform) are event-driven via deployment triggers — they only run when upstream completes.
 
 DuckDB allows one read-write process per file, and flows on independent schedules (e.g. `docket`'s archive vs `transform`'s dbt build) can collide on it. every RW open of `analytics.duckdb` therefore holds the `analytics-duckdb-writer` global concurrency limit (limit=1, server-side) via `mps.lock.analytics_write_slot`, so writers queue instead of dying on the file lock. read paths avoid the lock entirely by snapshotting the file to `/tmp` first.
 
@@ -46,14 +45,9 @@ and its observed schema/column lineage.
                                           transform (dbt)
                                           [on classify-emails ✓]
                                                   │
-                        ┌─────────────────────────┼──────────┐
-                        ▼                         ▼          ▼
-                      brief                    phi-memory-synthesis    hub UI
-                  [on transform ✓]         [on transform ✓]
-                        │                         │
-                        ▼                         ▼
-                  briefing.json              TurboPuffer
-                  /api/briefing.json         (phi-users-*)
+                                                  ▼
+                                         hub export and UI
+                                  manual brief reads scored items
 
                         phi identity flows
   ─────────────────────────────────────────────
@@ -78,8 +72,8 @@ revisions; CI itself does not register deployments. Git, wheel and image routes
 have different delivery contracts; see [deployment validation](deployments-validation.md).
 
 Ingest triggers classification, which triggers the Prefect transform handoff to
-Dagster. Successful transform completion starts brief and memory synthesis;
-phi-atlas completion starts docket. The FastMCP attention pipeline is described
+Dagster. The handoff ends with the Hub export.
+Phi-atlas completion starts docket. The FastMCP attention pipeline is described
 [separately](fastmcp-attention.md). Read current cron expressions from the
 manifest rather than maintaining another deployment inventory here.
 
@@ -98,7 +92,10 @@ scales above one without inflating low scores, then selects the top 200. The
 
 ## curation
 
-the `brief` flow fires automatically when `transform` completes (via deployment trigger). it:
+Run `just prefect deployment run brief/brief` only for an explicit private
+briefing request. This sends ranked metadata including email subjects and
+senders to Anthropic on a cache miss. The last result remains available with
+its generation time. Reading Hub never starts inference. The flow
 
 1. snapshots DuckDB to `/tmp` (bypass exclusive flock)
 2. loads top 200 items from `hub_action_items`
@@ -109,15 +106,7 @@ the `brief` flow fires automatically when `transform` completes (via deployment 
 The model and cache policy are in `flows/brief.py`; the output schema is in
 `packages/mps/src/mps/briefing.py`.
 
-## phi-memory-synthesis
-
-the `phi-memory-synthesis` flow fires in parallel with `brief` when `transform` completes. it maintains phi's long-term memory in TurboPuffer.
-
-**relationship summaries** — for each user phi has interacted with (from `int_phi_user_profiles`), loads their observations and recent interactions from DuckDB, resolves their bluesky profile, and sends to claude haiku to synthesize a dense relationship summary. writes to `phi-users-{handle}` namespaces as `kind="summary"` records. cached by observations content hash — skips the LLM when data unchanged.
-
-**liked post observations** — loads recently resolved liked posts from DuckDB (`raw_liked_posts`), groups by author, queries TurboPuffer for existing knowledge about each author, searches pub-search for their publications, then extracts 1-3 atomic observations per author via LLM. uses ADD/UPDATE/NOOP reconciliation to avoid duplicating what phi already knows. writes to `phi-users-{author_handle}` namespaces as `kind="observation"` records.
-
-the result: observations from likes are indistinguishable from observations phi creates during conversations — same schema, same namespaces, same reconciliation logic.
+Relationship synthesis was retired. See [analytics](analytics.md#memory-synthesis-retirement).
 
 ## phi-tag-maintenance and phi identity
 
@@ -170,7 +159,7 @@ The helper writes an append-only JSONL file next to the analytics DB
 into `raw_llm_spend`, while the hub reads the live JSONL file directly
 for near-live totals.
 
-The landing page shows phi-memory-synthesis 24h/7d spend, recent calls, top flows, the
+The landing page shows 24h/7d spend, recent calls, top flows, the
 models in use, and the prompt-cache hit rate for the window. Tiny nonzero costs
 are displayed with enough decimal places to avoid misleading `$0.00` rows for
 cheap embedding calls.

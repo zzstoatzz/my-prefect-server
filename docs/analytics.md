@@ -20,7 +20,7 @@ that is actually read.
 | `raw_phi_dockets` | `docket` | docket history (append per run) |
 | `raw_llm_spend` | Dagster `llm_spend` (from `llm-spend.jsonl`) | ad hoc queries |
 | `int_phi_user_profiles` | dbt | Legacy summary input; retained pending table-retirement inventory |
-| `hub_action_items` (from the `int_*_scored` models) | dbt | `brief`, hub export |
+| `hub_action_items` (from the `int_*_scored` models) | dbt | on-demand `brief`, hub export |
 | `raw_fastmcp_items` | `fastmcp-warehouse` (hourly at :45, GraphQL) | dbt `models/fastmcp` |
 | `fastmcp_daily`, `fastmcp_weekly`, `fastmcp_stuck` (from `fastmcp_pr_flow`) | dbt | hub export, `/api/agents/fastmcp-triage`, phi's `inspect_fastmcp_triage` and weekly `fastmcp-watch` |
 
@@ -28,8 +28,7 @@ The hub (`hub.waow.tech`, served from HeavyPad through the Cloudflare tunnel)
 reads `hub.duckdb`, which Dagster's `hub_export` writes after dbt. Besides the
 page, it serves `/api/agents/discovery-pool` (phi), `/api/agents/fastmcp-triage`
 (phi), `/api/costs.json` (cost exports in other repos) and `/api/presence`.
-Cloudflare Access exempts public paths one by one; a new agent route needs its
-own bypass before phi (on fly.io) can read it.
+Phi runs on HeavyPad. Keep private assets behind authentication.
 
 Grafana reads a copy refreshed by `prefect-grafana-snapshot` when the file
 changes; it never opens the live file.

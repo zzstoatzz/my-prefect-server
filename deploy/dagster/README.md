@@ -3,8 +3,7 @@
 Dagster owns execution, materializations, schema/column lineage, and the hub export
 for the complete dbt project in `analytics/`. It runs on HeavyPad, beside the
 analytics database. The existing Prefect `transform` deployment is now only a
-handoff: it submits a Dagster run and waits for success. Its completion still
-triggers `brief` and `phi-memory-synthesis`; ingest and classification are unchanged.
+handoff: it submits a Dagster run and waits for success. The private `brief` deployment runs on demand. Relationship synthesis is retired.
 
 The Prefect flow UUID is also the Dagster run UUID. A retry reattaches to that run
 rather than building twice, and a Dagster failure fails the handoff. No downstream
