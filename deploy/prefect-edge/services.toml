@@ -1,6 +1,6 @@
 [hub]
-image = "sha256:0ec62fa2b45a5a0c8e4b85cd67de6fdf18f31ca88737b3bafd3fe10c31008bb2"
-source_revision = "41514dc86b800c04640ef8879a9c421799e6f377"
+image = "sha256:f1b98293d7d50f3ae34572bdd584203858a7e6ee4662e8b315ef80e75e15def9"
+source_revision = "c533c157a51314f5debf0109d62507ec152bc582"
 port = 13000
 container_port = 3000
 memory = "384m"
