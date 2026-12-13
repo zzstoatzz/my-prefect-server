@@ -21,7 +21,7 @@ before assuming a remotely hosted service has no home dependency.
 | prefect-edge (hub, grafana, prometheus, proxy, push), dagster hub | hub.waow.tech, tailnet | this repo, `deploy/prefect-edge`, `deploy/dagster` | Unit/env configuration is covered by the host snapshot. Their persistent directories under `.local/share/prefect-edge` and `.local/share/dagster-hub` are **not included** by the committed backup script. The Grafana timer only copies analytics locally. |
 | gardener exe worker (disabled), pull-comment bridge, phi inference, bandwidth watchdog | Funnel :8443 (inference gateway) | this repo, `deploy/*` | `.local/state` and `phi-inference/state` are included in the host snapshot. Do not enable the retired exe worker during recovery. |
 | inbox-zero, protonmail bridge, hydroxide | none | this repo, `deploy/inbox-zero` | Mailbox state and bridge credentials in the host snapshot. |
-| talky-jev and its Slack bridge, remind | none | `zzstoatzz.io/talky-jev`, `waow.tech/remind` | State and env in the host snapshot. |
+| talky-jev and its Slack bridge | none | `zzstoatzz.io/talky-jev` | State and env in the host snapshot. Remind runs in Cellar. Do not restore its user service or credentials from older snapshots. |
 | albedo phone | Serve :11443 | albedo; `sandbox.sh` in the host snapshot | none |
 | heavypad studio | Serve :9443 | **no repository**; app source is only in the host snapshot | queue state in the host snapshot |
 | heavypad-llama (Gemma) | tailnet | this repo, `deploy/heavypad-llama` | model file is re-downloaded |
