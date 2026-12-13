@@ -1,6 +1,9 @@
-import httpx
+import json
+from datetime import UTC, datetime, timedelta
+
 import pytest
-from mps.alerts.hub import create_hub, outcomes
+from mps.alerts.hub import create_hub
+from mps.alerts.projections import discovery_pool, outcomes
 from mps.alerts.server import TailscaleIdentity, create_app
 from starlette.testclient import TestClient
 
@@ -66,24 +69,36 @@ def call(c, tool, args=None, token=None):
     return r.json()["result"]
 
 
-def test_catalog_and_reads_agree_and_do_not_leak_across_requests():
-    def fetch(request):
-        assert "authorization" not in request.headers
-        if request.url.path.endswith("fastmcp-triage"):
-            return httpx.Response(200, json=sample())
-        return httpx.Response(
-            200, json=[{"handle": "private", "sample_posts": [{"uri": "at://p", "text": "hi"}]}]
-        )
-
-    app = create_hub(DESKTOP, TOKEN, httpx.MockTransport(fetch)).http_app(
+def reader(path):
+    return create_hub(DESKTOP, TOKEN, path).http_app(
         stateless_http=True, json_response=True, allowed_hosts=[HOST]
     )
+
+
+def test_catalog_and_reads_agree_and_do_not_leak_across_requests(tmp_path):
+    path = tmp_path / "context.json"
+    path.write_text(
+        json.dumps(
+            {
+                "context_catalog": {"checked_at": datetime.now(UTC).isoformat()},
+                "fastmcp_triage": sample(),
+                "discovery_pool": {
+                    "authors": [
+                        {"handle": "private", "sample_posts": [{"uri": "at://p", "text": "hi"}]}
+                    ]
+                },
+            }
+        )
+    )
+    app = reader(path)
     with TestClient(app, base_url=f"http://{HOST}", client=(OTHER, 1)) as c:
         assert set(call(c, "list_hub_assets")["structuredContent"]) == {"fastmcp_outcomes"}
         assert set(call(c, "list_hub_assets", token=TOKEN)["structuredContent"]) == {
             "fastmcp_outcomes",
             "discovery_samples",
             "discovery_pool",
+            "fastmcp_triage",
+            "context_catalog",
         }
         assert call(c, "read_hub_asset", {"asset": "hub_reads"}, TOKEN)["isError"]
         assert call(c, "read_hub_asset", {"asset": "discovery_samples"}, TOKEN)[
@@ -91,6 +106,8 @@ def test_catalog_and_reads_agree_and_do_not_leak_across_requests():
         ] == {"posts": [{"uri": "at://p", "text": "hi"}]}
         assert call(c, "read_hub_asset", {"asset": "discovery_samples"})["isError"]
         assert call(c, "read_hub_asset", {"asset": "fastmcp_outcomes"}, "wrong")["isError"]
+        for key in ("discovery_pool", "fastmcp_triage", "context_catalog"):
+            assert call(c, "read_hub_asset", {"asset": key})["isError"]
         assert c.get("/outcomes.json").json() == outcomes(sample())
     with TestClient(app, base_url=f"http://{HOST}", client=(DESKTOP, 1)) as c:
         assert "hub_reads" in call(c, "list_hub_assets")["structuredContent"]
@@ -101,13 +118,23 @@ def test_catalog_and_reads_agree_and_do_not_leak_across_requests():
         ]
 
 
-def test_upstream_failure_is_not_empty_success_or_a_read():
-    def unavailable(request):
-        return httpx.Response(503, text="private error")
-
-    app = create_hub(DESKTOP, TOKEN, httpx.MockTransport(unavailable)).http_app(
-        stateless_http=True, json_response=True, allowed_hosts=[HOST]
-    )
+@pytest.mark.parametrize("state", ["missing", "invalid", "stale"])
+def test_upstream_failure_is_not_empty_success_or_a_read(tmp_path, state):
+    path = tmp_path / "context.json"
+    if state == "invalid":
+        path.write_text("private error")
+    if state == "stale":
+        path.write_text(
+            json.dumps(
+                {
+                    "context_catalog": {
+                        "checked_at": (datetime.now(UTC) - timedelta(hours=4)).isoformat()
+                    },
+                    "fastmcp_triage": sample(),
+                }
+            )
+        )
+    app = reader(path)
     with TestClient(app, base_url=f"http://{HOST}", client=(DESKTOP, 1)) as c:
         assert c.get("/outcomes.json").status_code == 503
         result = call(c, "read_hub_asset", {"asset": "fastmcp_outcomes"})
@@ -125,33 +152,20 @@ def test_discovery_reserves_backfill_candidates_without_exposing_extra_fields():
 
     row = {"did": "did:plc:a", "handle": "a.test", "last_liked_at": "today", "likes_in_window": 8}
 
-    def fetch(request):
-        assert request.url.params["max_authors"] == "60"
-        assert "authorization" not in request.headers
-        return httpx.Response(
-            200,
-            json=[
-                {**row, "sample_posts": [post(" "), post("wrong", "other")]},
-                {
-                    **row,
-                    "secret": 1,
-                    "sample_posts": [
-                        post("hi"),
-                        {**post("a longer sample"), "secret": 2},
-                        post(""),
-                        post("outside cap"),
-                    ],
-                },
-                {**row, "sample_posts": [post("duplicate")]},
+    rows = [
+        {**row, "sample_posts": [post(" "), post("wrong", "other")]},
+        {
+            **row,
+            "secret": 1,
+            "sample_posts": [
+                post("hi"),
+                {**post("a longer sample"), "secret": 2},
+                post(""),
+                post("outside cap"),
             ],
-        )
-
-    app = create_hub(DESKTOP, TOKEN, httpx.MockTransport(fetch)).http_app(
-        stateless_http=True, json_response=True, allowed_hosts=[HOST]
-    )
-    with TestClient(app, base_url=f"http://{HOST}", client=(OTHER, 1)) as c:
-        args = {"asset": "discovery_pool"}
-        assert call(c, "read_hub_asset", args)["isError"]
-        assert call(c, "read_hub_asset", args, TOKEN)["structuredContent"] == {
-            "authors": [{**row, "sample_posts": [post("a longer sample"), post("hi")]}]
-        }
+        },
+        {**row, "sample_posts": [post("duplicate")]},
+    ]
+    assert discovery_pool(rows) == {
+        "authors": [{**row, "sample_posts": [post("a longer sample"), post("hi")]}]
+    }

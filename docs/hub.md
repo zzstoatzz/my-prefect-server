@@ -69,7 +69,7 @@ revisions; CI itself does not register deployments. Git, wheel and image routes
 have different delivery contracts; see [deployment validation](deployments-validation.md).
 
 Ingest triggers classification, which triggers the Prefect transform handoff to
-Dagster. The handoff ends with the Hub export.
+Dagster. The handoff ends with checked context publication.
 Phi-atlas completion starts docket. The FastMCP attention pipeline is described
 [separately](fastmcp-attention.md). Read current cron expressions from the
 manifest rather than maintaining another deployment inventory here.
@@ -193,7 +193,7 @@ and the production target wrappers.
 ## Scoped asset reads
 
 The existing alerts service mounts one read-only FastMCP app at
-`/hub/mcp` on its tailnet listener. It reads fixed local Hub routes. No
+`/hub/mcp` on its tailnet listener. It reads the checked Dagster snapshot. No
 warehouse connection, model key, caller-supplied URL or arbitrary SQL.
 Call `list_hub_assets` and then `read_hub_asset` with an asset name.
 Both check the caller for each request. A grant adds no posting or write tools.
@@ -234,3 +234,28 @@ author DID and keeps up to three readable samples per author from the latest
 three likes, longest first. The extra candidates let a reader fill thirty
 slots after local exclusions. No conversation, memory or exclusion list is
 sent to Hub. The smaller `discovery_samples` preview is unchanged.
+
+## Phi context publication
+
+In the existing hourly job, `hub_export` precedes `discovery_candidates`
+and `contributor_history`. These read the two fixed loopback projections,
+with no arbitrary SQL, redirects or caller credentials. Dagster stages
+them in memory. Blocking checks require at least 30 eligible authors and
+valid mature cohorts. A failed check keeps the previous context file.
+The reader refuses payloads more than three hours old. The catalog stays
+available to diagnose an overdue refresh. Both inputs share a publication
+boundary, so inspect both checks when either input stops changing.
+
+`context_snapshot` replaces a mode-0600 file next to the slim export.
+Only the tailnet reader needs it. No browser receives this file.
+`context_catalog` identifies source bindings, the last successful check
+and per-asset change times. A content hash is stable across repeated
+publication. It says nothing about successful collection of every upstream
+record. The restricted `fastmcp_triage` projection contains public PR
+evidence. The floor gets only mature aggregates. Neither notebook pages
+nor raw context blocks are Dagster inputs.
+
+Deploy the Dagster release first, run the transform, verify both checks
+and the restricted snapshot, then deploy the alerts reader. A reader
+rollback must preserve its grants. Restore a known-good release through
+the normal deploy procedure, never by making the context file public.
