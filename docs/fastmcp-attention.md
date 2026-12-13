@@ -14,12 +14,12 @@ were deleted. It is stored privately on HeavyPad at
 
 The hourly warehouse supplies backlog, contributor-wait and stuck-PR evidence
 for Phi's weekly review through `/api/agents/fastmcp-triage`; see
-[analytics](analytics.md#fastmcp-triage). The old laptop Logfire dashboard contains
+[analytics](analytics.md#fastmcp-triage). The triage floor reads its own AT Protocol event and queue records. The old laptop Logfire dashboard contains
 historical execution telemetry, not current worker health or pipeline coverage.
 
 ## backlog series
 
-`fastmcp-backlog` (every 30 min, `heavypad-pool`) appends one row of open issue and
+The optional `fastmcp-backlog` deployment runs only on request. The warehouse supplies scheduled counts. Each manual run appends one row of open issue and
 PR counts to `/home/stoat/prefect-analytics/fastmcp-backlog.jsonl`: totals, age
 buckets (`lt_7d`, `d7_30`, `d30_90`, `gt_90d`), unlabeled, awaiting reporter
 (`needs more info` / `needs MRE`), and for PRs draft and bot-authored. Rows with

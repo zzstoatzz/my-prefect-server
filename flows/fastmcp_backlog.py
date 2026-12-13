@@ -1,6 +1,6 @@
 """Snapshot PrefectHQ/fastmcp's open issue and PR counts into an append-only series.
 
-Every 30 minutes. Each run lists the open issues and PRs (one paginated
+On request. Each run lists the open issues and PRs (one paginated
 `/issues?state=open` walk, which includes PRs), buckets them by age, and
 appends one row to `fastmcp-backlog.jsonl` beside analytics.duckdb on the home
 box. The row shape is documented in `mps.github_backlog`. The same counts go to

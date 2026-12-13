@@ -467,10 +467,7 @@ deployments:
     concurrency_limit:
       limit: 1
       collision_strategy: CANCEL_NEW
-    schedules:
-      - cron: '*/30 * * * *'
-        timezone: UTC
-        active: true
+    schedules: []
 
   - name: backup-freshness
     entrypoint: flows/backup_freshness.py:backup_freshness

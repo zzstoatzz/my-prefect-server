@@ -119,3 +119,16 @@ def test_replace_backfill_keeps_live_rows_and_other_repos(tmp_path):
     assert rows == [{"at": "z", "repo": REPO, "source": "backfill"}, live, other]
     append_rows(path, [{"at": "d", "repo": REPO, "source": "live"}])
     assert len(path.read_text().splitlines()) == 4
+
+
+def test_only_the_warehouse_refreshes_fastmcp_on_schedule():
+    from pathlib import Path
+
+    import yaml
+
+    config = yaml.safe_load(Path("prefect.heavypad.yaml").read_text())
+    deployments = {d["name"]: d for d in config["deployments"]}
+    backlog = deployments["fastmcp-backlog"]
+    assert not any(backlog.get(k) for k in ("schedules", "schedule", "triggers"))
+    assert any(s["active"] for s in deployments["fastmcp-warehouse"]["schedules"])
+    assert not {"watch-fastmcp", "fastmcp-brief", "fastmcp-triage"} & deployments.keys()
