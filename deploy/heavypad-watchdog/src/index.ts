@@ -10,7 +10,7 @@ import {
   type State,
 } from "./watchdog";
 
-type Env = { BACKUPS: R2Bucket; DISCORD_WEBHOOK_URL: string };
+type Env = { BACKUPS: R2Bucket; COLIBRI_WEBHOOK_URL: string };
 
 const STATE_KEY = "watchdog/state.json";
 
@@ -57,12 +57,14 @@ async function run(env: Env): Promise<{ failing: string[]; message: string | nul
   const previous = stored === null ? EMPTY_STATE : parseState(await stored.json());
   const { state, message } = decide(now, previous, failing);
   if (message !== null) {
-    const response = await fetch(env.DISCORD_WEBHOOK_URL, {
+    const response = await fetch(env.COLIBRI_WEBHOOK_URL, {
       method: "POST",
+      redirect: "manual",
+      signal: AbortSignal.timeout(25_000),
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ content: message }),
     });
-    if (!response.ok) throw new Error(`discord webhook returned ${response.status}`);
+    if (!response.ok) throw new Error(`Colibri webhook returned ${response.status}`);
   }
   await env.BACKUPS.put(STATE_KEY, JSON.stringify(state));
   return { failing, message };
