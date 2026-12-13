@@ -83,6 +83,7 @@ def test_catalog_and_reads_agree_and_do_not_leak_across_requests():
         assert set(call(c, "list_hub_assets", token=TOKEN)["structuredContent"]) == {
             "fastmcp_outcomes",
             "discovery_samples",
+            "discovery_pool",
         }
         assert call(c, "read_hub_asset", {"asset": "hub_reads"}, TOKEN)["isError"]
         assert call(c, "read_hub_asset", {"asset": "discovery_samples"}, TOKEN)[
@@ -112,3 +113,45 @@ def test_upstream_failure_is_not_empty_success_or_a_read():
         result = call(c, "read_hub_asset", {"asset": "fastmcp_outcomes"})
         assert result["isError"] and "private error" not in str(result)
         assert not call(c, "read_hub_asset", {"asset": "hub_reads"})["structuredContent"]["reads"]
+
+
+def test_discovery_reserves_backfill_candidates_without_exposing_extra_fields():
+    def post(text, did="did:plc:a"):
+        return {
+            "text": text,
+            "uri": f"at://{did}/app.bsky.feed.post/{len(text)}",
+            "liked_at": "today",
+        }
+
+    row = {"did": "did:plc:a", "handle": "a.test", "last_liked_at": "today", "likes_in_window": 8}
+
+    def fetch(request):
+        assert request.url.params["max_authors"] == "60"
+        assert "authorization" not in request.headers
+        return httpx.Response(
+            200,
+            json=[
+                {**row, "sample_posts": [post(" "), post("wrong", "other")]},
+                {
+                    **row,
+                    "secret": 1,
+                    "sample_posts": [
+                        post("hi"),
+                        {**post("a longer sample"), "secret": 2},
+                        post(""),
+                        post("outside cap"),
+                    ],
+                },
+                {**row, "sample_posts": [post("duplicate")]},
+            ],
+        )
+
+    app = create_hub(DESKTOP, TOKEN, httpx.MockTransport(fetch)).http_app(
+        stateless_http=True, json_response=True, allowed_hosts=[HOST]
+    )
+    with TestClient(app, base_url=f"http://{HOST}", client=(OTHER, 1)) as c:
+        args = {"asset": "discovery_pool"}
+        assert call(c, "read_hub_asset", args)["isError"]
+        assert call(c, "read_hub_asset", args, TOKEN)["structuredContent"] == {
+            "authors": [{**row, "sample_posts": [post("a longer sample"), post("hi")]}]
+        }

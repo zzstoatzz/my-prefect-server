@@ -228,3 +228,9 @@ Deploy with `just deploy-alerts-mcp` from pushed main. Check
 projection reads. The log contains grant, asset and source date when present.
 Counters reset on restart and include verification. A floor read means an
 aggregate projection was requested, not that a floor viewer saw it.
+
+The desktop and Phi may also read `discovery_pool`. Hub checks the post
+author DID and keeps up to three readable samples per author from the latest
+three likes, longest first. The extra candidates let a reader fill thirty
+slots after local exclusions. No conversation, memory or exclusion list is
+sent to Hub. The smaller `discovery_samples` preview is unchanged.
