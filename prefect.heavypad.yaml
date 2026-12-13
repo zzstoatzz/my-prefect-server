@@ -147,20 +147,6 @@ deployments:
         timezone: UTC
         active: true
 
-  - name: phi-fastmcp-watch
-    entrypoint: flows/phi_trigger.py:phi_trigger
-    tags: [phi, heavypad]
-    work_pool: *heavypad_phi
-    parameters:
-      slot: fastmcp-watch
-    concurrency_limit:
-      limit: 1
-      collision_strategy: CANCEL_NEW
-    schedules:
-      - cron: "42 16 * * 1"
-        timezone: UTC
-        active: true
-
   - name: phi-editorial
     entrypoint: flows/phi_trigger.py:phi_trigger
     tags: [phi, heavypad]
@@ -449,26 +435,6 @@ deployments:
           PREFECT_LOCAL_STORAGE_PATH: /home/stoat/.local/share/prefect-home/results
     schedules: []
 
-  - name: fastmcp-backlog
-    entrypoint: flows/fastmcp_backlog.py:fastmcp_backlog
-    tags: [watch, heavypad]
-    work_pool:
-      <<: *heavypad
-      job_variables:
-        command: >-
-          uv run --with 'my-prefect-server @ git+https://github.com/zzstoatzz/my-prefect-server.git{{ $MPS_PIN }}'
-          --with prefect==3.9.3 prefect flow-run execute
-        env:
-          MPS_PIN: "{{ $MPS_PIN }}"
-          FASTMCP_BACKLOG_PATH: /home/stoat/prefect-analytics/fastmcp-backlog.jsonl
-          PREFECT_LOCAL_STORAGE_PATH: /home/stoat/.local/share/prefect-home/results
-    parameters:
-      backfill_days: 0
-    concurrency_limit:
-      limit: 1
-      collision_strategy: CANCEL_NEW
-    schedules: []
-
   - name: backup-freshness
     entrypoint: flows/backup_freshness.py:backup_freshness
     tags: [watch, heavypad]
@@ -634,29 +600,6 @@ deployments:
           MPS_PIN: '{{ $MPS_PIN }}'
           ANALYTICS_DB_PATH: /home/stoat/prefect-analytics/analytics.duckdb
           LLM_SPEND_LOG_PATH: /home/stoat/prefect-analytics/llm-spend.jsonl
-          PREFECT_LOCAL_STORAGE_PATH: /home/stoat/prefect-analytics/storage
-          PREFECT_UI_URL: https://prefect-server.waow.tech
-  - name: fastmcp-warehouse
-    tags:
-    - pipeline
-    - heavypad
-    entrypoint: flows/fastmcp_warehouse.py:fastmcp_warehouse
-    concurrency_limit:
-      limit: 1
-      collision_strategy: CANCEL_NEW
-    schedules:
-    - cron: 45 * * * *
-      active: true
-      timezone: UTC
-    work_pool:
-      name: heavypad-background-pool
-      job_variables:
-        command: env PREFECT_LOCAL_STORAGE_PATH=/home/stoat/prefect-analytics/storage PREFECT_PLUGINS_ENABLED=true PREFECT_PLUGINS_ALLOW=mps-secrets uv run --no-project
-          --with prefect==3.9.3 --with 'my-prefect-server @ git+https://github.com/zzstoatzz/my-prefect-server.git{{
-          $MPS_PIN }}' prefect flow-run execute
-        env:
-          MPS_PIN: '{{ $MPS_PIN }}'
-          ANALYTICS_DB_PATH: /home/stoat/prefect-analytics/analytics.duckdb
           PREFECT_LOCAL_STORAGE_PATH: /home/stoat/prefect-analytics/storage
           PREFECT_UI_URL: https://prefect-server.waow.tech
   - name: analytics-maintenance

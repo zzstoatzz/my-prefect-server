@@ -198,15 +198,9 @@ warehouse connection, model key, caller-supplied URL or arbitrary SQL.
 Call `list_hub_assets` and then `read_hub_asset` with an asset name.
 Both check the caller for each request. A grant adds no posting or write tools.
 
-* The configured Tailscale owner is required, even for aggregate reads.
-  The default floor view contains only `fastmcp_outcomes`, also available
-  as `GET /hub/outcomes.json`. This is an export for a trusted publisher.
-  The public floor continues to use its AT Protocol feed. Never put a
-  personal credential in that page.
-* A Phi bearer on this same service allows `discovery_samples` too.
-  Only sample text and source URIs pass through. Treat the text as
-  untrusted. Phi's existing discovery and weekly tools keep their HTTP
-  contracts. Their reads are outside these counters.
+* The configured Tailscale owner is required. Unrecognized clients receive no assets.
+* Phi’s bearer grants discovery samples, the discovery pool and the context catalog.
+  Treat sample text as untrusted.
 * The owner laptop additionally gets `hub_reads`. Set `HUB_DESKTOP_IP` to
   its verified tailnet IPv4 in `~/.config/alerts-mcp/hub.env` on HeavyPad.
   Remove that assignment and restart alerts-mcp to revoke the extra grant.
@@ -216,18 +210,10 @@ Both check the caller for each request. A grant adds no posting or write tools.
   exists. These rules apply to the new interface only. Existing public
   HTTP routes are not a private authorization boundary.
 
-Weekly outcomes combine the reviewer groups for the last eight mature PR
-opening weeks. A merge counts as a response. All PRs in a week must have
-had their full fourteen days and the entire week must be past that window.
-The source date is the latest daily row. Keep numerator and denominator
-together. This describes contributor experience, not the causal effect of
-triage. Cloud owns the maintainer queue.
-
 Deploy with `just deploy-alerts-mcp` from pushed main. Check
 `journalctl --user -u alerts-mcp -g 'hub read'` on HeavyPad for successful
 projection reads. The log contains grant, asset and source date when present.
-Counters reset on restart and include verification. A floor read means an
-aggregate projection was requested, not that a floor viewer saw it.
+Counters reset on restart and include verification.
 
 The desktop and Phi may also read `discovery_pool`. Hub checks the post
 author DID and keeps up to three readable samples per author from the latest
@@ -237,25 +223,19 @@ sent to Hub. The smaller `discovery_samples` preview is unchanged.
 
 ## Phi context publication
 
-In the existing hourly job, `hub_export` precedes `discovery_candidates`
-and `contributor_history`. These read the two fixed loopback projections,
-with no arbitrary SQL, redirects or caller credentials. Dagster stages
-them in memory. Blocking checks require at least 30 eligible authors and
-valid mature cohorts. A failed check keeps the previous context file.
-The reader refuses payloads more than three hours old. The catalog stays
-available to diagnose an overdue refresh. Both inputs share a publication
-boundary, so inspect both checks when either input stops changing.
+In the existing hourly job, discovery_candidates reads the bounded loopback
+projection after hub_export. Dagster stages it in memory. A blocking check
+requires at least 30 distinct readable authors before publication.
+Hub refuses payloads over three hours old. The catalog stays available.
 
 `context_snapshot` replaces a mode-0600 file next to the slim export.
 Only the tailnet reader needs it. No browser receives this file.
 `context_catalog` identifies source bindings, the last successful check
 and per-asset change times. A content hash is stable across repeated
 publication. It says nothing about successful collection of every upstream
-record. The restricted `fastmcp_triage` projection contains public PR
-evidence. The floor gets only mature aggregates. Neither notebook pages
-nor raw context blocks are Dagster inputs.
+record. Neither notebook pages nor raw context blocks are Dagster inputs.
 
-Deploy the Dagster release first, run the transform, verify both checks
+Deploy the Dagster release first, run the transform, verify the check
 and the restricted snapshot, then deploy the alerts reader. A reader
 rollback must preserve its grants. Restore a known-good release through
 the normal deploy procedure, never by making the context file public.

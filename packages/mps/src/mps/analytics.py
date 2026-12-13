@@ -14,9 +14,6 @@ HUB_TABLES = (
     "hub_action_items",
     "raw_github_issues",
     "raw_liked_posts",
-    "fastmcp_daily",
-    "fastmcp_weekly",
-    "fastmcp_stuck",
 )
 
 # DuckDB sizes its buffer pool from the cgroup's MemoryMax; under the Dagster

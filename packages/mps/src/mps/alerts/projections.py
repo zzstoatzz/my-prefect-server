@@ -1,39 +1,5 @@
 """Pure projections shared by Dagster and the tailnet reader."""
 
-from collections import Counter
-from datetime import date
-
-
-def outcomes(data: dict) -> dict:
-    weeks: dict[str, Counter] = {}
-    if data["repo"] != "PrefectHQ/fastmcp":
-        raise ValueError("wrong repository")
-    as_of = date.fromisoformat(data["as_of"])
-    for row in data["weeks"]:
-        week = date.fromisoformat(row["week"])
-        if (as_of - week).days < 21:
-            continue
-        counts = weeks.setdefault(week.isoformat(), Counter())
-        for field in ("prs", "old_enough_14d", "responded_7d", "merged_14d"):
-            value = row[field]
-            if type(value) is not int or not 0 <= value <= row["prs"]:
-                raise ValueError("invalid count")
-            counts[field] += value
-    return {
-        "repo": "PrefectHQ/fastmcp",
-        "as_of": as_of.isoformat(),
-        "weeks": [
-            {
-                "week": week,
-                "prs": counts["prs"],
-                "responded_7d": counts["responded_7d"],
-                "merged_14d": counts["merged_14d"],
-            }
-            for week, counts in sorted(weeks.items())
-            if counts["prs"] and counts["old_enough_14d"] == counts["prs"]
-        ][-8:],
-    }
-
 
 def discovery_pool(rows: list[dict]) -> dict:
     authors = []

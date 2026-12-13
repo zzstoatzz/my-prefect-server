@@ -1,3 +1,4 @@
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -61,8 +62,6 @@ def test_dbt_build_releases_database_and_publishes_schema_and_export(tmp_path, m
     with duckdb.connect(str(database)) as db:
         db.execute("CREATE TABLE raw_github_issues AS SELECT 1 AS n")
         db.execute("CREATE TABLE raw_liked_posts AS SELECT 1 AS n")
-        for table in ("fastmcp_daily", "fastmcp_weekly", "fastmcp_stuck"):
-            db.execute(f"CREATE TABLE {table} AS SELECT 1 AS n")
     subprocess.run(
         [
             str(Path(sys.executable).with_name("dbt")),
@@ -97,7 +96,8 @@ def test_retired_memory_sources_are_not_required_for_a_fresh_hub():
     model_root = Path("analytics/models")
     raw = yaml.safe_load((model_root / "staging/_sources.yml").read_text())
     names = {table["name"] for source in raw["sources"] for table in source["tables"]}
-    assert {"raw_liked_posts", "raw_fastmcp_items"} <= names
+    assert "raw_liked_posts" in names
+    assert "raw_fastmcp_items" not in names
     assert not any(name.startswith("raw_phi_") for name in names)
     assert not any("stg_phi_" in model.read_text() for model in model_root.rglob("*.sql"))
 
@@ -123,7 +123,6 @@ def test_duckdb_memory_limit_stays_under_daemon_memory_high():
 
 
 def fake_inputs(monkeypatch, n=30):
-    from datetime import UTC, datetime
 
     from hub_dagster import context
 
@@ -144,25 +143,6 @@ def fake_inputs(monkeypatch, n=30):
         for i in range(n)
     ]
     monkeypatch.setattr(context, "fetch", lambda _: people)
-    monkeypatch.setattr(
-        context,
-        "history",
-        lambda: {
-            "repo": "PrefectHQ/fastmcp",
-            "as_of": datetime.now(UTC).date().isoformat(),
-            "days": [{}],
-            "stuck": [],
-            "weeks": [
-                {
-                    "week": "2025-01-06",
-                    "prs": 1,
-                    "old_enough_14d": 1,
-                    "responded_7d": 1,
-                    "merged_14d": 0,
-                }
-            ],
-        },
-    )
 
 
 def test_context_check_protects_last_good_snapshot(tmp_path, monkeypatch):
@@ -185,6 +165,7 @@ def test_context_check_protects_last_good_snapshot(tmp_path, monkeypatch):
     fake_inputs(monkeypatch)
     assert job.execute_in_process().success
     before = path.read_bytes()
+    assert set(json.loads(before)) == {"discovery_pool", "context_catalog"}
     fake_inputs(monkeypatch, 29)
     assert not job.execute_in_process(raise_on_error=False).success
     assert path.read_bytes() == before
@@ -201,3 +182,10 @@ def test_change_time_tracks_content_not_publication(tmp_path):
     assert (
         publish(path, {"example": {"a": 2}}, "third")["assets"]["example"]["changed_at"] == "third"
     )
+
+
+def test_fastmcp_triage_has_no_home_deployments():
+    import yaml
+
+    config = yaml.safe_load(Path("prefect.heavypad.yaml").read_text())
+    assert not any("fastmcp" in entry["name"] for entry in config["deployments"])

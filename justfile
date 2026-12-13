@@ -63,18 +63,6 @@ automations *args:
 autofix-policy-check *args:
     uv run scripts/prefect_cli.py --script -m scripts.check_autofix_policy "$@"
 
-# last N fastmcp backlog snapshots (flows/fastmcp_backlog.py), oldest first
-fastmcp-backlog n="24":
-    #!/usr/bin/env bash
-    set -euo pipefail
-    {
-        echo "at source issues <7d 7-30d 30-90d >90d unlabeled awaiting prs draft bot"
-        ssh -o ConnectTimeout=10 -o BatchMode=yes stoat@heavypad 'tail -n {{ n }} /home/stoat/prefect-analytics/fastmcp-backlog.jsonl' \
-            | jq -r '[.at[:16], .source, .issues.open, .issues.lt_7d, .issues.d7_30, .issues.d30_90, .issues.gt_90d,
-                      (.issues.unlabeled // "-"), (.issues.awaiting_reporter // "-"),
-                      .prs.open, (.prs.draft // "-"), (.prs.bot // "-")] | @tsv'
-    } | column -t
-
 # Inspect production worker units and the registered source revision.
 heavypad-status:
     ssh -o ConnectTimeout=10 -o BatchMode=yes stoat@heavypad 'systemctl --user list-units "prefect-heavypad-worker*" --all --no-pager; systemctl --user show pi-exe-worker -p ActiveState -p SubState -p UnitFileState; cat ~/.local/share/prefect-home/registration/registered-sha; df -h /'
