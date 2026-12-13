@@ -154,3 +154,8 @@ not peak-resource or long-term retention measurements.
 Future work should make source freshness, quality checks, provenance and safe
 rebuilds useful to Nate, and bound history retention. That work is separate from
 the Prefect control-plane migration.
+
+The job now ends with two checked context assets and atomic publication
+of `context.json` beside the export. The Dagster user must reach the
+existing Hub on loopback port 13000. The handoff fails if a check blocks
+publication. See [consumer boundaries](../../docs/hub.md#phi-context-publication).

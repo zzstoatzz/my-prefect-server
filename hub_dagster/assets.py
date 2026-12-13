@@ -6,6 +6,8 @@ from dagster_dbt import DagsterDbtTranslator, DbtCliResource, dbt_assets
 from mps.analytics import HUB_TABLES, export_hub_db, import_spend_log
 from mps.lock import analytics_write_slot
 
+from hub_dagster.context import context_assets
+
 
 @dg.resource
 def writer_lease(_context):
@@ -56,9 +58,12 @@ def build_definitions(project: Path, database: Path, spend_log: Path, export: Pa
         export_hub_db(database, export)
         return dg.MaterializeResult(metadata={"bytes": export.stat().st_size, "path": str(export)})
 
+    context, checks = context_assets(export.with_name("context.json"))
     return dg.Definitions(
-        assets=[llm_spend, hub_models, hub_export],
+        asset_checks=checks,
+        assets=[llm_spend, hub_models, hub_export, *context],
         resources={
+            "context_io": dg.mem_io_manager,
             "writer": writer_lease,
             "dbt": DbtCliResource(project_dir=project, profiles_dir=project / "profiles"),
         },

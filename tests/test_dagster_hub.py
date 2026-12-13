@@ -44,6 +44,7 @@ def test_bridge_reuses_terminal_run_and_propagates_failure(tmp_path, monkeypatch
 
 @pytest.mark.integration
 def test_dbt_build_releases_database_and_publishes_schema_and_export(tmp_path, monkeypatch):
+    fake_inputs(monkeypatch)
     project = tmp_path / "dbt"
     (project / "models").mkdir(parents=True)
     (project / "profiles").mkdir()
@@ -119,3 +120,84 @@ def test_duckdb_memory_limit_stays_under_daemon_memory_high():
         return float(value.rstrip("GB").rstrip("G"))
 
     assert gib(DUCKDB_MEMORY_LIMIT) <= gib(high) / 2
+
+
+def fake_inputs(monkeypatch, n=30):
+    from datetime import UTC, datetime
+
+    from hub_dagster import context
+
+    people = [
+        {
+            "did": f"did:plc:{i}",
+            "handle": f"{i}.test",
+            "likes_in_window": 1,
+            "last_liked_at": "today",
+            "sample_posts": [
+                {
+                    "uri": f"at://did:plc:{i}/app.bsky.feed.post/a",
+                    "text": "test",
+                    "liked_at": "today",
+                }
+            ],
+        }
+        for i in range(n)
+    ]
+    monkeypatch.setattr(context, "fetch", lambda _: people)
+    monkeypatch.setattr(
+        context,
+        "history",
+        lambda: {
+            "repo": "PrefectHQ/fastmcp",
+            "as_of": datetime.now(UTC).date().isoformat(),
+            "days": [{}],
+            "stuck": [],
+            "weeks": [
+                {
+                    "week": "2025-01-06",
+                    "prs": 1,
+                    "old_enough_14d": 1,
+                    "responded_7d": 1,
+                    "merged_14d": 0,
+                }
+            ],
+        },
+    )
+
+
+def test_context_check_protects_last_good_snapshot(tmp_path, monkeypatch):
+    from hub_dagster.context import context_assets
+
+    path = tmp_path / "context.json"
+    assets, checks = context_assets(path)
+
+    @dg.asset
+    def hub_export():
+        return dg.MaterializeResult()
+
+    defs = dg.Definitions(
+        assets=[hub_export, *assets],
+        asset_checks=checks,
+        resources={"context_io": dg.mem_io_manager},
+        jobs=[dg.define_asset_job("trial", executor_def=dg.in_process_executor)],
+    )
+    job = defs.resolve_job_def("trial")
+    fake_inputs(monkeypatch)
+    assert job.execute_in_process().success
+    before = path.read_bytes()
+    fake_inputs(monkeypatch, 29)
+    assert not job.execute_in_process(raise_on_error=False).success
+    assert path.read_bytes() == before
+
+
+def test_change_time_tracks_content_not_publication(tmp_path):
+    from hub_dagster.context import publish
+
+    path = tmp_path / "context.json"
+    publish(path, {"example": {"a": 1}}, "first")
+    second = publish(path, {"example": {"a": 1}}, "second")
+    assert second["checked_at"] == "second"
+    assert second["assets"]["example"]["changed_at"] == "first"
+    assert (
+        publish(path, {"example": {"a": 2}}, "third")["assets"]["example"]["changed_at"] == "third"
+    )
