@@ -207,6 +207,7 @@ spec:
           args: [services]
           envFrom: [{configMapRef: {name: server-env}}]
           env:
+            - {name: PREFECT_DISCORD_WEBHOOK_BASE_URL, value: 'https://ops.waow.tech/api/hooks'}
             - {name: PREFECT_SERVER_METRICS_THREAD_POOL_SIZE, value: '2'}
             - name: PREFECT_DATABASE_URL
               valueFrom:

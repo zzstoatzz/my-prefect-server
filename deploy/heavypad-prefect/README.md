@@ -190,3 +190,23 @@ The installed script is `~/.local/share/prefect-home/register-main.py`; install
 updated source there after landing it on GitHub main. When changing required
 workflows, update the installed script before pushing the new workflow layout
 to Tangled. Reload the user manager when units change. The oneshot reads freshly rendered credentials on every start.
+
+## Private alert delivery
+
+The notification executor in services uses the Discord webhook protocol with
+a custom base URL at ops.waow.tech. The only supported destination is the
+`colibri-alerts` notification block with webhook ID `prefect` and its own
+token. Existing automation names ending in `-> discord` are identifiers used
+by the alerts MCP. Their names do not indicate the current destination.
+
+Keep the base URL and block paired. Never apply the previous Discord block
+while the bridge is active or give the new token to Discord. For a cutover,
+check every send-notification action and drain services, change the action
+block references, then start services with the matching base URL. Verify
+a test event and the corresponding private message. Restore the previous
+block and base URL together if delivery fails. Leave the API running.
+
+The independent heavypad-watchdog Worker sends the same JSON to a separate
+`COLIBRI_WEBHOOK_URL` secret. Both tokens live under atproto.waow-alerts in
+the encrypted store. Avoid logging request URLs. Check Colibri, pds.zat.dev
+and the Worker separately when troubleshooting a missing notification.

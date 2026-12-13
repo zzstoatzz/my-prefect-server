@@ -15,6 +15,6 @@ def test_automations_name_their_blocks_and_deployments_instead_of_server_uuids()
         for action in item["actions"]:
             assert "block_document_id" not in action and "deployment_id" not in action
             if action["type"] == "send-notification":
-                assert action["block"], item["name"]
+                assert action["block"] == "colibri-alerts", item["name"]
             if action["type"] == "run-deployment":
                 assert action["deployment"], item["name"]
