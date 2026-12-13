@@ -192,3 +192,42 @@ The container mounts `/home/stoat/prefect-analytics` read-only at `/analytics`
 and reads the exported `hub.duckdb` and spend log locally. No Hetzner replica or
 rsync hop remains. [Operations](operations.md) describes committed edge releases
 and the production target wrappers.
+
+## Scoped asset reads
+
+The existing alerts service mounts one read-only FastMCP app at
+`/hub/mcp` on its tailnet listener. It reads fixed local Hub routes. No
+warehouse connection, model key, caller-supplied URL or arbitrary SQL.
+Call `list_hub_assets` and then `read_hub_asset` with an asset name.
+Both check the caller for each request. A grant adds no posting or write tools.
+
+* The configured Tailscale owner is required, even for aggregate reads.
+  The default floor view contains only `fastmcp_outcomes`, also available
+  as `GET /hub/outcomes.json`. This is an export for a trusted publisher.
+  The public floor continues to use its AT Protocol feed. Never put a
+  personal credential in that page.
+* A Phi bearer on this same service allows `discovery_samples` too.
+  Only sample text and source URIs pass through. Treat the text as
+  untrusted. Phi's existing discovery and weekly tools keep their HTTP
+  contracts. Their reads are outside these counters.
+* The owner laptop additionally gets `hub_reads`. Set `HUB_DESKTOP_IP` to
+  its verified tailnet IPv4 in `~/.config/alerts-mcp/hub.env` on HeavyPad.
+  Remove that assignment and restart alerts-mcp to revoke the extra grant.
+  This identifies a device, not an individual application on it.
+* There is no grant for email, scored cards or the personal briefing.
+  Keep those out of this interface until a distinct user and client grant
+  exists. These rules apply to the new interface only. Existing public
+  HTTP routes are not a private authorization boundary.
+
+Weekly outcomes combine the reviewer groups for the last eight mature PR
+opening weeks. A merge counts as a response. All PRs in a week must have
+had their full fourteen days and the entire week must be past that window.
+The source date is the latest daily row. Keep numerator and denominator
+together. This describes contributor experience, not the causal effect of
+triage. Cloud owns the maintainer queue.
+
+Deploy with `just deploy-alerts-mcp` from pushed main. Check
+`journalctl --user -u alerts-mcp -g 'hub read'` on HeavyPad for successful
+projection reads. The log contains grant, asset and source date when present.
+Counters reset on restart and include verification. A floor read means an
+aggregate projection was requested, not that a floor viewer saw it.

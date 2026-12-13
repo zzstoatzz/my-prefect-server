@@ -26,6 +26,7 @@ from starlette.responses import PlainTextResponse
 from starlette.routing import Mount
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from mps.alerts.hub import create_hub
 from mps.alerts.model import (
     ACTIONS,
     NOTIFICATIONS,
@@ -519,7 +520,14 @@ class TailscaleIdentity:
         await self.app(scope, receive, send)
 
 
-def create_app(prefect: Prefect, login: str, bind: str, ui_url: str = "", recovery_token: str = ""):
+def create_app(
+    prefect: Prefect,
+    login: str,
+    bind: str,
+    ui_url: str = "",
+    recovery_token: str = "",
+    desktop: str = "",
+):
     alerts = create_server(prefect, ui_url).http_app(
         path="/mcp",
         stateless_http=True,
@@ -530,28 +538,36 @@ def create_app(prefect: Prefect, login: str, bind: str, ui_url: str = "", recove
         middleware=[Middleware(TailscaleIdentity, login=login)],
     )
 
-    if not recovery_token:
-        return alerts
-    recovery = create_recovery_server(prefect).http_app(
+    hub = create_hub(desktop, recovery_token).http_app(
         path="/mcp",
         stateless_http=True,
         json_response=True,
         allowed_hosts=[bind],
-        middleware=[
-            Middleware(TailscaleIdentity, login=login),
-            Middleware(RecoveryBearer, token=recovery_token),
-        ],
+        middleware=[Middleware(TailscaleIdentity, login=login)],
     )
+    children = {"/hub": hub}
+    if recovery_token:
+        children["/phi"] = create_recovery_server(prefect).http_app(
+            path="/mcp",
+            stateless_http=True,
+            json_response=True,
+            allowed_hosts=[bind],
+            middleware=[
+                Middleware(TailscaleIdentity, login=login),
+                Middleware(RecoveryBearer, token=recovery_token),
+            ],
+        )
+    children["/"] = alerts
 
     @asynccontextmanager
     async def lifespan(_app):
         async with AsyncExitStack() as stack:
-            for child in (alerts, recovery):
+            for child in children.values():
                 await stack.enter_async_context(child.router.lifespan_context(child))
             yield
 
     return Starlette(
-        routes=[Mount("/phi", app=recovery), Mount("/", app=alerts)], lifespan=lifespan
+        routes=[Mount(prefix, app=app) for prefix, app in children.items()], lifespan=lifespan
     )
 
 
@@ -569,6 +585,7 @@ def main() -> None:
         bind,
         os.environ.get("ALERTS_UI_URL", ""),
         os.environ.get("PHI_RECOVERY_MCP_TOKEN", ""),
+        os.environ.get("HUB_DESKTOP_IP", ""),
     )
     uvicorn.run(
         app,
