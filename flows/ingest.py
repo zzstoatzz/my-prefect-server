@@ -1,5 +1,5 @@
 """
-Fetch GitHub notifications, tangled.org items, likes, email and phi memory into DuckDB.
+Fetch GitHub notifications, tangled.org items, likes and email into DuckDB.
 
 Combines the sources into one flow so DuckDB's single-writer lock is never
 contested — the persists happen sequentially in the same process.
@@ -24,8 +24,6 @@ from mps.db import (
     write_emails,
     write_github_issues,
     write_liked_posts,
-    write_phi_interactions,
-    write_phi_observations,
     write_tangled_items,
 )
 from mps.email import (
@@ -35,7 +33,6 @@ from mps.email import (
 from mps.github import IssueOrPR, IssueRef, gh_headers
 from mps.likes import DID as LIKES_DID, LikedPost, LikeRecord, fetch_likes, summarize_embed
 from mps.lock import analytics_write_slot
-from mps.phi import PhiInteraction, PhiObservation, restore_handle, row_strings, row_text
 from mps.tangled import DID as TANGLED_DID, TangledItem, fetch_items, fetch_repo_at_uris
 from prefect import flow, get_run_logger, task, unmapped
 from prefect.artifacts import create_table_artifact
@@ -309,81 +306,6 @@ def persist_emails(items: list[EmailItem]) -> int:
     return write_emails(items, _db_path())
 
 
-# --- phi tasks ---
-
-USER_NS_PREFIX = "phi-users-"
-
-
-@task(**NETWORK_RETRIES)
-def fetch_phi_memory(
-    tpuf_key: str,
-) -> tuple[list[PhiObservation], list[PhiInteraction]]:
-    """Fetch observations and interactions from all phi-users-* TurboPuffer namespaces."""
-    import turbopuffer
-
-    logger = get_run_logger()
-    client = turbopuffer.Turbopuffer(api_key=tpuf_key, region="gcp-us-central1")
-
-    observations: list[PhiObservation] = []
-    interactions: list[PhiInteraction] = []
-
-    page = client.namespaces(prefix=USER_NS_PREFIX)
-    ns_ids = [ns.id for ns in page.namespaces]
-    logger.info(f"found {len(ns_ids)} phi user namespaces")
-
-    for ns_id in ns_ids:
-        handle = restore_handle(ns_id)
-        ns = client.namespace(ns_id)
-
-        # fetch observations
-        try:
-            resp = ns.query(
-                rank_by=("vector", "ANN", [0.5] * 1536),
-                top_k=200,
-                filters=("kind", "Eq", "observation"),
-                include_attributes=["content", "tags", "created_at"],
-            )
-            if resp.rows:
-                for row in resp.rows:
-                    observations.append(
-                        PhiObservation(
-                            handle=handle,
-                            observation_id=str(row.id),
-                            content=row_text(row, "content"),
-                            tags=row_strings(row, "tags"),
-                            created_at=row_text(row, "created_at"),
-                        )
-                    )
-        except Exception as e:
-            if "not found" not in str(e).lower():
-                logger.warning(f"failed to fetch observations for {ns_id}: {e}")
-
-        # fetch interactions
-        try:
-            resp = ns.query(
-                rank_by=("vector", "ANN", [0.5] * 1536),
-                top_k=200,
-                filters=("kind", "Eq", "interaction"),
-                include_attributes=["content", "created_at"],
-            )
-            if resp.rows:
-                for row in resp.rows:
-                    interactions.append(
-                        PhiInteraction(
-                            handle=handle,
-                            interaction_id=str(row.id),
-                            content=row_text(row, "content"),
-                            created_at=row_text(row, "created_at"),
-                        )
-                    )
-        except Exception as e:
-            if "not found" not in str(e).lower():
-                logger.warning(f"failed to fetch interactions for {ns_id}: {e}")
-
-    logger.info(f"fetched {len(observations)} observations, {len(interactions)} interactions")
-    return observations, interactions
-
-
 @task(**NETWORK_RETRIES)
 def fetch_nate_likes(max_pages: int | None = LIKES_PAGES) -> list[LikeRecord]:
     """Fetch recent likes from nate's PDS."""
@@ -486,17 +408,6 @@ def persist_liked_posts(items: list[LikedPost]) -> int:
     return write_liked_posts(items, _db_path())
 
 
-@task
-def persist_phi(
-    observations: list[PhiObservation],
-    interactions: list[PhiInteraction],
-) -> tuple[int, int]:
-    db = _db_path()
-    obs_count = write_phi_observations(observations, db) if observations else 0
-    ix_count = write_phi_interactions(interactions, db) if interactions else 0
-    return obs_count, ix_count
-
-
 # --- persist tasks ---
 
 
@@ -530,8 +441,7 @@ def _tolerate[T](
     """Resolve a fetch that stayed down through all its retries.
 
     Every persist below is already guarded on an empty source, so one dead
-    upstream should cost us that source for an hour — not the github, tangled
-    and phi rows the same run already fetched successfully.
+    upstream should cost us that source for an hour — not the GitHub and Tangled rows the same run already fetched successfully.
     """
     value = future.result(raise_on_failure=False)
     if isinstance(value, BaseException):
@@ -544,20 +454,17 @@ def _tolerate[T](
 @flow(name="ingest", log_prints=True, timeout_seconds=1800)
 def ingest(only_unread: bool = True):
     """
-    Fetch GitHub, tangled.org, likes, email and phi memory concurrently, then persist sequentially.
+    Fetch GitHub, tangled.org, likes and email concurrently, then persist sequentially.
     """
     logger = get_run_logger()
     degraded: list[str] = []
 
     token = load_token()
 
-    # kick off tangled + phi + likes fetches immediately (no deps on github token)
+    # kick off Tangled, email and likes fetches immediately (no deps on github token)
     tangled_future = fetch_all_tangled_items.submit()
     likes_future = fetch_nate_likes.submit()
     email_future = fetch_emails.submit()
-
-    tpuf_key = secret_sync("turbopuffer-api-key")
-    phi_future = fetch_phi_memory.submit(tpuf_key)
 
     # github fetches need the token
     notif_refs = fetch_notifications(token, only_unread=only_unread)
@@ -588,8 +495,6 @@ def ingest(only_unread: bool = True):
     tangled_items = _tolerate(tangled_future, "tangled", [], degraded, logger)
     logger.info(f"fetched {len(tangled_items)} tangled items")
 
-    phi_observations, phi_interactions = _tolerate(phi_future, "phi", ([], []), degraded, logger)
-
     likes = _tolerate(likes_future, "likes", [], degraded, logger)
     logger.info(f"fetched {len(likes)} likes")
 
@@ -618,13 +523,6 @@ def ingest(only_unread: bool = True):
         total = persist_emails(emails)
         logger.info(f"persisted {len(emails)} emails; {total} total in raw_emails")
 
-    if phi_observations or phi_interactions:
-        obs_total, ix_total = persist_phi(phi_observations, phi_interactions)
-        logger.info(
-            f"persisted {len(phi_observations)} phi observations ({obs_total} total), "
-            f"{len(phi_interactions)} interactions ({ix_total} total)"
-        )
-
     create_table_artifact(
         key="ingest-counts",
         table=[
@@ -632,8 +530,6 @@ def ingest(only_unread: bool = True):
             {"source": "tangled", "fetched": len(tangled_items)},
             {"source": "email", "fetched": len(emails)},
             {"source": "likes", "fetched": len(likes)},
-            {"source": "phi observations", "fetched": len(phi_observations)},
-            {"source": "phi interactions", "fetched": len(phi_interactions)},
         ],
         description="rows fetched per source this run",
     )

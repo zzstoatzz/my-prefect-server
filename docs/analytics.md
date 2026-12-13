@@ -16,10 +16,10 @@ that is actually read.
 | `raw_emails`, `raw_email_classifications` | `ingest`, `classify-emails` | `classify-emails`, `email-triage`, dbt `int_emails_scored` |
 | `raw_email_triage` | `email-triage` | decision history (append per run) |
 | `raw_liked_posts` | `ingest` (likes from the last 7 days, resolved once) | hub discovery pool (phi reads it) |
-| `raw_phi_observations`, `raw_phi_interactions` | `ingest` (copy of phi's TurboPuffer `phi-users-*`) | dbt `int_phi_user_profiles` (legacy summary inputs) |
+| `raw_phi_observations`, `raw_phi_interactions` | frozen historical snapshots | retained for history |
 | `raw_phi_dockets` | `docket` | docket history (append per run) |
 | `raw_llm_spend` | Dagster `llm_spend` (from `llm-spend.jsonl`) | ad hoc queries |
-| `int_phi_user_profiles` | dbt | Legacy summary input; retained pending table-retirement inventory |
+| `int_phi_user_profiles` | retired | last stored relation preserved |
 | `hub_action_items` (from the `int_*_scored` models) | dbt | on-demand `brief`, hub export |
 | `raw_fastmcp_items` | `fastmcp-warehouse` (hourly at :45, GraphQL) | dbt `models/fastmcp` |
 | `fastmcp_daily`, `fastmcp_weekly`, `fastmcp_stuck` (from `fastmcp_pr_flow`) | dbt | hub export, `/api/agents/fastmcp-triage`, phi's `inspect_fastmcp_triage` and weekly `fastmcp-watch` |
@@ -68,6 +68,13 @@ many contributor PRs. Days are America/Chicago, matching the public status site
 at prefecthq.github.io/fastmcp, whose totals the models reproduce.
 
 ## memory synthesis retirement
+
+The hourly ingest no longer scans every Phi user namespace. Its only dbt
+consumer was the profile model for retired relationship synthesis. The two
+staging models and that profile model are out of the build. Existing relations
+remain in DuckDB. Never treat these frozen rows as current. Discovery uses
+`raw_liked_posts`, which still refreshes independently.
+
 
 The source and deployment manifest no longer define `phi-memory-synthesis`.
 Phi's bot replaces extracted observations and relationship summaries with

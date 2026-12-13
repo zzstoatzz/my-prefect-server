@@ -90,23 +90,15 @@ def test_dbt_build_releases_database_and_publishes_schema_and_export(tmp_path, m
     assert "dagster/column_schema" in model.event_specific_data.materialization.metadata
 
 
-def test_phi_top_tags_break_ties_independent_of_input_order():
-    model = Path("analytics/models/enrichment/int_phi_user_profiles.sql").read_text()
-    query = model.replace("{{ ref('stg_phi_observations') }}", "observations").replace(
-        "{{ ref('stg_phi_interactions') }}", "interactions"
-    )
-    for tags in (["z", "y", "x", "w", "v", "u"], ["u", "v", "w", "x", "y", "z"]):
-        with duckdb.connect() as db:
-            db.execute(
-                "CREATE TABLE observations(handle VARCHAR, observation_id VARCHAR, tags VARCHAR[], created_at TIMESTAMP)"
-            )
-            db.execute("CREATE TABLE interactions(handle VARCHAR, created_at TIMESTAMP)")
-            db.executemany(
-                "INSERT INTO observations VALUES ('subject', ?, [?], '2026-09-28')",
-                [(tag, tag) for tag in tags],
-            )
-            result = db.execute(query).fetchone()
-            assert result[5] == ["u", "v", "w", "x", "y"]
+def test_retired_memory_sources_are_not_required_for_a_fresh_hub():
+    import yaml
+
+    model_root = Path("analytics/models")
+    raw = yaml.safe_load((model_root / "staging/_sources.yml").read_text())
+    names = {table["name"] for source in raw["sources"] for table in source["tables"]}
+    assert {"raw_liked_posts", "raw_fastmcp_items"} <= names
+    assert not any(name.startswith("raw_phi_") for name in names)
+    assert not any("stg_phi_" in model.read_text() for model in model_root.rglob("*.sql"))
 
 
 def test_duckdb_memory_limit_stays_under_daemon_memory_high():

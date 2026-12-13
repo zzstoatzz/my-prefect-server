@@ -20,8 +20,6 @@ posts not already stored, and persists content and like timestamps in
 **email** — reads Proton Mail Bridge into `raw_emails`. Classification writes
 `raw_email_classifications`; dbt combines the two for email scoring.
 
-**phi memory** — reads phi's TurboPuffer namespaces (`phi-users-*`) to snapshot observations and interactions into DuckDB for dbt processing. persists to `raw_phi_observations` and `raw_phi_interactions`.
-
 The dbt execution layer is now [Dagster on HeavyPad](../deploy/dagster/README.md).
 The Prefect `transform` flow submits the local Dagster job and waits for its
 result, preserving the downstream event chain. Dagster records each dbt asset
@@ -35,8 +33,7 @@ and its observed schema/column lineage.
   github API        ──┐
   tangled PDS       ──┤
   bluesky likes     ──┼──► ingest (hourly) ──► DuckDB
-  email             ──┤
-  phi memory (tpuf) ──┘
+  email             ──┘
                                                   │
                                                   ▼
                                           classify-emails [on ingest ✓]
