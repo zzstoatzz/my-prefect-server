@@ -306,6 +306,54 @@ def test_only_the_owners_tailnet_peers_are_admitted(server, monkeypatch):
         assert {tool["name"] for tool in tools} == {"list_alerts", "get_alert", "update_alert"}
 
 
+def test_only_local_alert_polls_close_after_the_response(server, monkeypatch):
+    bind = "100.96.0.9"
+
+    async def whois(self, address):
+        return "owner@github"
+
+    monkeypatch.setattr(TailscaleIdentity, "peer_login", whois)
+    prefect = Prefect(
+        "https://prefect.test/api", httpx.Client(transport=httpx.MockTransport(server))
+    )
+    app = create_app(prefect, "owner@github", bind)
+    headers = {
+        "host": bind,
+        "accept": "application/json, text/event-stream",
+        "mcp-method": "events/poll",
+        "mcp-name": "alert.fired",
+        "mcp-protocol-version": "2026-07-28",
+    }
+    poll = {
+        "jsonrpc": "2.0",
+        "id": "cell",
+        "method": "events/poll",
+        "params": {
+            "name": "alert.fired",
+            "_meta": {
+                "io.modelcontextprotocol/clientInfo": {"name": "alerts-cell", "version": "0.1"},
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {
+                    "extensions": {"io.modelcontextprotocol/events": {}}
+                },
+            },
+        },
+    }
+    for peer in (bind, "100.96.0.2"):
+        with TestClient(app, client=(peer, 50000)) as client:
+            response = client.post("/mcp", json=poll, headers=headers)
+            assert response.status_code == 200
+            assert "cursor" in response.json()["result"]
+            assert (response.headers.get("connection") == "close") == (peer == bind)
+            tools = client.post(
+                "/mcp",
+                json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                headers={"host": bind, "accept": headers["accept"]},
+            )
+            assert tools.status_code == 200
+            assert tools.headers["connection"] == "keep-alive"
+
+
 async def test_loopback_and_public_addresses_are_never_looked_up():
     identity = TailscaleIdentity(lambda *_: None, "owner@github")
     assert await identity.peer_login("127.0.0.1") is None

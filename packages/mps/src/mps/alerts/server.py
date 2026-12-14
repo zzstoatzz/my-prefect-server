@@ -20,11 +20,11 @@ from mcp.shared.exceptions import MCPError
 from mcp.types import ToolAnnotations
 from pydantic import AwareDatetime, BaseModel, Field, ValidationError
 from starlette.applications import Starlette
-from starlette.datastructures import Headers
+from starlette.datastructures import Headers, MutableHeaders
 from starlette.middleware import Middleware
 from starlette.responses import PlainTextResponse
 from starlette.routing import Mount
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from mps.alerts.hub import create_hub
 from mps.alerts.model import (
@@ -520,6 +520,35 @@ class TailscaleIdentity:
         await self.app(scope, receive, send)
 
 
+class LocalAlertPoll:
+    """The local cell polls every 30s, beyond the server's 5s idle lifetime."""
+
+    def __init__(self, app: ASGIApp, bind: str):
+        self.app = app
+        self.bind = bind
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        async def close_after_response(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message)["connection"] = "close"
+            await send(message)
+
+        if (
+            scope["type"] == "http"
+            and scope["http_version"] == "1.1"
+            and scope["method"] == "POST"
+            and scope.get("client")
+            and scope["client"][0] == self.bind
+        ):
+            headers = Headers(scope=scope)
+            if (
+                headers.get("mcp-method") == "events/poll"
+                and headers.get("mcp-name") == "alert.fired"
+            ):
+                return await self.app(scope, receive, close_after_response)
+        await self.app(scope, receive, send)
+
+
 def create_app(
     prefect: Prefect,
     login: str,
@@ -535,7 +564,10 @@ def create_app(
         # JSON-only response cannot carry. Ordinary calls still answer as JSON.
         json_response=False,
         allowed_hosts=[bind],
-        middleware=[Middleware(TailscaleIdentity, login=login)],
+        middleware=[
+            Middleware(TailscaleIdentity, login=login),
+            Middleware(LocalAlertPoll, bind=bind),
+        ],
     )
 
     hub = create_hub(desktop, recovery_token).http_app(
