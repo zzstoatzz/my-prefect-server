@@ -26,16 +26,11 @@ def deployment(config, name):
     return next(d for d in config["deployments"] if d["name"] == name)
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        "watch-tangled-pulls",
-        "autofix-revise",
-        "merge-approved",
-        "test-pull-patch",
-        "investigate",
-    ],
-)
+def test_no_exe_deployments(config):
+    assert all(d["work_pool"]["name"] != "gardener-exe" for d in config["deployments"])
+
+
+@pytest.mark.parametrize("name", ["watch-tangled-pulls", "merge-approved"])
 def test_reconciliation_regression(config, name):
     dep = deployment(config, name)
     module, function = dep["entrypoint"].rsplit(".", 1)
@@ -89,8 +84,16 @@ def test_missing_package_and_unshipped_module(config):
     ],
 )
 def test_image_mode_rejects_mutable_or_runtime_installed_code(config, field, value):
-    deployment(config, "investigate")["work_pool"]["job_variables"][field] = value
-    assert any("investigate: image mode" in error for error in check(config)[0])
+    dep = deployment(config, "watch-tangled-pulls")
+    job = dep["work_pool"]["job_variables"] = {
+        "environment_mode": "image",
+        "image": "registry/app@sha256:" + "a" * 64,
+        "requirements": [],
+        "local_packages": [],
+    }
+    assert not check(config)[0]
+    job[field] = value
+    assert any("watch-tangled-pulls: image mode" in error for error in check(config)[0])
 
 
 @pytest.mark.parametrize("pin", [None, "@main", "@" + "a" * 40])

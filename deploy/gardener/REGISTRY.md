@@ -1,8 +1,7 @@
 # Gardener private images
 
-The exe worker was disabled at the November 15 audit. These artifacts still
-back declared deployments; image maintenance does not authorize enabling the
-worker or resuming the suspended autofix chain.
+The Exe deployments were retired on December 15. These historical image
+references are no longer required by the home deployment manifest.
 
 `gardener-registry.exe.xyz` is an ordinary persistent exe.dev VM tagged
 `gardener-infra`. It is separate from disposable `prefect-*` job VMs. Its HTTPS

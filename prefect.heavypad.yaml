@@ -974,46 +974,6 @@ deployments:
     concurrency_limit:
       limit: 1
       collision_strategy: ENQUEUE
-  - name: autofix-revise
-    paused: true
-    tags:
-    - gardener
-    - heavypad
-    entrypoint: flows.autofix_revise.autofix_revise
-    pull: []
-    work_pool:
-      name: gardener-exe
-      job_variables:
-        timeout_seconds: 2400
-        environment_mode: image
-        image: gardener-registry.exe.xyz/gardener@sha256:6b6d1f1ba308b0e4614e38fb3e319c08002c39b0df3318615c4b796398e31925
-        requirements: []
-        local_packages: []
-        env: {}
-    schedules: []
-    concurrency_limit:
-      limit: 1
-      collision_strategy: ENQUEUE
-  - name: investigate
-    tags:
-    - gardener
-    - phi
-    - heavypad
-    entrypoint: flows.pi_agent.pi_agent
-    pull: []
-    work_pool:
-      name: gardener-exe
-      job_variables:
-        timeout_seconds: 2400
-        environment_mode: image
-        image: gardener-registry.exe.xyz/gardener@sha256:25e5ea68bf70e96b25e604284f7009ec5f991e6b00bec9a65ab87634660f99da
-        requirements: []
-        local_packages: []
-        env: {}
-    schedules: []
-    concurrency_limit:
-      limit: 1
-      collision_strategy: ENQUEUE
   - name: merge-approved
     tags:
     - gardener
@@ -1033,43 +993,6 @@ deployments:
     concurrency_limit:
       limit: 1
       collision_strategy: ENQUEUE
-  - name: test-pull-patch
-    tags:
-    - gardener
-    - heavypad
-    entrypoint: flows.test_pull_patch.test_pull_patch
-    pull: []
-    work_pool:
-      name: gardener-exe
-      job_variables:
-        timeout_seconds: 2400
-        environment_mode: image
-        image: gardener-registry.exe.xyz/gardener@sha256:8dec8e5c0b9ec17179ce059b4d193fb2af23aab28d7aaa793580ecd6478f83e1
-        requirements: []
-        local_packages: []
-        env: {}
-    schedules: []
-    concurrency_limit:
-      limit: 1
-      collision_strategy: ENQUEUE
-
-  - name: test-pull-boundary
-    tags: [qualification, heavypad]
-    entrypoint: flows.test_pull_patch.test_pull_boundary
-    pull: []
-    schedules: []
-    concurrency_limit:
-      limit: 1
-      collision_strategy: ENQUEUE
-    work_pool:
-      name: gardener-exe
-      job_variables:
-        timeout_seconds: 600
-        environment_mode: image
-        image: gardener-registry.exe.xyz/gardener@sha256:8dec8e5c0b9ec17179ce059b4d193fb2af23aab28d7aaa793580ecd6478f83e1
-        requirements: []
-        local_packages: []
-
   - name: albedo-alert-check
     description: Albedo looks into one alert from the alerts MCP and notes whether it needs Nate
     entrypoint: flows/albedo_alert_check.py:albedo_alert_check

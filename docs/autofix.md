@@ -1,8 +1,7 @@
 # autofix
 
-Autofix and autofix-revise are deliberately paused following the November 6
-home-internet outage. The failure, proposal, review and revise triggers are
-disabled. See the [incident and reinstatement requirements](incidents/2026-11-06-home-internet-autofix-cascade.md).
+Autofix remains paused after the November 6 home internet outage.
+The proposal and review triggers remain disabled. See the [incident and reinstatement requirements](incidents/2026-11-06-home-internet-autofix-cascade.md).
 Registration or worker repair must not resume this chain.
 
 ## retained execution paths
@@ -13,11 +12,13 @@ registered main pin. Pi-agent has its own pinned source and wheel. Updating
 checkout code does not replace either runner artifact. Preserve each deployment's
 delivery mode when making a separately authorized change.
 
-The suspended chain includes `autofix-revise`, `phi-pull-review`,
-`merge-approved` and its `test-pull-patch` child. The separate exe worker was
-inactive and disabled at the November 15 audit. The pull-comment bridge and
-hourly pull watcher still observe events; that does not mean a revision job
-will start. Decide their continued use with the chain's consumers.
+On December 15 we retired the four unscheduled Exe deployments after confirming
+the worker was disabled and all recorded VM attempts had closed. The investigation
+bridge no longer has an `investigate` target. The pull watcher and bridge can still
+emit events, but the `autofix-revise` automation and deployment are gone.
+The `test-pull-boundary` probe and `test-pull-patch` child are gone too.
+Leave `merge-approved` dormant. Its required test child is unavailable.
+Local `pi-agent` and explicit `phi-pull-review` remain separate.
 
 ## boundaries to preserve
 

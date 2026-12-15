@@ -1,14 +1,9 @@
 # pull-comment-bridge
 
-The revise consumer is disabled with the autofix chain. Event ingestion and
-reconciliation do not imply that a revision job starts; see
-[autofix status](../../docs/autofix.md).
-
-systemd **user** unit on heavypad running `mps.pull_comment_bridge`: it stays
-subscribed to `stream.waow.tech` for the operator's and Phi's tangled comments
-and emits `autofix.revise-requested` for each one that asks gardener for a new
-round. The `autofix revise requested -> autofix-revise` automation
-(`deploy/automations.yaml`) starts the run. Rung three of `docs/autofix.md`.
+The HeavyPad user unit runs `mps.pull_comment_bridge`. It subscribes to
+`stream.waow.tech` and emits `autofix.revise-requested` for revision requests
+on Gardener pulls. The [revision automation and deployment](../../docs/autofix.md)
+have been removed. These events no longer start a job.
 
 The hourly `watch-tangled-pulls` deployment is the safety net: it reconciles
 against each reviewer's PDS and ends `Recovered` when it finds a comment the

@@ -100,9 +100,6 @@ application, not the generic Pi runner. The deterministic lighting deployments a
 ### deployment state
 
 `prefect.heavypad.yaml` declares the actual pools, source pins and immutable
-artifacts. Autofix and autofix-revise are intentionally paused, their incoming
-review/merge/revise automations are disabled, and the separate exe worker was
-disabled at the November 15 audit. Do not enable that chain as routine source
-reconciliation. Local and isolated runner code is not proof that either path
-is currently accepting work. See [autofix](autofix.md) and the
+artifacts. The home autofix deployment remains paused. The Exe deployments
+and revision automation have been retired. See [autofix](autofix.md) and the
 [home runbook](../deploy/heavypad-prefect/README.md).
