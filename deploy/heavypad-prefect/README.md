@@ -108,6 +108,16 @@ this interface.
   state are excluded. See the [recovery coverage](../../docs/heavypad-outage-runbook.md)
   before relying on it to rebuild a service.
 
+Install `snapshot_state.py` beside `host-backup.sh` in
+`~/.local/share/prefect-home/` before replacing the script. The helper uses
+the installed uv Python 3.14 offline to stage Phi and bandwidth watchdog state
+in a private temporary directory. Each SQLite database gets its own online
+backup and quick check. Files can represent different instants. Live sockets,
+temporary writes and SQLite sidecars are omitted. After a manual
+`systemctl --user start prefect-home-host-backup.service`, confirm that
+`~/.local/state/prefect-home/host-backup.json` advanced and the restored
+archive contains both directories at their original paths.
+
 ```sh
 just prefect-backup
 just prefect-offsite

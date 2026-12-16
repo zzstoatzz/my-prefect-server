@@ -72,9 +72,15 @@ for p in "${paths[@]}"; do
   [ -e "$HOME/$p" ] && existing+=("$p") || echo "skipping missing $p" >&2
 done
 
+staged=(.local/state/phi/data .local/state/bandwidth-watchdog)
+"$HOME/.local/bin/uv" run --no-project --offline --python 3.14 \
+  "$(dirname "$0")/snapshot_state.py" "$HOME" "$work" "${staged[@]}"
+
 partial="$out_dir/.$stamp.host.tar.age.partial"
 trap 'rm -f "$partial"; rm -rf "$work"' EXIT
-tar -czf - \
+# Exclude ./ paths from HOME only. Restore the same prefix on the staged copies.
+tar -czf - --transform='flags=r;s|^\.local/|./.local/|' \
+  "${staged[@]/#/--exclude=./}" \
   --exclude='./.config/Docker Desktop' --exclude=./.config/libreoffice \
   --exclude=./.config/nvim --exclude=./.config/pulse --exclude=./.config/ibus \
   --exclude=./.config/go --exclude=./.config/opencode --exclude=./.config/dconf \
@@ -89,7 +95,7 @@ tar -czf - \
   --exclude=./.local/share/prefect-home/bin \
   --exclude=./.local/share/heavypad-studio/app/.venv \
   --exclude=./.local/share/heavypad-studio/app/node_modules \
-  -C "$HOME" "${existing[@]/#/./}" -C "$work" ./captured \
+  -C "$HOME" "${existing[@]/#/./}" -C "$work" ./captured "${staged[@]}" \
   | age "${age_args[@]}" >"$partial"
 test -s "$partial"
 age -d -i "$key" "$partial" | tar -tzf - >/dev/null
