@@ -11,6 +11,11 @@ in /api/relays. On 2026-08-18 that self-relative classifier re-labelled
 zlay's 18% coverage "nominal" within 12 hours, because the outage had become
 its own baseline.
 
+That rule is network-wide (85%), so a watched relay can sit well below its
+usual ~99.9% without tripping it: on 2026-12-16 and 2026-12-17 zlay held at
+~87% for hours and nothing paged. Watched relays also fire when they trail
+bsky.network by more than TRAIL_GAP points in each of the last TRAIL_RUNS runs.
+
 State advances only after the Prefect API accepts the events, so a failed
 delivery is retried by the next run instead of being forgotten.
 """
@@ -28,6 +33,10 @@ from prefect.variables import Variable
 STATE = "relay-health"
 SITE = "https://relay-eval.waow.tech"
 STATUS = f"{SITE}/api/status"
+HISTORY = f"{SITE}/api/relays/history"
+REFERENCE = "bsky.network"
+TRAIL_GAP = 3.0
+TRAIL_RUNS = 3
 WATCHED = ("zlay.waow.tech", "relay.waow.tech", "stream.waow.tech", "jetstream.waow.tech")
 SERVICE = "relay-eval"
 # relay-eval scores every 30 minutes; two missed runs and the verdict is stale
@@ -42,8 +51,25 @@ def _epoch(ts: str) -> float:
     return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
 
 
-def assess(status: dict, now: float) -> dict[str, dict[str, Any]]:
+def trailing(points: list[dict], reference: list[dict]) -> float | None:
+    """Smallest coverage gap below the reference over the last TRAIL_RUNS shared runs.
+
+    None unless every one of those runs trails by more than TRAIL_GAP points.
+    """
+    ref = {p["ts"]: p["coverage_pct"] for p in reference}
+    shared = [(p["coverage_pct"], ref[p["ts"]]) for p in points if p["ts"] in ref]
+    recent = shared[-TRAIL_RUNS:]
+    if len(recent) < TRAIL_RUNS:
+        return None
+    gaps = [r - c for c, r in recent]
+    return min(gaps) if all(g > TRAIL_GAP for g in gaps) else None
+
+
+def assess(
+    status: dict, now: float, history: dict[str, list[dict]] | None = None
+) -> dict[str, dict[str, Any]]:
     """Current condition of relay-eval itself and of each watched relay it scores."""
+    history = history or {}
     until = status["window"]["until"]
     age = now - _epoch(until)
     conditions: dict[str, dict[str, Any]] = {
@@ -66,8 +92,15 @@ def assess(status: dict, now: float) -> dict[str, dict[str, Any]]:
             continue
         latest = relay["latest"]
         disconnected = latest["connected"] is not True
-        firing = relay["behind_lately"] is True or disconnected
-        if firing:
+        gap = trailing(history.get(host, []), history.get(REFERENCE, []))
+        firing = relay["behind_lately"] is True or disconnected or gap is not None
+        if firing and relay["behind_lately"] is not True and not disconnected:
+            summary = (
+                f"{host} trails {REFERENCE} by at least {gap:.1f} points of coverage in each of "
+                f"the last {TRAIL_RUNS} eval runs (latest {latest['coverage_pct']:.1f}%). "
+                f"{SITE}/api/relays/history?name={host}"
+            )
+        elif firing:
             summary = (
                 f"{host} is behind the network in {relay['behind_runs']}/{relay['runs']} recent "
                 f"eval runs (average coverage {relay['avg_coverage_pct']:.0f}%, latest "
@@ -143,6 +176,17 @@ async def read_status() -> dict:
 
 
 @task(retries=3, retry_delay_seconds=[2, 5, 10], retry_jitter_factor=1)
+async def read_history(hosts: list[str]) -> dict[str, list[dict]]:
+    async with httpx.AsyncClient(timeout=20) as client:
+        out = {}
+        for host in hosts:
+            response = await client.get(HISTORY, params={"name": host, "limit": TRAIL_RUNS + 3})
+            response.raise_for_status()
+            out[host] = response.json()["points"]
+        return out
+
+
+@task(retries=3, retry_delay_seconds=[2, 5, 10], retry_jitter_factor=1)
 async def deliver(events: list[dict]) -> None:
     async with get_client() as client:
         response = await client.request("POST", "/events", json=events)
@@ -156,7 +200,9 @@ async def relay_health() -> dict[str, Any]:
         raise ValueError("invalid relay health state")
     status = await read_status()
     now = time.time()
-    state, events = transitions(state, assess(status, now), now)
+    scored = [r["host"] for r in status["relays"] if r["host"] in WATCHED]
+    history = await read_history([REFERENCE, *scored]) if scored else {}
+    state, events = transitions(state, assess(status, now, history), now)
     if events:
         await deliver(events)
     await Variable.aset(STATE, state, overwrite=True)

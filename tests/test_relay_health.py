@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from flows.relay_health import REMIND_AFTER, SERVICE, STALE_AFTER, assess, transitions
+from flows.relay_health import REFERENCE, REMIND_AFTER, SERVICE, STALE_AFTER, assess, transitions
 
 NOW = datetime(2026, 11, 10, 6, 10, tzinfo=UTC).timestamp()
 RUN = "2026-11-10T06:05:00Z"
@@ -24,9 +24,15 @@ def status(*relays, until=RUN):
     }
 
 
-def step(state, *relays, now=NOW, until=None):
+def step(state, *relays, now=NOW, until=None, history=None):
     until = until or datetime.fromtimestamp(now - 300, UTC).isoformat()
-    return transitions(state, assess(status(*relays, until=until), now), now)
+    return transitions(state, assess(status(*relays, until=until), now, history), now)
+
+
+def points(*coverage):
+    return [
+        {"ts": f"2026-12-17T{15 + i:02d}:15:00Z", "coverage_pct": c} for i, c in enumerate(coverage)
+    ]
 
 
 def test_healthy_relays_seed_silently_and_unwatched_hosts_are_ignored():
@@ -96,3 +102,35 @@ def test_firing_state_from_before_reminders_starts_its_clock_without_paging():
     assert state["notified"] == {"zlay.waow.tech": NOW}
     _, events = step(state, relay("zlay.waow.tech", behind=True), now=NOW + REMIND_AFTER)
     assert [e["event"] for e in events] == ["relay-eval.behind"]
+
+
+# zlay and bsky.network on 2026-12-17: zlay stayed above the 85% network-wide
+# line all afternoon, so only the trailing rule could page.
+ZLAY_1217 = points(93.25, 90.64, 89.09, 87.03)
+BSKY_1217 = points(99.57, 99.65, 99.66, 99.57)
+
+
+def test_trailing_the_reference_pages_even_above_the_network_wide_line():
+    state, _ = step({}, relay("zlay.waow.tech"))
+    history = {"zlay.waow.tech": ZLAY_1217, REFERENCE: BSKY_1217}
+    state, events = step(state, relay("zlay.waow.tech", coverage=87.03), history=history)
+    assert [e["event"] for e in events] == ["relay-eval.behind"]
+    assert "trails bsky.network by at least 9.0 points" in events[0]["payload"]["summary"]
+    recovered = {"zlay.waow.tech": points(99.9, 99.9, 99.91), REFERENCE: points(99.6, 99.7, 99.69)}
+    _, events = step(state, relay("zlay.waow.tech"), history=recovered)
+    assert [e["event"] for e in events] == ["relay-eval.recovered"]
+
+
+def test_one_bad_run_or_a_small_gap_does_not_page():
+    for zlay in (points(99.9, 99.9, 91.0), points(97.5, 97.0, 96.9), points(90.0, 90.0)):
+        history = {"zlay.waow.tech": zlay, REFERENCE: points(99.6, 99.6, 99.6)}
+        _, events = step(
+            {}, relay("zlay.waow.tech", coverage=zlay[-1]["coverage_pct"]), history=history
+        )
+        assert events == []
+
+
+def test_trailing_ignores_runs_the_reference_did_not_score():
+    zlay = points(80.0, 80.0, 80.0)
+    _, events = step({}, relay("zlay.waow.tech"), history={"zlay.waow.tech": zlay, REFERENCE: []})
+    assert events == []
