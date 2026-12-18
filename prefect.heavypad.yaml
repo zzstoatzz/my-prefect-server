@@ -117,6 +117,21 @@ deployments:
         timezone: UTC
         active: true
 
+  - name: archive-key-watch
+    entrypoint: flows/archive_key_watch.py:archive_key_watch
+    tags: [watch, heavypad]
+    description: Emit alert events when a stream archive key starts or stops pulling
+    work_pool: *heavypad_phi
+    parameters:
+      keys: [makeworld]
+    concurrency_limit:
+      limit: 1
+      collision_strategy: CANCEL_NEW
+    schedules:
+      - cron: "*/5 * * * *"
+        timezone: UTC
+        active: true
+
   - name: status-page-bluesky
     entrypoint: flows/status_page.py:status_page
     tags: [watch, heavypad]

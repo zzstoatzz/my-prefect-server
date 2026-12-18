@@ -422,6 +422,25 @@ automations:
         subject: "zds release"
         body: "{{ payload.summary }}"
 
+  - name: archive key usage -> discord
+    description: >-
+      A watched stream archive key (makeworld) started pulling after being
+      idle, or has been quiet for 15 minutes. Emitted by archive-key-watch
+      from stream's public per-key counters. On 2026-12-17 makeworld pulled
+      46.7 GB while a hand-run watcher said it was quiet.
+    enabled: true
+    trigger:
+      type: event
+      posture: Reactive
+      expect: [stream.archive-key.started, stream.archive-key.stopped]
+      threshold: 1
+      within: 0
+    actions:
+      - type: send-notification
+        block: colibri-alerts
+        subject: "stream archive key"
+        body: "{{ payload.summary }}"
+
   - name: status page -> discord
     description: >-
       An incident on a watched public status page got a new update, or was

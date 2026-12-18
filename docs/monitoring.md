@@ -65,6 +65,17 @@ automations were transferred and verified before Hetzner retirement. Once initia
 samples are emitted to Logfire before Prefect event delivery and continue when
 that delivery is unavailable. This is capacity monitoring, not automatic cleanup.
 
+## stream archive key usage
+
+`archive-key-watch` reads stream's public per-key counters
+(`stream_archive_key_requests_total`, `stream_archive_key_served_bytes_total`)
+every five minutes. When a watched key (the `keys` parameter, default
+`makeworld`) moves after being idle it emits `stream.archive-key.started`;
+after 15 quiet minutes, `stream.archive-key.stopped` with the session's totals.
+`archive key usage -> discord` notifies, and the claude bridge forwards the
+incident. A counter drop is a stream restart and only resets the baseline.
+State is the Prefect Variable `archive-key-watch`.
+
 ## Grafana and Prometheus
 
 Production uses the home user services in [prefect-edge](../deploy/prefect-edge/),
