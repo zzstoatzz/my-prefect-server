@@ -3,10 +3,14 @@ name: heavypad-prefect
 pull:
   - prefect.deployments.steps.run_shell_script:
       stream_output: true
-      script: |
-        bash -c 'git clone --quiet https://github.com/zzstoatzz/my-prefect-server.git flow-source && git -C flow-source checkout --quiet "${MPS_PIN#@}"'
+      script: >-
+        bash -c 'for delay in 0 2 5 10; do sleep "$delay";
+        uv run --no-project --python 3.13 python /home/stoat/.local/share/mps/source-cache/e492776f91b3e330adb08e18596fcb888e5ae855ff160bb4b2d9ed031a7d98ad/deployment_steps.py
+        --repository https://tangled.org/zzstoatzz.io/my-prefect-server.git
+        --fallback-repository https://github.com/zzstoatzz/my-prefect-server.git
+        && exit 0; done; exit 1'
   - prefect.deployments.steps.set_working_directory:
-      directory: flow-source
+      directory: my-prefect-server
 
 deployments:
   - name: phone-presence
@@ -906,13 +910,6 @@ deployments:
       limit: 1
       collision_strategy: ENQUEUE
   - name: pi-agent
-    pull: &remaining_legacy_pull
-    - prefect.deployments.steps.run_shell_script:
-        stream_output: true
-        script: uv run --no-project --python 3.13 python /home/stoat/.local/share/mps/source-cache/e492776f91b3e330adb08e18596fcb888e5ae855ff160bb4b2d9ed031a7d98ad/deployment_steps.py
-          --repository https://tangled.org/zzstoatzz.io/my-prefect-server.git --fallback-repository https://github.com/zzstoatzz/my-prefect-server.git
-    - prefect.deployments.steps.set_working_directory:
-        directory: my-prefect-server
     tags:
     - gardener
     - heavypad
@@ -944,7 +941,6 @@ deployments:
       collision_strategy: ENQUEUE
   - name: autofix
     paused: true
-    pull: *remaining_legacy_pull
     concurrency_limit:
       limit: 1
       collision_strategy: ENQUEUE
