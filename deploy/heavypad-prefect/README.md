@@ -175,6 +175,12 @@ concurrent registration; the same successful SHA is a no-op. Failed or pending
 CI leaves the previous deployed revision in place. Keep GitHub and Tangled main
 in sync with `just push`.
 
+The shared pull step runs the source cache helper from
+`~/.local/share/mps/source-cache/<sha256>/`. After changing
+`packages/mps/src/mps/deployment_steps.py`, run `just install-source-cache`
+before pushing main: every Git-backed deployment fails to load its source if
+the registered digest is missing on the host.
+
 Registration does not use the host's Python settings. The unit runs the
 script on a uv-managed interpreter, and the `uv run` steps inside the clone use
 the repository's `.python-version`, the same minor version CI checks. The
