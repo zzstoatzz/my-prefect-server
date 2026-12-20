@@ -13,16 +13,14 @@ from mps.costs.types import LineItem, Period, Snapshot
 
 
 def test_project_mapping_longest_match_wins():
-    # specific name beats the generic "plyr" substring
-    assert project_for("plyr-transcoder") == "plyr.fm"
+    assert project_for("plyr-next-processing") == "plyr.fm"
     assert project_for("plyr") == "plyr.fm"
     assert project_for("audio-prod") == "plyr.fm"
-    assert project_for("audio-private-staging") == "plyr.fm"
+    assert project_for("audio-private-prod") == "plyr.fm"
     assert project_for("images-dev") == "plyr.fm"
     assert project_for("plyr-stats") == "plyr.fm"
     assert project_for("plyr.fm") == "plyr.fm"
-    assert project_for("relay.waow") == "relays"  # not plyr's relay-api
-    assert project_for("relay-api-staging") == "plyr.fm"
+    assert project_for("relay.waow") == "relays"
     assert project_for("pear-definitelyarealcompany") == "pear"
     assert project_for("follower-weight") == "follower-weight"
     assert project_for("zzstoatzz-porxie") == "porxie"

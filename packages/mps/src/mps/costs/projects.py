@@ -9,20 +9,15 @@ silently vanishes from the total.
 from __future__ import annotations
 
 # substring -> project slug. order doesn't matter; the longest matching
-# substring wins so specific names (plyr-transcoder) beat generic ones (plyr).
+# substring wins so specific names (relay-eval) beat generic ones (relay).
 _RESOURCE_PATTERNS: dict[str, str] = {
     # plyr.fm
     "plyr": "plyr.fm",
-    "relay-api": "plyr.fm",  # plyr backend is historically named relay-api
-    "moderation": "plyr.fm",
-    "transcoder": "plyr.fm",
     "audd": "plyr.fm",
     "plyr.fm": "plyr.fm",
     "audio-prod": "plyr.fm",
-    "audio-staging": "plyr.fm",
     "audio-dev": "plyr.fm",
     "audio-private-prod": "plyr.fm",
-    "audio-private-staging": "plyr.fm",
     "audio-private-dev": "plyr.fm",
     "images-prod": "plyr.fm",
     "images-staging": "plyr.fm",
@@ -33,8 +28,7 @@ _RESOURCE_PATTERNS: dict[str, str] = {
     # standard.site index
     "leaflet-search": "standard.site",
     "pub-search": "standard.site",
-    # relays (the atproto relays, distinct from plyr's relay-api). bare "relay"
-    # is the relay host; "relay-api"/"relay-api-staging" win by longer match.
+    # atproto relays; bare "relay" is the relay host
     "relay": "relays",
     "relay.waow": "relays",
     "zlay": "relays",
