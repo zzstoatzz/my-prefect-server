@@ -4,6 +4,7 @@ from uuid import uuid4
 import pytest
 from fastmcp import Client
 from fastmcp_events import EventsClientExtension, list_events, poll_events_mcp
+from mps.alerts import server
 from mps.alerts.recovery import EVENT_NAME, RESOURCE_ID
 from mps.alerts.server import TailscaleIdentity, create_app, create_recovery_server
 from starlette.testclient import TestClient
@@ -112,6 +113,32 @@ def row(at):
     }
 
 
+class EventLog(Events):
+    """Applies the occurred window, as the Prefect event log does."""
+
+    def events(self, filter_):
+        rows, truncated = super().events(filter_)
+        since, until = (
+            datetime.fromisoformat(filter_["occurred"][name]) for name in ("since", "until")
+        )
+        return [
+            item for item in rows if since <= datetime.fromisoformat(item["occurred"]) <= until
+        ], truncated
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    class Clock(datetime):
+        current = datetime(2026, 12, 1, tzinfo=UTC)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.current
+
+    monkeypatch.setattr(server, "datetime", Clock)
+    return Clock
+
+
 def events_client(source):
     return Client(create_recovery_server(source), extensions=[EventsClientExtension()], mode="auto")
 
@@ -139,6 +166,63 @@ async def test_cursor_replays_after_restart_including_older_rows_that_became_vis
         assert [event.event_id for event in late.events] == [older["id"]]
         done = await poll_events_mcp(client, EVENT_NAME, cursor=late.cursor)
         assert not done.events
+
+
+@pytest.mark.asyncio
+async def test_idle_feed_never_reports_a_gap(clock):
+    async with events_client(EventLog()) as client:
+        batch = await poll_events_mcp(client, EVENT_NAME)
+        for _ in range(40):
+            clock.current += timedelta(hours=12)
+            batch = await poll_events_mcp(client, EVENT_NAME, cursor=batch.cursor)
+            assert not batch.events and not batch.truncated
+
+
+@pytest.mark.asyncio
+async def test_late_and_repeated_rows_are_delivered_once_after_the_cursor_advances(clock):
+    source = EventLog()
+    async with events_client(source) as client:
+        batch = await poll_events_mcp(client, EVENT_NAME)
+        clock.current += timedelta(days=3)
+        batch = await poll_events_mcp(client, EVENT_NAME, cursor=batch.cursor)
+        late = row(clock.current - timedelta(hours=2))
+        # Each sweep publishes the same failure again under the same event id.
+        again = {**late, "occurred": (clock.current + timedelta(hours=20)).isoformat()}
+        source.rows = [late, again]
+        delivered = []
+        for _ in range(60):
+            batch = await poll_events_mcp(client, EVENT_NAME, cursor=batch.cursor)
+            delivered += [event.event_id for event in batch.events]
+            assert not batch.truncated
+            clock.current += timedelta(hours=1)
+        assert delivered == [late["id"]]
+
+
+@pytest.mark.asyncio
+async def test_unread_pages_hold_the_cursor_until_the_consumer_catches_up(clock):
+    source = EventLog()
+    async with events_client(source) as client:
+        batch = await poll_events_mcp(client, EVENT_NAME)
+        source.rows = [row(clock.current + timedelta(hours=hour)) for hour in (1, 2, 3)]
+        clock.current += timedelta(days=5)
+        delivered = []
+        for _ in range(4):
+            batch = await poll_events_mcp(client, EVENT_NAME, cursor=batch.cursor, max_events=1)
+            delivered += [event.event_id for event in batch.events]
+            assert not batch.truncated
+        assert delivered == [item["id"] for item in source.rows]
+
+
+@pytest.mark.asyncio
+async def test_a_cursor_older_than_retention_reports_the_gap_once(clock):
+    async with events_client(EventLog()) as client:
+        batch = await poll_events_mcp(client, EVENT_NAME)
+        clock.current += timedelta(hours=server.MAX_HOURS + 1)
+        batch = await poll_events_mcp(client, EVENT_NAME, cursor=batch.cursor)
+        assert batch.truncated
+        clock.current += timedelta(seconds=15)
+        batch = await poll_events_mcp(client, EVENT_NAME, cursor=batch.cursor)
+        assert not batch.truncated
 
 
 def test_private_path_needs_both_tailnet_identity_and_phi_token(monkeypatch):

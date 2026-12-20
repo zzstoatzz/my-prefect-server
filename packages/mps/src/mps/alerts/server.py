@@ -43,6 +43,7 @@ MAX_HOURS = 14 * 24
 PAGE = 200
 MAX_PAGES = 10
 POLL_INTERVAL_MS = 15_000
+RECOVERY_OVERLAP = timedelta(days=1)
 
 
 class AlertFired(BaseModel):
@@ -439,8 +440,11 @@ def create_recovery_server(prefect: Prefect) -> FastMCP:
         ready = [(at, event_id, data) for at, event_id, data in pending if event_id not in expired]
         page = ready[: poll.max_events]
         seen |= expired | {event_id for _, event_id, _ in page}
+        has_more = len(page) < len(ready)
+        # Reread a day so a row the event log shows late is still delivered.
+        next_since = since if has_more else max(since, now - RECOVERY_OVERLAP)
         try:
-            next_cursor = RecoveryCursor(since=since, seen=sorted(seen)).model_dump_json()
+            next_cursor = RecoveryCursor(since=next_since, seen=sorted(seen)).model_dump_json()
         except ValidationError:
             raise MCPError(
                 code=-32603, message="Recovery history exceeded its cursor budget"
@@ -451,7 +455,7 @@ def create_recovery_server(prefect: Prefect) -> FastMCP:
                 Event(data=data.model_dump(mode="json"), event_id=str(event_id), timestamp=at)
                 for at, event_id, data in page
             ],
-            has_more=len(page) < len(ready),
+            has_more=has_more,
             truncated=since > cursor.since or bool(expired),
         )
 
