@@ -447,6 +447,9 @@ def rebuild_atlas(reuse_published_map: bool = False):
                     f"build-facts failed, deploying with committed facts.json: {e}"
                 )
         archive_atlas(repo_dir)
+        # the page downloads atlas-view.json.gz; the canonical map is twice the
+        # size, stays in the archive, and would outgrow the Pages asset limit
+        (repo_dir / "site" / "atlas.json.gz").unlink(missing_ok=True)
         validate_atlas_asset_sizes(repo_dir / "site")
         deploy_to_pages(repo_dir / "site")
 

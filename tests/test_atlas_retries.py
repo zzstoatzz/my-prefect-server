@@ -61,6 +61,30 @@ def test_pages_limit_is_inclusive_and_names_the_oversized_asset(tmp_path: Path):
         validate_atlas_asset_sizes(tmp_path)
 
 
+def test_oversized_canonical_map_is_archived_but_not_published(tmp_path: Path, monkeypatch):
+    site = tmp_path / "site"
+    site.mkdir()
+    canonical = site / "atlas.json.gz"
+    with canonical.open("wb") as stream:
+        stream.truncate(PAGES_ASSET_LIMIT + 1)
+    (site / "atlas-view.json.gz").write_bytes(b"view")
+    archived, published = [], []
+    monkeypatch.setattr(atlas, "clone_repo", lambda _: tmp_path)
+    for step in ("build_atlas", "build_summaries", "build_facts"):
+        monkeypatch.setattr(atlas, step, lambda _: None)
+    monkeypatch.setattr(atlas, "archive_atlas", lambda _: archived.append(canonical.exists()))
+    monkeypatch.setattr(
+        atlas,
+        "deploy_to_pages",
+        lambda directory: published.extend(path.name for path in directory.iterdir()),
+    )
+
+    atlas.rebuild_atlas.fn()
+
+    assert archived == [True]
+    assert published == ["atlas-view.json.gz"]
+
+
 @pytest.mark.parametrize("outcome", ["ready", "unavailable", "changed"])
 def test_summary_refresh_keeps_the_live_map_and_guards_publication(
     tmp_path: Path, monkeypatch, outcome
