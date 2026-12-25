@@ -149,7 +149,7 @@ spec:
             limits: {cpu: 200m, memory: 64Mi}
       containers:
         - name: api
-          image: atcr.io/zzstoatzz.io/prefect-server@sha256:2a2777dd37149ccbd7fcc174c36d4f354c9cf7a0b4fe035c96c166d72397ad7d
+          image: atcr.io/zzstoatzz.io/prefect-server@sha256:8c5376b6b70534f410ce5fd3b504b047e096eec3a11e393c94d44669083a04f4
           imagePullPolicy: IfNotPresent
           command: [/app/prefect-server]
           args: [--webserver-only]
@@ -202,7 +202,7 @@ spec:
       imagePullSecrets: [{name: atcr-creds}]
       containers:
         - name: services
-          image: atcr.io/zzstoatzz.io/prefect-server@sha256:2a2777dd37149ccbd7fcc174c36d4f354c9cf7a0b4fe035c96c166d72397ad7d
+          image: atcr.io/zzstoatzz.io/prefect-server@sha256:8c5376b6b70534f410ce5fd3b504b047e096eec3a11e393c94d44669083a04f4
           command: [/app/prefect-server]
           args: [services]
           envFrom: [{configMapRef: {name: server-env}}]
