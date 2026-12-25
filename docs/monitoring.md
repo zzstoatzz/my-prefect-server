@@ -76,6 +76,23 @@ after 15 quiet minutes, `stream.archive-key.stopped` with the session's totals.
 incident. A counter drop is a stream restart and only resets the baseline.
 State is the Prefect Variable `archive-key-watch`.
 
+## spindle CI
+
+`spindle-ci-watch` runs on heavypad every five minutes, folds spindle's journal
+into what is running and waiting, and emits `spindle.ci.stuck` for:
+
+- a run whose log has been silent for twice the longest silence in that
+  workflow's last ten passing runs, never under 10 or over 20 minutes (15 when
+  fewer than three have passed)
+- a run that has held its job for 45 minutes
+- pipelines waiting with nothing finished for 20 minutes
+
+`spindle.ci.recovered` resolves the incident. Both go through `spindle ci stuck ->
+discord`, the claude bridge and the platform relay in the bot repository. A
+cancel normally frees the job. On 2026-12-21 a cancelled run
+(`3n5a4222mfj22-herald.yml`) kept its job for ten hours, until spindle was
+restarted. State is the Prefect Variable `spindle-ci-watch`.
+
 ## Grafana and Prometheus
 
 Production uses the home user services in [prefect-edge](../deploy/prefect-edge/),

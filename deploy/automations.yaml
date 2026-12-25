@@ -441,6 +441,25 @@ automations:
         subject: "stream archive key"
         body: "{{ payload.summary }}"
 
+  - name: spindle ci stuck -> discord
+    description: >-
+      A CI run on heavypad's spindle, from any repo, went silent or held its
+      job far too long, or runs are waiting and none is finishing. Emitted by
+      spindle-ci-watch. Each run is its own resource, so spindle.ci.recovered
+      resolves its incident.
+    enabled: true
+    trigger:
+      type: event
+      posture: Reactive
+      expect: [spindle.ci.stuck, spindle.ci.recovered]
+      threshold: 1
+      within: 0
+    actions:
+      - type: send-notification
+        block: colibri-alerts
+        subject: "spindle ci"
+        body: "{{ payload.summary }}"
+
   - name: status page -> discord
     description: >-
       An incident on a watched public status page got a new update, or was

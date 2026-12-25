@@ -132,6 +132,19 @@ deployments:
         timezone: UTC
         active: true
 
+  - name: spindle-ci-watch
+    entrypoint: flows/spindle_ci_watch.py:spindle_ci_watch
+    tags: [watch, heavypad]
+    description: Emit alert events when a CI run on heavypad's spindle is stuck
+    work_pool: *heavypad_phi
+    concurrency_limit:
+      limit: 1
+      collision_strategy: CANCEL_NEW
+    schedules:
+      - cron: "*/5 * * * *"
+        timezone: UTC
+        active: true
+
   - name: status-page-bluesky
     entrypoint: flows/status_page.py:status_page
     tags: [watch, heavypad]
