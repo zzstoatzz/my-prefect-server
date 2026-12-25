@@ -159,13 +159,47 @@ def test_pinned_home_deployments_use_the_immutable_cache_helper():
     config = yaml.safe_load((root / "prefect.heavypad.yaml").read_text())
     helper = root / "packages/mps/src/mps/deployment_steps.py"
     digest = hashlib.sha256(helper.read_bytes()).hexdigest()
+    shared = config["pull"][0]["prefect.deployments.steps.run_shell_script"]["script"]
+    assert "deployment_steps.py" in shared
     for deployment in config["deployments"]:
-        for step in deployment.get("pull") or []:
+        pull = deployment.get("pull", config["pull"])
+        for step in pull or []:
             script = step.get("prefect.deployments.steps.run_shell_script", {}).get("script", "")
             if "deployment_steps.py" in script:
                 assert f"/{digest}/deployment_steps.py" in script
         if not deployment["work_pool"]["name"].startswith("heavypad-"):
-            assert "/home/stoat/" not in json.dumps(deployment.get("pull"))
+            assert "/home/stoat/" not in json.dumps(pull)
+
+
+@pytest.mark.parametrize(("failures", "succeeds"), [(2, True), (9, False)])
+def test_shared_pull_retries_then_reports_failure(tmp_path, monkeypatch, failures, succeeds):
+    import yaml
+
+    root = Path(__file__).resolve().parents[1]
+    config = yaml.safe_load((root / "prefect.heavypad.yaml").read_text())
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "calls"
+    delays = tmp_path / "delays"
+    stubs = {
+        "uv": f'echo "$@" >> {calls}\n[ "$(wc -l < {calls})" -gt {failures} ]\n',
+        "sleep": f'echo "$1" >> {delays}\n',
+    }
+    for name, body in stubs.items():
+        stub = bin_dir / name
+        stub.write_text("#!/bin/sh\n" + body)
+        stub.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    if succeeds:
+        asyncio.run(run_step(config["pull"][0]))
+    else:
+        with pytest.raises(RuntimeError):
+            asyncio.run(run_step(config["pull"][0]))
+    expected = ["0", "2", "5"] if succeeds else ["0", "2", "5", "10"]
+    assert delays.read_text().split() == expected
+    attempts = calls.read_text().splitlines()
+    assert len(attempts) == len(expected)
+    assert all("--fallback-repository https://github.com/" in attempt for attempt in attempts)
 
 
 def test_oversized_bundle_bypasses_future_cache_fills(tmp_path, source, monkeypatch):
