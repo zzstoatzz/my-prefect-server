@@ -1,0 +1,12 @@
+[Unit]
+Description=Keep the systemd journal on the data drive
+RequiresMountsFor=/data
+
+[Mount]
+What=/data/journal
+Where=/var/log/journal
+Type=none
+Options=bind
+
+[Install]
+WantedBy=local-fs.target
