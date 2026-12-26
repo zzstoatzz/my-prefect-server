@@ -1,3 +1,4 @@
+import datetime
 import fcntl
 import json
 import logging
@@ -64,8 +65,26 @@ def export_hub_db(src: Path, dst: Path) -> int:
     return int(size_mb)
 
 
+def _stored_timestamp(value: object) -> object:
+    """The value a TIMESTAMP column returns for a logged one, or it unchanged if unparseable."""
+    if not isinstance(value, str):
+        return value
+    try:
+        parsed = datetime.datetime.fromisoformat(value)
+    except ValueError:
+        return value
+    if parsed.tzinfo is None:
+        return parsed
+    return parsed.astimezone(datetime.UTC).replace(tzinfo=None)
+
+
 def import_spend_log(log_path: Path, analytics_db: Path) -> int:
-    """Materialize the live append-only spend log into analytics.duckdb."""
+    """Bring raw_llm_spend up to date with the spend log. Returns the events in the log.
+
+    Every event is compared with its stored row, so late and corrected events
+    are picked up at any age, but only those are written. Replaying the whole
+    log put all of it on disk again each hour.
+    """
     import duckdb
 
     logger = logging.getLogger(__name__)
@@ -77,7 +96,12 @@ def import_spend_log(log_path: Path, analytics_db: Path) -> int:
             logger.info(f"no LLM spend log found at {log_path}")
             return 0
 
-        rows = []
+        stored: dict[str, int] = {}
+        cursor = con.execute("SELECT * FROM raw_llm_spend")
+        while chunk := cursor.fetchmany(10_000):
+            stored.update((row[0], hash(row)) for row in chunk)
+        seen = 0
+        changed: dict[str, list[tuple]] = {}
         with log_path.open("r", encoding="utf-8") as fp:
             fcntl.flock(fp.fileno(), fcntl.LOCK_SH)
             try:
@@ -96,32 +120,37 @@ def import_spend_log(log_path: Path, analytics_db: Path) -> int:
             if not event.get("id"):
                 logger.warning("skipping LLM spend log event without id")
                 continue
-            rows.append(
-                (
-                    event.get("id", ""),
-                    event.get("recorded_at"),
-                    event.get("flow_name", ""),
-                    event.get("flow_run_id", ""),
-                    event.get("task_name", ""),
-                    event.get("provider", ""),
-                    event.get("model", ""),
-                    int(event.get("request_count") or 0),
-                    int(event.get("input_tokens") or 0),
-                    int(event.get("cache_write_tokens") or 0),
-                    int(event.get("cache_read_tokens") or 0),
-                    int(event.get("output_tokens") or 0),
-                    int(event.get("total_tokens") or 0),
-                    event.get("input_cost_usd"),
-                    event.get("output_cost_usd"),
-                    event.get("total_cost_usd"),
-                    json.dumps(
-                        event.get("metadata") or {},
-                        separators=(",", ":"),
-                        sort_keys=True,
-                    ),
-                )
+            seen += 1
+            row = (
+                event.get("id", ""),
+                event.get("recorded_at"),
+                event.get("flow_name", ""),
+                event.get("flow_run_id", ""),
+                event.get("task_name", ""),
+                event.get("provider", ""),
+                event.get("model", ""),
+                int(event.get("request_count") or 0),
+                int(event.get("input_tokens") or 0),
+                int(event.get("cache_write_tokens") or 0),
+                int(event.get("cache_read_tokens") or 0),
+                int(event.get("output_tokens") or 0),
+                int(event.get("total_tokens") or 0),
+                event.get("input_cost_usd"),
+                event.get("output_cost_usd"),
+                event.get("total_cost_usd"),
+                json.dumps(
+                    event.get("metadata") or {},
+                    separators=(",", ":"),
+                    sort_keys=True,
+                ),
             )
+            comparable = (row[0], _stored_timestamp(row[1]), *row[2:])
+            if stored.get(row[0]) == hash(comparable):
+                changed.pop(row[0], None)
+            else:
+                changed.setdefault(row[0], []).append(row)
 
+        rows = [row for versions in changed.values() for row in versions]
         if rows:
             columns = [
                 column[0]
@@ -157,8 +186,8 @@ def import_spend_log(log_path: Path, analytics_db: Path) -> int:
                     [str(batch)],
                 )
                 con.commit()
-        logger.info(f"materialized {len(rows)} LLM spend events from {log_path}")
-        return len(rows)
+        logger.info(f"imported {len(rows)} of {seen} LLM spend events from {log_path}")
+        return seen
     finally:
         con.close()
 

@@ -192,6 +192,37 @@ def test_bulk_spend_import_last_duplicate_wins_and_replay_is_idempotent(tmp_path
         ]
 
 
+def test_import_writes_only_new_and_corrected_events(tmp_path, monkeypatch):
+    log = tmp_path / "spend.jsonl"
+    database = tmp_path / "analytics.duckdb"
+
+    def event(identifier: str, recorded_at: str, tokens: int = 1) -> str:
+        return json.dumps({"id": identifier, "recorded_at": recorded_at, "input_tokens": tokens})
+
+    same = event("same", "2026-12-26T01:00:00+00:00")
+    log.write_text("\n".join([same, event("corrected", "2026-01-01T01:00:00.123456+00:00")]))
+    assert import_spend_log(log, database) == 2
+
+    written: list[str] = []
+    dump = json.dump
+    monkeypatch.setattr(
+        "mps.analytics.json.dump", lambda row, fp: (written.append(row["id"]), dump(row, fp))
+    )
+    corrected = event("corrected", "2026-01-01T01:00:00.123456+00:00", 7)
+    late = event("late", "2025-12-26T00:00:00+00:00")
+    log.write_text("\n".join([same, corrected, late]))
+    assert import_spend_log(log, database) == 3
+    assert written == ["corrected", "late"]
+    assert import_spend_log(log, database) == 3
+    assert written == ["corrected", "late"]
+    with duckdb.connect(str(database)) as db:
+        assert db.execute("SELECT id, input_tokens FROM raw_llm_spend ORDER BY id").fetchall() == [
+            ("corrected", 7),
+            ("late", 1),
+            ("same", 1),
+        ]
+
+
 @pytest.mark.parametrize(
     ("input_tokens", "expected"),
     [(100_000, 0.004525), (100_001, 0.0226255)],

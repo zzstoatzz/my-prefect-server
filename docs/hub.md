@@ -79,7 +79,8 @@ manifest rather than maintaining another deployment inventory here.
 The project lives in [analytics/](../analytics/). Dagster runs dbt against
 `/home/stoat/prefect-analytics/analytics.duckdb`, then its `hub_export` asset writes
 the slim `hub.duckdb` that the SvelteKit hub reads. Its `llm_spend` asset
-materializes the append-only spend log into `raw_llm_spend`.
+brings `raw_llm_spend` up to date with the append-only spend log, writing only new
+or corrected events.
 
 Staging models deduplicate raw records; enrichment models score GitHub, Tangled
 and email independently. `hub_action_items` combines all three, reduces source
