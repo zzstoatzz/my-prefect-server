@@ -4,7 +4,8 @@ Fetch GitHub notifications, tangled.org items, likes and email into DuckDB.
 Combines the sources into one flow so DuckDB's single-writer lock is never
 contested — the persists happen sequentially in the same process.
 
-GitHub issues are fetched inside one task and re-checked at most every 4h.
+Fresh GitHub items are fetched every run. Everything stored as open is re-checked
+by one task whose cache policy lets it run at most every 4h.
 
 Requires:
   - Secret block "github-token" (notifications scope)
@@ -12,18 +13,18 @@ Requires:
 """
 
 import datetime
-import json
 import logging
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
 from mps.atproto import resolve_pds
 from mps.blocks import secret_mapping_sync, secret_sync
 from mps.db import (
+    mark_github_issues_gone,
     write_emails,
     write_github_issues,
     write_liked_posts,
@@ -39,6 +40,7 @@ from mps.lock import analytics_write_slot
 from mps.tangled import DID as TANGLED_DID, TangledItem, fetch_items, fetch_repo_at_uris
 from prefect import flow, get_run_logger, task
 from prefect.artifacts import create_table_artifact
+from prefect.cache_policies import TASK_SOURCE
 from prefect.futures import PrefectFuture
 from prefect.states import Completed
 
@@ -74,9 +76,10 @@ TANGLED_COLLECTIONS = [
     "sh.tangled.repo.pull.comment",
 ]
 
-# short enough that a merge/close disappears from the hub within hours:
-# stored rows only update on re-fetch, so this bounds state staleness
-ISSUE_RECHECK = datetime.timedelta(hours=4)
+# short enough that a merge/close disappears from the hub within hours.
+# half an hour under 4h: a run starts on the hour but the cached result is
+# written seconds later, so an even 4h would still be a hit on the fourth run
+ISSUE_RECHECK = datetime.timedelta(hours=3, minutes=30)
 ISSUE_FETCH_WORKERS = 16
 ISSUE_RETRY_DELAYS = (2, 5, 10)
 
@@ -154,56 +157,32 @@ def fetch_issue_or_pr(ref: IssueRef, client: httpx.Client) -> IssueOrPR | None:
     )
 
 
-def _ref_key(ref: IssueRef) -> str:
-    return f"{ref.repo}/{ref.number}"
-
-
-def _checks_path() -> Path:
-    return Path(os.environ.get("PREFECT_LOCAL_STORAGE_PATH", "/tmp")) / "github-issue-checks.json"
-
-
-def refs_due(refs: list[IssueRef], path: Path, now: datetime.datetime) -> list[IssueRef]:
-    """Refs not checked within ISSUE_RECHECK. A skipped ref's stored row is already current."""
-    try:
-        checked = json.loads(path.read_text())
-    except (FileNotFoundError, json.JSONDecodeError):
-        return refs
-    cutoff = (now - ISSUE_RECHECK).timestamp()
-    return [ref for ref in refs if checked.get(_ref_key(ref), 0) <= cutoff]
-
-
-def record_checks(refs: list[IssueRef], path: Path, now: datetime.datetime) -> None:
-    """Remember when refs were checked, dropping entries that have expired."""
-    try:
-        checked = json.loads(path.read_text())
-    except (FileNotFoundError, json.JSONDecodeError):
-        checked = {}
-    cutoff = (now - ISSUE_RECHECK).timestamp()
-    checked = {key: at for key, at in checked.items() if at > cutoff}
-    checked |= {_ref_key(ref): now.timestamp() for ref in refs}
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(checked))
-    tmp.replace(path)
-
-
 def _is_transient(exc: Exception) -> bool:
     if isinstance(exc, httpx.HTTPStatusError):
         return exc.response.status_code == 429 or exc.response.status_code >= 500
     return isinstance(exc, httpx.TransportError)
 
 
-@task
-def fetch_issues(refs: list[IssueRef], token: str) -> tuple[list[IssueOrPR], list[IssueRef]]:
-    """Fetch every ref in one task run. Returns the items and the refs still failing.
+@dataclass
+class IssueBatch:
+    unreachable: list[IssueRef]
+    items: list[IssueOrPR] = field(default_factory=list)
+    missing: list[IssueRef] = field(default_factory=list)
+    moved: list[IssueRef] = field(default_factory=list)
 
-    One task run per issue made the Prefect server commit ~680 runs and their
-    events every hour, which kept its disk over 80% busy for more than a minute.
-    Only the refs that failed are retried.
+
+class GitHubUnreachable(Exception):
+    """Some issues stayed unreachable through every retry."""
+
+
+def fetch_batch(refs: list[IssueRef], token: str) -> IssueBatch:
+    """Fetch every ref over one client, retrying only the refs that failed.
+
+    Deliberately not a task per ref: Prefect records a task run even for a cache
+    hit, and ~680 of them an hour kept the server's disk over 80% busy.
     """
     logger = get_run_logger()
-    items: list[IssueOrPR] = []
-    pending = refs
+    batch = IssueBatch(unreachable=refs)
 
     with gh_client(token) as client, ThreadPoolExecutor(ISSUE_FETCH_WORKERS) as pool:
 
@@ -216,17 +195,61 @@ def fetch_issues(refs: list[IssueRef], token: str) -> tuple[list[IssueOrPR], lis
                 return exc
 
         for delay in (*ISSUE_RETRY_DELAYS, None):
+            pending = batch.unreachable
             results = list(zip(pending, pool.map(attempt, pending), strict=True))
-            items += [r for _, r in results if isinstance(r, IssueOrPR)]
-            failed = [(ref, r) for ref, r in results if isinstance(r, Exception)]
-            pending = [ref for ref, _ in failed]
+            failed: list[tuple[IssueRef, Exception]] = []
+            for ref, result in results:
+                if result is None:
+                    batch.missing.append(ref)
+                elif isinstance(result, Exception):
+                    failed.append((ref, result))
+                else:
+                    batch.items.append(result)
+                    if result.repo != ref.repo:
+                        batch.moved.append(ref)
+            batch.unreachable = [ref for ref, _ in failed]
             if not failed:
                 break
             logger.warning(f"{len(failed)} github fetches failed, first: {failed[0][1]!r}")
             if delay is not None:
                 time.sleep(delay)
 
-    return items, pending
+    return batch
+
+
+@task
+def fetch_issues(refs: list[IssueRef], token: str) -> IssueBatch:
+    """Fetch this run's notifications and authored items."""
+    return fetch_batch(refs, token)
+
+
+@task(
+    cache_policy=TASK_SOURCE,
+    cache_expiration=ISSUE_RECHECK,
+    persist_result=True,
+    result_serializer="json",
+)
+def recheck_open_issues(token: str) -> dict[str, int]:
+    """Refresh every issue/PR stored as open, at most once per ISSUE_RECHECK.
+
+    Fetches and saves in one task so a cache hit skips both and can't write old
+    rows over newer ones. Raising leaves nothing cached, so the next run retries.
+    """
+    refs = stored_open_refs(_db_path())
+    batch = fetch_batch(refs, token)
+    if batch.items:
+        write_github_issues(batch.items, _db_path())
+
+    # a token that loses access to a repo gets 404 for all of its issues, so
+    # only believe "missing" where the same repo answered for another issue
+    readable = {item.repo for item in batch.items}
+    gone = batch.moved + [ref for ref in batch.missing if ref.repo in readable]
+    if gone:
+        mark_github_issues_gone([(ref.repo, ref.number) for ref in gone], _db_path())
+
+    if batch.unreachable:
+        raise GitHubUnreachable(f"{len(batch.unreachable)} of {len(refs)} open issues")
+    return {"checked": len(refs), "fetched": len(batch.items), "gone": len(gone)}
 
 
 @task(**NETWORK_RETRIES)
@@ -266,40 +289,26 @@ def fetch_authored_items(token: str, username: str = "zzstoatzz") -> list[IssueR
     return refs
 
 
-@task
-def stored_open_refs() -> list[IssueRef]:
+def stored_open_refs(db_path: str) -> list[IssueRef]:
     """Issues/PRs sitting in DuckDB as 'open'.
 
     Notifications only surface items with fresh activity, so a PR merged
     quietly stays 'open' in raw_github_issues forever unless re-verified.
-    Re-fetching everything stored as open (at most every 4h) keeps the
-    hub from showing closed/merged work.
     """
-    import shutil
-
     import duckdb
 
-    logger = get_run_logger()
-    src = _db_path()
-    if not os.path.exists(src):
+    if not os.path.exists(db_path):
         return []
-    # snapshot to bypass the writer's exclusive flock (same pattern as brief's
-    # load_items) — an off-schedule ingest may overlap a running transform
-    snap = "/tmp/ingest_open_refs_snapshot.duckdb"
-    shutil.copy2(src, snap)
-    con = duckdb.connect(snap, read_only=True)
-    try:
-        rows = con.execute(
-            "SELECT repo, number, type FROM raw_github_issues WHERE state = 'open'"
-        ).fetchall()
-    except duckdb.CatalogException:
-        return []
-    finally:
-        con.close()
-
-    refs = [IssueRef(repo=repo, number=number, subject_type=type_) for repo, number, type_ in rows]
-    logger.info(f"re-verifying {len(refs)} stored-open issues/PRs")
-    return refs
+    # the writer slot keeps dbt's exclusive lock away, so the live file can be
+    # read in place instead of copying all of it to the boot drive
+    with analytics_write_slot(), duckdb.connect(db_path, read_only=True) as con:
+        try:
+            rows = con.execute(
+                "SELECT repo, number, type FROM raw_github_issues WHERE state = 'open'"
+            ).fetchall()
+        except duckdb.CatalogException:
+            return []
+    return [IssueRef(repo=repo, number=number, subject_type=type_) for repo, number, type_ in rows]
 
 
 # --- tangled tasks ---
@@ -522,32 +531,18 @@ def ingest(only_unread: bool = True):
     notif_refs = fetch_notifications(token, only_unread=only_unread)
     authored_refs = fetch_authored_items(token)
 
-    open_refs = stored_open_refs()
-
-    # merge and dedupe by (repo, number)
-    seen: set[tuple[str, int]] = set()
-    refs: list[IssueRef] = []
-    for ref in notif_refs + authored_refs + open_refs:
-        key = (ref.repo, ref.number)
-        if key not in seen:
-            seen.add(key)
-            refs.append(ref)
+    refs = list({(ref.repo, ref.number): ref for ref in notif_refs + authored_refs}.values())
     logger.info(
         f"github refs: {len(notif_refs)} notifications, {len(authored_refs)} authored, "
         f"{len(refs)} unique"
     )
-
-    checked_at = datetime.datetime.now(datetime.UTC)
-    due = refs_due(refs, _checks_path(), checked_at)
     gh_items: list[IssueOrPR] = []
-    unfetched: list[IssueRef] = []
-    if due:
-        gh_items, unfetched = fetch_issues(due, token)
-    if unfetched:
-        degraded.append("github")
-    logger.info(
-        f"fetched {len(gh_items)} github issues/PRs; {len(refs) - len(due)} checked recently"
-    )
+    if refs:
+        batch = fetch_issues(refs, token)
+        gh_items = batch.items
+        if batch.unreachable:
+            degraded.append("github")
+    logger.info(f"fetched {len(gh_items)} github issues/PRs")
 
     tangled_items = _tolerate(tangled_future, "tangled", [], degraded, logger)
     logger.info(f"fetched {len(tangled_items)} tangled items")
@@ -562,8 +557,12 @@ def ingest(only_unread: bool = True):
         total = persist_github(gh_items)
         logger.info(f"upserted {len(gh_items)} github rows; {total} total in raw_github_issues")
 
-    missed = {_ref_key(ref) for ref in unfetched}
-    record_checks([ref for ref in due if _ref_key(ref) not in missed], _checks_path(), checked_at)
+    try:
+        recheck = recheck_open_issues(token)
+        logger.info(f"open issue re-check (cached for {ISSUE_RECHECK}): {recheck}")
+    except GitHubUnreachable as exc:
+        logger.warning(f"open issue re-check incomplete: {exc}")
+        degraded.append("github re-check")
 
     if tangled_items:
         total = persist_tangled(tangled_items)

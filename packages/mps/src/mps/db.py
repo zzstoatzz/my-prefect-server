@@ -170,6 +170,14 @@ def write_github_issues(items: list, db_path: str) -> int:
         return _count(con, "raw_github_issues")
 
 
+def mark_github_issues_gone(keys: list[tuple[str, int]], db_path: str) -> None:
+    """Stop counting issues GitHub no longer has as open. The rows are kept."""
+    with _write_conn(db_path) as con:
+        con.executemany(
+            "UPDATE raw_github_issues SET state = 'gone' WHERE repo = ? AND number = ?", keys
+        )
+
+
 def write_tangled_items(items: list, db_path: str) -> int:
     """Upsert TangledItem objects into raw_tangled_items. Returns total row count."""
     with _write_conn(db_path) as con:
