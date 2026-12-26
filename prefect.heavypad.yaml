@@ -606,7 +606,6 @@ deployments:
       limit: 1
       collision_strategy: CANCEL_NEW
   - name: ingest
-    paused: true
     tags:
     - pipeline
     - heavypad
