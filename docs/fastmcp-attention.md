@@ -15,6 +15,6 @@ were deleted. It is stored privately on HeavyPad at
 The floor reads its AT Protocol queue and event records. No independent
 consumer of the warehouse remained after retiring Phi’s weekly review.
 The hourly warehouse, manual backlog deployment, Hub projections and
-dbt models were retired together. Historical analytics relations and
-fastmcp-backlog.jsonl stay on HeavyPad. Source is recoverable at 2198772.
+dbt models were retired together. The frozen analytics relations were
+dropped on December 26 without a copy; fastmcp-backlog.jsonl stays on HeavyPad. Source is recoverable at 2198772.
 Cloud owns review, follow-through and digest delivery.

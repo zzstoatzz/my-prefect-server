@@ -1,7 +1,6 @@
-"""Data models for phi bot memory (TurboPuffer observations + interactions)."""
+"""Data models and row helpers for phi bot memory in TurboPuffer."""
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
 from typing import cast
 
 from pydantic import BaseModel, Field
@@ -46,23 +45,6 @@ class TagRelationship(BaseModel):
     relationship_type: str = Field(description="e.g. related, subtopic, overlapping")
     confidence: float = Field(ge=0.0, le=1.0)
     evidence: str = Field(description="brief explanation of why these are related")
-
-
-@dataclass
-class PhiObservation:
-    handle: str
-    observation_id: str
-    content: str
-    tags: list[str] = field(default_factory=list)
-    created_at: str = ""
-
-
-@dataclass
-class PhiInteraction:
-    handle: str
-    interaction_id: str
-    content: str  # "user: ...\nbot: ..."
-    created_at: str = ""
 
 
 def row_text(row: Row, name: str) -> str:

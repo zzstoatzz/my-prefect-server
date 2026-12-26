@@ -10,7 +10,6 @@ from mps.email import EmailClassification, EmailItem
 from mps.email_triage import Candidate
 from mps.likes import LikedPost
 from mps.lock import analytics_write_slot
-from mps.phi import PhiInteraction, PhiObservation
 
 
 def _count(con: duckdb.DuckDBPyConnection, table: str) -> int:
@@ -227,70 +226,6 @@ def write_tangled_items(items: list, db_path: str) -> int:
             rows,
         )
         return _count(con, "raw_tangled_items")
-
-
-def write_phi_observations(items: list[PhiObservation], db_path: str) -> int:
-    """Upsert phi observations into raw_phi_observations. Returns total row count."""
-    with _write_conn(db_path) as con:
-        con.execute("""
-            CREATE TABLE IF NOT EXISTS raw_phi_observations (
-                handle VARCHAR, observation_id VARCHAR,
-                content VARCHAR, tags VARCHAR[],
-                created_at VARCHAR,
-                fetched_at TIMESTAMP DEFAULT now(),
-                PRIMARY KEY (observation_id)
-            )
-        """)
-        rows = [
-            (
-                item.handle,
-                item.observation_id,
-                item.content,
-                item.tags,
-                item.created_at,
-                datetime.datetime.now(datetime.UTC),
-            )
-            for item in items
-        ]
-        _upsert_changed(
-            con,
-            "raw_phi_observations",
-            ("observation_id",),
-            ("handle", "observation_id", "content", "tags", "created_at", "fetched_at"),
-            rows,
-        )
-        return _count(con, "raw_phi_observations")
-
-
-def write_phi_interactions(items: list[PhiInteraction], db_path: str) -> int:
-    """Upsert phi interactions into raw_phi_interactions. Returns total row count."""
-    with _write_conn(db_path) as con:
-        con.execute("""
-            CREATE TABLE IF NOT EXISTS raw_phi_interactions (
-                handle VARCHAR, interaction_id VARCHAR,
-                content VARCHAR, created_at VARCHAR,
-                fetched_at TIMESTAMP DEFAULT now(),
-                PRIMARY KEY (interaction_id)
-            )
-        """)
-        rows = [
-            (
-                item.handle,
-                item.interaction_id,
-                item.content,
-                item.created_at,
-                datetime.datetime.now(datetime.UTC),
-            )
-            for item in items
-        ]
-        _upsert_changed(
-            con,
-            "raw_phi_interactions",
-            ("interaction_id",),
-            ("handle", "interaction_id", "content", "created_at", "fetched_at"),
-            rows,
-        )
-        return _count(con, "raw_phi_interactions")
 
 
 def write_emails(items: list[EmailItem], db_path: str) -> int:

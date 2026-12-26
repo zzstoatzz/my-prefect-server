@@ -16,12 +16,9 @@ that is actually read.
 | `raw_emails`, `raw_email_classifications` | `ingest`, `classify-emails` | `classify-emails`, `email-triage`, dbt `int_emails_scored` |
 | `raw_email_triage` | `email-triage` | decision history (append per run) |
 | `raw_liked_posts` | `ingest` (likes from the last 7 days, resolved once) | hub discovery pool (phi reads it) |
-| `raw_phi_observations`, `raw_phi_interactions` | frozen historical snapshots | retained for history |
 | `raw_phi_dockets` | `docket` | docket history (append per run) |
 | `raw_llm_spend` | Dagster `llm_spend` (from `llm-spend.jsonl`) | ad hoc queries |
-| `int_phi_user_profiles` | retired | last stored relation preserved |
 | `hub_action_items` (from the `int_*_scored` models) | dbt | on-demand `brief`, hub export |
-| `raw_fastmcp_items`, `fastmcp_daily`, `fastmcp_weekly`, `fastmcp_stuck` | frozen historical relations | no scheduled reader |
 
 The hub (`hub.waow.tech`, served from HeavyPad through the Cloudflare tunnel)
 reads `hub.duckdb`, which Dagster's `hub_export` writes after dbt. Besides the
@@ -58,8 +55,8 @@ See [FastMCP ownership and retirement](fastmcp-attention.md).
 
 The hourly ingest no longer scans every Phi user namespace. Its only dbt
 consumer was the profile model for retired relationship synthesis. The two
-staging models and that profile model are out of the build. Existing relations
-remain in DuckDB. Never treat these frozen rows as current. Discovery uses
+staging models and that profile model are out of the build, and their frozen
+relations were dropped on 2026-12-26 without a copy. Discovery uses
 `raw_liked_posts`, which still refreshes independently.
 
 

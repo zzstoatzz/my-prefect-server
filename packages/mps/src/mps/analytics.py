@@ -197,6 +197,16 @@ def import_spend_log(log_path: Path, analytics_db: Path) -> int:
 OBSOLETE_RELATIONS = (
     "raw_likes",
     "stg_likes",
+    "raw_fastmcp_items",
+    "fastmcp_daily",
+    "fastmcp_weekly",
+    "fastmcp_stuck",
+    "stg_fastmcp_items",
+    "raw_phi_observations",
+    "raw_phi_interactions",
+    "int_phi_user_profiles",
+    "stg_phi_observations",
+    "stg_phi_interactions",
 )
 
 
