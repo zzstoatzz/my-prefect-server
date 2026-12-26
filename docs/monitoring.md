@@ -103,7 +103,8 @@ Grafana and Prometheus against their persistent home state. Prometheus keeps
 
 Grafana's data, provisioning and analytics snapshot live under
 `~/.local/share/prefect-edge/monitoring`. The
-`prefect-grafana-snapshot.timer` updates the analytics copy; see
+`prefect-grafana-snapshot.timer` updates the analytics copy once each hub rebuild
+has finished, or two hours after a change no rebuild follows; see
 [snapshot_grafana_analytics.py](../scripts/snapshot_grafana_analytics.py).
 This is a local query snapshot, not an offsite backup. The committed host backup
 does not include the monitoring state directory; see the
