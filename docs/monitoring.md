@@ -101,13 +101,9 @@ Grafana and Prometheus against their persistent home state. Prometheus keeps
 90 days; its scrape configuration is rendered by `just edge-secrets` from
 `scripts/prefect_edge_secrets.py`. Use `--apply` only for an intended change.
 
-Grafana's data, provisioning and analytics snapshot live under
-`~/.local/share/prefect-edge/monitoring`. The
-`prefect-grafana-snapshot.timer` updates the analytics copy once each hub rebuild
-has finished, or two hours after a change no rebuild follows; see
-[snapshot_grafana_analytics.py](../scripts/snapshot_grafana_analytics.py).
-This is a local query snapshot, not an offsite backup. The committed host backup
-does not include the monitoring state directory; see the
+Grafana's data and provisioning live under
+`~/.local/share/prefect-edge/monitoring`, and Prometheus is its only data source.
+The committed host backup does not include that directory; see the
 [recovery coverage and gaps](heavypad-outage-runbook.md).
 The repository's custom dashboards remain in `deploy/dashboards/`. Inspect the
 installed provisioning paths before changing them; the retired Helm ConfigMap

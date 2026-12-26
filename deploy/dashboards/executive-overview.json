@@ -33,13 +33,6 @@
       "targetBlank": false
     },
     {
-      "title": "github intelligence",
-      "type": "link",
-      "url": "/d/github-intelligence",
-      "icon": "external link",
-      "targetBlank": false
-    },
-    {
       "title": "prefect ui",
       "type": "link",
       "url": "https://prefect-server.waow.tech",

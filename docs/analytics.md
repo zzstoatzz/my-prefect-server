@@ -11,7 +11,7 @@ that is actually read.
 
 | table | written by | read by |
 |---|---|---|
-| `raw_github_issues` | `ingest` (notifications, authored, stored-open refresh) | hub, Grafana "github intelligence", `ingest`'s open-item refresh |
+| `raw_github_issues` | `ingest` (notifications, authored, stored-open refresh) | hub, `ingest`'s open-item refresh |
 | `raw_tangled_items` | `ingest` | dbt `int_tangled_items_scored` |
 | `raw_emails`, `raw_email_classifications` | `ingest`, `classify-emails` | `classify-emails`, `email-triage`, dbt `int_emails_scored` |
 | `raw_email_triage` | `email-triage` | decision history (append per run) |
@@ -27,9 +27,6 @@ The hub (`hub.waow.tech`, served from HeavyPad through the Cloudflare tunnel)
 reads `hub.duckdb`, which Dagster's `hub_export` writes after dbt. Besides the
 page, it serves `/api/agents/discovery-pool` (phi), `/api/costs.json` (cost exports in other repos) and `/api/presence`.
 Phi runs on HeavyPad. Keep private assets behind authentication.
-
-Grafana reads a copy refreshed by `prefect-grafana-snapshot` when the file
-changes; it never opens the live file.
 
 ## keeping it small
 

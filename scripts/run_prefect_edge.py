@@ -37,8 +37,6 @@ if args.service in {"grafana", "prometheus"}:
             str(monitoring / "grafana/provisioning") + ":/etc/grafana/provisioning:ro",
             "--volume",
             str(monitoring / "grafana/grafana.ini") + ":/etc/grafana/grafana.ini:ro",
-            "--volume",
-            str(monitoring / "analytics") + ":/analytics:ro",
             service["image"],
         ]
     else:
