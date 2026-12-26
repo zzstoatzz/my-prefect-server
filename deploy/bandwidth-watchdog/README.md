@@ -33,6 +33,9 @@ Decimal GB throughout. Defaults in `config.json`:
 
 The local sampler and freezer do not need Prefect or Logfire to be reachable.
 Events persist in an atomic state file and are retried with their original UUID.
+Warnings, freezes and undelivered events are saved the moment they change. The
+rolling byte counts are saved once a minute and on a normal stop, because saving
+them with every sample wrote over 30 GB a day. A crash can lose up to a minute of counts.
 Pending heartbeats coalesce. A file lock prevents concurrent samplers. systemd
 restarts failed samplers. The unit freezes with systemd's cgroup freezer; pausing
 only the parent process would leave its download children consuming bandwidth.

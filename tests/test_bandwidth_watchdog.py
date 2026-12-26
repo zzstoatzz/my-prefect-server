@@ -10,6 +10,8 @@ import logfire
 import pytest
 from mps.bandwidth_watchdog import (
     FAN_RATIO_LOW,
+    SAVE_SECONDS,
+    Checkpoint,
     advance,
     fan,
     flush,
@@ -240,6 +242,39 @@ def test_http_failure_retains_same_event_for_retry():
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+def test_checkpoint_writes_decisions_at_once_and_counts_once_a_minute(tmp_path, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr("mps.bandwidth_watchdog.time.monotonic", lambda: clock[0])
+    path = tmp_path / "state.json"
+    checkpoint = Checkpoint(path)
+    state = {"month_tcp_bytes": 0, "outbox": [], "paused": {}, "cooldowns": {}}
+    assert checkpoint(state)
+
+    writes = 0
+    for _ in range(SAVE_SECONDS // 5):
+        clock[0] += 5
+        state["month_tcp_bytes"] += 1
+        state["outbox"] = [{"id": str(clock[0]), "event": "bandwidth.heartbeat"}]
+        writes += checkpoint(state)
+        writes += checkpoint(state)
+    assert writes == 1
+    assert json.loads(path.read_text())["month_tcp_bytes"] == SAVE_SECONDS // 5
+
+    clock[0] += 5
+    for change in (
+        {"outbox": [{"id": "alert", "event": "bandwidth.high-usage"}]},
+        {"cooldowns": {"high-usage": 1}},
+        {"paused": {"download.service": {"at": 1}}},
+        {"fan_degraded": True},
+        {"outbox": []},
+    ):
+        state.update(change)
+        assert checkpoint(state)
+        assert json.loads(path.read_text()) == state
+        assert not checkpoint(state)
+    assert checkpoint(state, force=True)
 
 
 @pytest.mark.integration

@@ -6,9 +6,11 @@ import ipaddress
 import json
 import os
 import re
+import signal
 import socket
 import statistics
 import subprocess
+import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,6 +20,8 @@ import httpx
 
 FAN_RATIO_LOW = 0.92
 FAN_RECOVERY_MARGIN = 0.01
+SAVE_SECONDS = 60
+METRICS_SECONDS = 30
 
 EXCLUDED = tuple(
     ipaddress.ip_network(n)
@@ -361,6 +365,38 @@ def save(path: Path, state: dict) -> None:
     temporary.replace(path)
 
 
+def decisions(state: dict) -> str:
+    """Return what a crash must never lose: warnings, freezes and undelivered alerts."""
+    alerts = [
+        item["id"] for item in state.get("outbox", []) if item["event"] != "bandwidth.heartbeat"
+    ]
+    kept = ("paused", "cooldowns", "month", "monthly_warned_bytes", "fan_degraded")
+    return json.dumps([alerts, {key: state.get(key) for key in kept}], sort_keys=True)
+
+
+class Checkpoint:
+    """Save every new decision at once, and the rolling byte counts once a minute.
+
+    The counts are most of the file. Saving them with every sample rewrote
+    0.7 MB several times per sample, over 30 GB a day.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.saved_at = float("-inf")
+        self.decisions = ""
+
+    def __call__(self, state: dict, *, force: bool = False) -> bool:
+        current = decisions(state)
+        due = time.monotonic() - self.saved_at >= SAVE_SECONDS
+        if not (force or due or current != self.decisions):
+            return False
+        save(self.path, state)
+        self.saved_at = time.monotonic()
+        self.decisions = current
+        return True
+
+
 def enforce(state: dict, actions: list[dict], now: float) -> None:
     for action in actions:
         unit = action["unit"]
@@ -476,9 +512,13 @@ def main() -> None:
     raw_auth = os.environ["PREFECT_API_AUTH_STRING"]
     auth = httpx.BasicAuth(*raw_auth.split(":", 1))
     base = os.environ["PREFECT_API_URL"].rstrip("/")
+    checkpoint = Checkpoint(args.state)
+    stopping = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stopping.set())
     with httpx.Client(auth=auth, timeout=5) as client:
         telemetry_ready = False
         last_disk_sample = 0
+        last_metrics = float("-inf")
         while True:
             started = time.monotonic()
             now = time.time()
@@ -486,8 +526,10 @@ def main() -> None:
             actions = advance(state, sockets, interfaces, boot, now, config)
             heat(state, read_heat(), now, config)
             fan(state, read_fans(), now, config)
-            save(args.state, state)
-            if metrics_path := config.get("metrics_path"):
+            checkpoint(state)
+            metrics_path = config.get("metrics_path")
+            if metrics_path and started - last_metrics >= METRICS_SECONDS:
+                last_metrics = started
                 try:
                     write_metrics(
                         Path(metrics_path), state, config.get("isp_budget_bytes", 1_000_000_000_000)
@@ -504,7 +546,7 @@ def main() -> None:
                     item for item in state["outbox"] if item["event"] != "bandwidth.heartbeat"
                 ]
                 state["outbox"].append(event("heartbeat", state["summary"], now))
-            save(args.state, state)
+            checkpoint(state)
             try:
                 if not telemetry_ready:
                     import logfire
@@ -539,12 +581,13 @@ def main() -> None:
                     logfire.force_flush()
                     last_disk_sample = now
                 flush(state, client, base)
-                save(args.state, state)
+                checkpoint(state)
             except (httpx.HTTPError, KeyError):
                 print("Event delivery unavailable; retained in local outbox", flush=True)
-            if args.once:
+            wait = max(0, config["sample_seconds"] - (time.monotonic() - started))
+            if args.once or stopping.wait(wait):
+                checkpoint(state, force=True)
                 return
-            time.sleep(max(0, config["sample_seconds"] - (time.monotonic() - started)))
 
 
 if __name__ == "__main__":
