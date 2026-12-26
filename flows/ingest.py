@@ -4,7 +4,7 @@ Fetch GitHub notifications, tangled.org items, likes and email into DuckDB.
 Combines the sources into one flow so DuckDB's single-writer lock is never
 contested — the persists happen sequentially in the same process.
 
-Cache policy: each GitHub issue is cached by repo+number for 24h.
+GitHub issues are fetched inside one task and re-checked at most every 4h.
 
 Requires:
   - Secret block "github-token" (notifications scope)
@@ -12,9 +12,12 @@ Requires:
 """
 
 import datetime
+import json
 import logging
 import os
-from dataclasses import dataclass
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -34,10 +37,8 @@ from mps.github import IssueOrPR, IssueRef, gh_headers
 from mps.likes import DID as LIKES_DID, LikedPost, LikeRecord, fetch_likes, summarize_embed
 from mps.lock import analytics_write_slot
 from mps.tangled import DID as TANGLED_DID, TangledItem, fetch_items, fetch_repo_at_uris
-from prefect import flow, get_run_logger, task, unmapped
+from prefect import flow, get_run_logger, task
 from prefect.artifacts import create_table_artifact
-from prefect.cache_policies import CachePolicy
-from prefect.context import TaskRunContext
 from prefect.futures import PrefectFuture
 from prefect.states import Completed
 
@@ -73,25 +74,11 @@ TANGLED_COLLECTIONS = [
     "sh.tangled.repo.pull.comment",
 ]
 
-# bump to invalidate all cached results (e.g. when fetch shape changes)
-_CACHE_VERSION = "v3"
-
-
-@dataclass
-class ByRepoAndNumber(CachePolicy):
-    """Cache key is repo + number only — ignores token and other args."""
-
-    def compute_key(
-        self,
-        task_ctx: TaskRunContext,
-        inputs: dict[str, Any],
-        flow_parameters: dict[str, Any],
-        **kwargs: Any,
-    ) -> str | None:
-        ref: IssueRef | None = inputs.get("ref")
-        if ref is None:
-            return None
-        return f"gh/{_CACHE_VERSION}/{ref.repo}/{ref.number}"
+# short enough that a merge/close disappears from the hub within hours:
+# stored rows only update on re-fetch, so this bounds state staleness
+ISSUE_RECHECK = datetime.timedelta(hours=4)
+ISSUE_FETCH_WORKERS = 16
+ISSUE_RETRY_DELAYS = (2, 5, 10)
 
 
 # --- github tasks ---
@@ -136,23 +123,13 @@ def fetch_notifications(token: str, only_unread: bool = True) -> list[IssueRef]:
     return refs
 
 
-@task(
-    **NETWORK_RETRIES,
-    cache_policy=ByRepoAndNumber(),
-    # short enough that a merge/close disappears from the hub within hours —
-    # stored rows only update on re-fetch, so this bounds state staleness
-    cache_expiration=datetime.timedelta(hours=4),
-    persist_result=True,
-    result_serializer="json",
-)
-def fetch_issue_or_pr(ref: IssueRef, token: str) -> IssueOrPR | None:
-    """Fetch a single issue or PR. Cached by repo+number for 4h."""
-    with gh_client(token) as client:
-        resp = client.get(f"{GITHUB_API}/repos/{ref.repo}/issues/{ref.number}")
-        if resp.status_code in (404, 410):
-            return None
-        resp.raise_for_status()
-        data = resp.json()
+def fetch_issue_or_pr(ref: IssueRef, client: httpx.Client) -> IssueOrPR | None:
+    """Fetch a single issue or PR. None when GitHub no longer has it."""
+    resp = client.get(f"{GITHUB_API}/repos/{ref.repo}/issues/{ref.number}")
+    if resp.status_code in (404, 410):
+        return None
+    resp.raise_for_status()
+    data = resp.json()
 
     # a followed 301 means the repo was renamed/transferred — html_url
     # carries the canonical name, so stored rows converge on it
@@ -175,6 +152,81 @@ def fetch_issue_or_pr(ref: IssueRef, token: str) -> IssueOrPR | None:
         comments=data.get("comments", 0),
         reactions_total=(data.get("reactions") or {}).get("total_count", 0),
     )
+
+
+def _ref_key(ref: IssueRef) -> str:
+    return f"{ref.repo}/{ref.number}"
+
+
+def _checks_path() -> Path:
+    return Path(os.environ.get("PREFECT_LOCAL_STORAGE_PATH", "/tmp")) / "github-issue-checks.json"
+
+
+def refs_due(refs: list[IssueRef], path: Path, now: datetime.datetime) -> list[IssueRef]:
+    """Refs not checked within ISSUE_RECHECK. A skipped ref's stored row is already current."""
+    try:
+        checked = json.loads(path.read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return refs
+    cutoff = (now - ISSUE_RECHECK).timestamp()
+    return [ref for ref in refs if checked.get(_ref_key(ref), 0) <= cutoff]
+
+
+def record_checks(refs: list[IssueRef], path: Path, now: datetime.datetime) -> None:
+    """Remember when refs were checked, dropping entries that have expired."""
+    try:
+        checked = json.loads(path.read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        checked = {}
+    cutoff = (now - ISSUE_RECHECK).timestamp()
+    checked = {key: at for key, at in checked.items() if at > cutoff}
+    checked |= {_ref_key(ref): now.timestamp() for ref in refs}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(checked))
+    tmp.replace(path)
+
+
+def _is_transient(exc: Exception) -> bool:
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code == 429 or exc.response.status_code >= 500
+    return isinstance(exc, httpx.TransportError)
+
+
+@task
+def fetch_issues(refs: list[IssueRef], token: str) -> tuple[list[IssueOrPR], list[IssueRef]]:
+    """Fetch every ref in one task run. Returns the items and the refs still failing.
+
+    One task run per issue made the Prefect server commit ~680 runs and their
+    events every hour, which kept its disk over 80% busy for more than a minute.
+    Only the refs that failed are retried.
+    """
+    logger = get_run_logger()
+    items: list[IssueOrPR] = []
+    pending = refs
+
+    with gh_client(token) as client, ThreadPoolExecutor(ISSUE_FETCH_WORKERS) as pool:
+
+        def attempt(ref: IssueRef) -> IssueOrPR | Exception | None:
+            try:
+                return fetch_issue_or_pr(ref, client)
+            except Exception as exc:
+                if not _is_transient(exc):
+                    raise
+                return exc
+
+        for delay in (*ISSUE_RETRY_DELAYS, None):
+            results = list(zip(pending, pool.map(attempt, pending), strict=True))
+            items += [r for _, r in results if isinstance(r, IssueOrPR)]
+            failed = [(ref, r) for ref, r in results if isinstance(r, Exception)]
+            pending = [ref for ref, _ in failed]
+            if not failed:
+                break
+            logger.warning(f"{len(failed)} github fetches failed, first: {failed[0][1]!r}")
+            if delay is not None:
+                time.sleep(delay)
+
+    return items, pending
 
 
 @task(**NETWORK_RETRIES)
@@ -220,7 +272,7 @@ def stored_open_refs() -> list[IssueRef]:
 
     Notifications only surface items with fresh activity, so a PR merged
     quietly stays 'open' in raw_github_issues forever unless re-verified.
-    Re-fetching everything stored as open (through the 4h cache) keeps the
+    Re-fetching everything stored as open (at most every 4h) keeps the
     hub from showing closed/merged work.
     """
     import shutil
@@ -485,12 +537,17 @@ def ingest(only_unread: bool = True):
         f"{len(refs)} unique"
     )
 
-    # fetch full issue/PR details (cached)
+    checked_at = datetime.datetime.now(datetime.UTC)
+    due = refs_due(refs, _checks_path(), checked_at)
     gh_items: list[IssueOrPR] = []
-    if refs:
-        futures = fetch_issue_or_pr.map(refs, unmapped(token))
-        gh_items = [r for r in futures.result() if r is not None]
-    logger.info(f"resolved {len(gh_items)} github issues/PRs")
+    unfetched: list[IssueRef] = []
+    if due:
+        gh_items, unfetched = fetch_issues(due, token)
+    if unfetched:
+        degraded.append("github")
+    logger.info(
+        f"fetched {len(gh_items)} github issues/PRs; {len(refs) - len(due)} checked recently"
+    )
 
     tangled_items = _tolerate(tangled_future, "tangled", [], degraded, logger)
     logger.info(f"fetched {len(tangled_items)} tangled items")
@@ -504,6 +561,9 @@ def ingest(only_unread: bool = True):
     if gh_items:
         total = persist_github(gh_items)
         logger.info(f"upserted {len(gh_items)} github rows; {total} total in raw_github_issues")
+
+    missed = {_ref_key(ref) for ref in unfetched}
+    record_checks([ref for ref in due if _ref_key(ref) not in missed], _checks_path(), checked_at)
 
     if tangled_items:
         total = persist_tangled(tangled_items)

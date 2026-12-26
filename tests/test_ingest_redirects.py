@@ -6,9 +6,6 @@ in fetch_issue_or_pr didn't follow redirects. We now follow redirects and
 store the canonical repo name from html_url so rows converge post-rename.
 """
 
-from functools import partial
-from unittest.mock import patch
-
 import httpx
 from mps.github import IssueRef
 
@@ -38,8 +35,8 @@ def _renamed_repo_handler(request: httpx.Request) -> httpx.Response:
 def test_fetch_follows_301_and_stores_canonical_repo():
     transport = httpx.MockTransport(_renamed_repo_handler)
     ref = IssueRef(repo="OldOwner/old-name", number=23, subject_type="Issue")
-    with patch("flows.ingest.gh_client", partial(gh_client, transport=transport)):
-        result = fetch_issue_or_pr.fn(ref, token="t")
+    with gh_client("t", transport) as client:
+        result = fetch_issue_or_pr(ref, client)
 
     assert result is not None
     assert result.repo == "NewOwner/new-name"
@@ -50,8 +47,8 @@ def test_fetch_keeps_ref_repo_when_html_url_missing():
     payload = {**ISSUE_JSON, "html_url": None}
     transport = httpx.MockTransport(lambda r: httpx.Response(200, json=payload))
     ref = IssueRef(repo="Owner/name", number=5, subject_type="Issue")
-    with patch("flows.ingest.gh_client", partial(gh_client, transport=transport)):
-        result = fetch_issue_or_pr.fn(ref, token="t")
+    with gh_client("t", transport) as client:
+        result = fetch_issue_or_pr(ref, client)
 
     assert result is not None
     assert result.repo == "Owner/name"
@@ -61,5 +58,5 @@ def test_fetch_skips_a_deleted_issue():
     gone = {"message": "This issue was deleted", "status": "410"}
     transport = httpx.MockTransport(lambda r: httpx.Response(410, json=gone))
     ref = IssueRef(repo="Owner/name", number=6118, subject_type="Issue")
-    with patch("flows.ingest.gh_client", partial(gh_client, transport=transport)):
-        assert fetch_issue_or_pr.fn(ref, token="t") is None
+    with gh_client("t", transport) as client:
+        assert fetch_issue_or_pr(ref, client) is None
