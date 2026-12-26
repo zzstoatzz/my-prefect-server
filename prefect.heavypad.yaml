@@ -276,6 +276,7 @@ deployments:
         active: true
 
   - name: atevals-daily
+    paused: true
     entrypoint: flows/atevals.py:atevals_daily
     tags: [publish, heavypad]
     parameters:
@@ -605,6 +606,7 @@ deployments:
       limit: 1
       collision_strategy: CANCEL_NEW
   - name: ingest
+    paused: true
     tags:
     - pipeline
     - heavypad
@@ -827,6 +829,7 @@ deployments:
 
   # Atlas consumes the verified snapshot retained by pub-search-snapshot on HeavyPad.
   - name: pub-search-atlas
+    paused: true
     tags:
     - publish
     - heavypad
@@ -864,6 +867,7 @@ deployments:
     - cron: 0 */6 * * *
       active: true
   - name: pub-search-snapshot
+    paused: true
     tags:
     - publish
     - heavypad
