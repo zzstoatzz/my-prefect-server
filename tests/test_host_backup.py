@@ -1,3 +1,4 @@
+import os
 import socket
 import sqlite3
 import subprocess
@@ -49,3 +50,18 @@ def test_invalid_database_fails_snapshot(tmp_path: Path):
     (tmp_path / "phi").mkdir()
     (tmp_path / "phi/memory.sqlite3").write_bytes(b"broken")
     assert stage(tmp_path, tmp_path / "work", "phi").returncode != 0
+
+
+def test_old_snapshots_are_pruned_when_the_folder_is_a_symlink(tmp_path):
+    script = SCRIPT.with_name("host-backup.sh").read_text()
+    prune = next(line for line in script.splitlines() if line.startswith('find "$out_dir'))
+    real = tmp_path / "data-drive"
+    real.mkdir()
+    old, new = real / "old.host.tar.age", real / "new.host.tar.age"
+    old.touch()
+    new.touch()
+    os.utime(old, (0, 0))
+    link = tmp_path / "host-backups"
+    link.symlink_to(real)
+    subprocess.run(["bash", "-c", prune], env={**os.environ, "out_dir": str(link)}, check=True)
+    assert [p.name for p in real.iterdir()] == [new.name]

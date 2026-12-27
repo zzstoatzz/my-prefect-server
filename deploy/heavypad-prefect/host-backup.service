@@ -5,6 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+Environment=TMPDIR=/data/prefect-home/tmp
 ExecStart=%h/.local/share/prefect-home/host-backup.sh
 Nice=10
 IOSchedulingClass=idle

@@ -100,7 +100,7 @@ tar -czf - --transform='flags=r;s|^\.local/|./.local/|' \
 test -s "$partial"
 age -d -i "$key" "$partial" | tar -tzf - >/dev/null
 mv "$partial" "$out_dir/$stamp.host.tar.age"
-find "$out_dir" -maxdepth 1 -type f -name '*.host.tar.age' -mtime +7 -delete
+find "$out_dir/" -maxdepth 1 -type f -name '*.host.tar.age' -mtime +7 -delete
 
 rclone copy /data "$remote" --include '/*.host.tar.age' --immutable --checksum \
   --no-update-modtime --s3-no-check-bucket

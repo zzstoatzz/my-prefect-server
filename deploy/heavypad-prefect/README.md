@@ -66,6 +66,16 @@ that need source builds. Do not remove command-prefix Prefect settings as
 redundant: worker settings merging can otherwise override the deployment's
 storage path.
 
+Flow checkouts and scratch files go to `TMPDIR=/data/prefect-home/tmp`.
+[scratch.tmpfiles.conf](scratch.tmpfiles.conf), installed as
+`/etc/tmpfiles.d/prefect-home-scratch.conf`, clears anything older than ten days.
+
+Since 2026-12-26 this state lives on the 4 TB drive, and the old paths are
+symlinks into `/data`: `~/.local/share/prefect-home/storage` and `results`,
+`~/.local/state/prefect-home/backups` and `host-backups`,
+`~/.local/share/dagster-hub`, and `~/prefect-analytics`. Local dumps therefore
+share a drive with the database; R2 holds the separate copy.
+
 Persistent analytics and local storage are under `/home/stoat/prefect-analytics`.
 Dagster's two user services use [dagster-prefect.conf](dagster-prefect.conf) for
 the same server's analytics writer lease. Drain writers before changing that
