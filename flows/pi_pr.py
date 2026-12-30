@@ -6,7 +6,7 @@ the flow — code an injected prompt cannot rewrite — is what turns its work
 into a patch and publishes the pull record as gardener, the maintenance
 identity every automated pull uses. worst case, a confused or hijacked pi
 produces a bad diff that sits in a PR the operator reviews. the pull emits
-`autofix.proposed`, so phi reviews it like any other gardener pull.
+`autofix.proposed`, a historical event with no automatic review.
 
 tangled pulls are patch-based: the changeset is gzipped, uploaded as a blob
 on the *author's* PDS, and referenced from a sh.tangled.repo.pull record. no

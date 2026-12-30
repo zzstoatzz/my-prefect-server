@@ -1,6 +1,6 @@
 """a phi-approved gardener pull lands when the operator resumes this run.
 
-stage 2 of the approval ladder in docs/autofix.md: gardener authors,
+This dormant flow requires the retired test child. Gardener authors,
 phi reviews, and the operator's part shrinks to one press of Resume. this
 flow holds the only merge credential (`tangled-merge-ssh-key`, a deploy key
 the operator registers on tangled) and nothing that runs pi ever sees it.
@@ -37,6 +37,7 @@ from typing import Literal
 from mps.blocks import secret_mapping_sync, secret_sync
 from mps.pi import minimal_env
 from mps.tangled import (
+    GARDENER_DID,
     mark_pull_merged,
     pull_patch,
     repo_name_for_did,
@@ -51,8 +52,7 @@ from prefect.flow_runs import suspend_flow_run
 from prefect.runtime import flow_run as run_context
 from prefect.states import Completed, State
 
-from flows.autofix import PULL_PREFIX
-
+PULL_PREFIX = f"at://{GARDENER_DID}/sh.tangled.repo.pull/"
 OPERATOR_CREDS_BLOCK = "operator-atproto-creds"
 OPERATOR_DID = "did:plc:xbtmt2zjwlrfegqvch7fboei"
 PHI_DID = "did:plc:65sucjiel52gefhcdcypynsr"

@@ -1,8 +1,5 @@
-"""review comments on gardener pulls that ask for a new autofix round.
-
-rung three of the autofix ladder (docs/autofix.md). two producers find these
-comments and both emit the same `autofix.revise-requested` event, which the
-`autofix revise requested -> autofix-revise` automation turns into a run:
+"""Review comments on gardener pulls. Two producers emit the legacy
+`autofix.revise-requested` event for the audit trail.
 
   - `mps.pull_comment_bridge`, a service on heavypad holding stream.waow.tech
     open (the fast path)

@@ -922,7 +922,7 @@ deployments:
       limit: 1
       collision_strategy: ENQUEUE
   - name: pi-agent
-    pull: &remaining_legacy_pull
+    pull:
     - prefect.deployments.steps.run_shell_script:
         stream_output: true
         script: uv run --no-project --python 3.13 python /home/stoat/.local/share/mps/source-cache/e492776f91b3e330adb08e18596fcb888e5ae855ff160bb4b2d9ed031a7d98ad/deployment_steps.py
@@ -958,32 +958,6 @@ deployments:
     concurrency_limit:
       limit: 1
       collision_strategy: ENQUEUE
-  - name: autofix
-    paused: true
-    pull: *remaining_legacy_pull
-    concurrency_limit:
-      limit: 1
-      collision_strategy: ENQUEUE
-    tags:
-    - gardener
-    - heavypad
-    description: pi diagnoses a failed run and, when proposing is on for that deployment, opens a gardener pull
-    entrypoint: flows/autofix.py:autofix
-    work_pool:
-      name: heavypad-gardener-pool
-      job_variables:
-        command: env PREFECT_PLUGINS_ENABLED=true PREFECT_PLUGINS_ALLOW=mps-secrets PREFECT_LOCAL_STORAGE_PATH=/home/stoat/prefect-analytics/storage
-          uv run --with /home/stoat/phi-spike-worker/releases/371b7aaea5e32129e136d7e8743de002ce118606da87fa9c298e7a52118cb84a/mps-0.1.0-py3-none-any.whl
-          python -I -m prefect.engine
-        env:
-          MPS_PIN: '{{ $MPS_PIN }}'
-          PREFECT_PLUGINS_ENABLED: 'true'
-          PREFECT_PLUGINS_ALLOW: mps-secrets
-          LLM_SPEND_LOG_PATH: /home/stoat/prefect-analytics/llm-spend.jsonl
-          PREFECT_LOCAL_STORAGE_PATH: /home/stoat/prefect-analytics/storage
-          ANTHROPIC_API_KEY: prefect-block://anthropic-api-key
-          PREFECT_UI_URL: https://prefect-server.waow.tech
-    schedules: []
   - name: watch-tangled-pulls
     tags:
     - gardener

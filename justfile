@@ -59,10 +59,6 @@ test-integration *args:
 automations *args:
     uv run scripts/prefect_cli.py --script scripts/apply_automations.py "$@"
 
-[positional-arguments]
-autofix-policy-check *args:
-    uv run scripts/prefect_cli.py --script -m scripts.check_autofix_policy "$@"
-
 # Inspect production worker units and the registered source revision.
 heavypad-status:
     ssh -o ConnectTimeout=10 -o BatchMode=yes stoat@heavypad 'systemctl --user list-units "prefect-heavypad-worker*" --all --no-pager; systemctl --user show pi-exe-worker -p ActiveState -p SubState -p UnitFileState; cat ~/.local/share/prefect-home/registration/registered-sha; df -h /'

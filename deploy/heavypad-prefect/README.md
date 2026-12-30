@@ -56,8 +56,7 @@ just prefect work-pool ls
 These units use `KillMode=control-group`: drain affected runs before stopping or
 replacing a worker. The old system worker's process-survival guard is not the
 current restart contract. The separate `gardener-exe` pool's `pi-exe-worker`
-was disabled at the November 15 audit; do not enable it or resume the suspended
-autofix chain as routine repair. See [autofix](../../docs/autofix.md).
+is disabled. Keep it off during worker maintenance.
 
 Workers read `~/.config/prefect-home/worker.env`. `UV_PYTHON` in the unit selects
 the interpreter inherited by `uv run`; an explicit command `--python` overrides

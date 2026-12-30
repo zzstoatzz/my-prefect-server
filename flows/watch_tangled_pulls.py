@@ -1,13 +1,13 @@
 """hourly safety net for revision requests on gardener pulls.
 
-rung three of the autofix ladder (docs/autofix.md). the fast path is
+the fast path is
 `mps.pull_comment_bridge`, a service on heavypad subscribed to
 stream.waow.tech. this flow is the authority: one listRecords per reviewer
 against their PDS, emitting `autofix.revise-requested` for any comment the
-bridge has not handled. the event, not this flow, starts autofix-revise.
+bridge has not handled. these events no longer start revision jobs.
 
 comments younger than BRIDGE_GRACE belong to the bridge; reconciling them
-here would race it into a duplicate revise run. a run that does find
+here would race it into a duplicate event. a run that does find
 something ends Completed(name="Recovered") — the bridge missed a comment,
 which is worth a look even though the comment was delivered.
 """

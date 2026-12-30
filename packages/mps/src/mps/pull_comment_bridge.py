@@ -2,7 +2,7 @@
 
 runs under systemd on heavypad (deploy/pull-comment-bridge/). every comment
 `mps.pull_comments.relevant_comment` accepts becomes one
-`autofix.revise-requested` event; an automation starts autofix-revise from it.
+`autofix.revise-requested` event for the audit trail.
 
 the cursor file advances only after a comment is handled, so a failed emit
 replays from that event on reconnect. anything still missed is picked up by

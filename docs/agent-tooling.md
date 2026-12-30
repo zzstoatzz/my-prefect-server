@@ -100,6 +100,6 @@ application, not the generic Pi runner. The deterministic lighting deployments a
 ### deployment state
 
 `prefect.heavypad.yaml` declares the actual pools, source pins and immutable
-artifacts. The home autofix deployment remains paused. The Exe deployments
-and revision automation have been retired. See [autofix](autofix.md) and the
+artifacts. The home autofix deployment, Exe deployments and revision automation
+have been retired. See [autofix](autofix.md) and the
 [home runbook](../deploy/heavypad-prefect/README.md).

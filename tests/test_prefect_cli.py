@@ -16,8 +16,8 @@ import pytest
             ["python", "scripts/coding_jobs_audit.py", "/tmp/report with spaces", "--limit", "3"],
         ),
         (
-            ["--script", "-m", "scripts.check_autofix_policy", "--rounds", "1"],
-            ["python", "-m", "scripts.check_autofix_policy", "--rounds", "1"],
+            ["--script", "-m", "scripts.validate_deployments", "--release"],
+            ["python", "-m", "scripts.validate_deployments", "--release"],
         ),
     ],
 )

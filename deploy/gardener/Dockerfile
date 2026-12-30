@@ -45,6 +45,6 @@ COPY --from=tsunplug /go/bin/ts-unplug /usr/local/bin/ts-unplug
 RUN ln -sf /etc/ssl/certs/ca-certificates.crt \
     "$(/opt/gardener/venv/bin/python -c 'import certifi; print(certifi.where())')"
 ENV PATH="/opt/gardener/venv/bin:$PATH" PYTHONUNBUFFERED=1
-RUN python -c 'import flows.pi_agent, flows.autofix_revise, flows.test_pull_patch; from mps.pi_execution import prepare_pi_runtime; prepare_pi_runtime()'
+RUN python -c 'import flows.pi_agent, flows.test_pull_patch; from mps.pi_execution import prepare_pi_runtime; prepare_pi_runtime()'
 WORKDIR /home/exedev
 ENTRYPOINT ["/sbin/init"]

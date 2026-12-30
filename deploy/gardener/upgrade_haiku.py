@@ -9,7 +9,7 @@ import sysconfig
 import zipfile
 from pathlib import Path
 
-MODULES = {"mps/pi.py", "mps/pi_local.py", "flows/autofix_policy.py"}
+MODULES = {"mps/pi.py", "mps/pi_local.py"}
 OLD = b"claude-haiku-4-5"
 NEW = b"claude-haiku-5-5"
 

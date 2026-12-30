@@ -16,7 +16,7 @@ Nothing writes alerts into this service. Every notification starts as a
 `prefect.automation.triggered` event in the Prefect event log, and that event
 carries the event that set it off. The server reads those for every automation
 with a `send-notification` action, minus the names in `NOTIFICATIONS` in
-`packages/mps/src/mps/alerts/model.py` (briefs, email digests, autofix and merge
+`packages/mps/src/mps/alerts/model.py` (briefs, email digests and merge
 updates). A new alerting automation in `deploy/automations.yaml` therefore
 appears here with no further change.
 
