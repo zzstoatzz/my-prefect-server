@@ -230,3 +230,23 @@ The independent heavypad-watchdog Worker sends the same JSON to a separate
 `COLIBRI_WEBHOOK_URL` secret. Both tokens live under atproto.waow-alerts in
 the encrypted store. Avoid logging request URLs. Check Colibri, pds.zat.dev
 and the Worker separately when troubleshooting a missing notification.
+
+## Build worker storage and limits
+
+Install build-controllers.conf as /etc/systemd/system/user@1000.service.d/prefect-build.conf
+on HeavyPad and reload the system manager. Delegate CPU and IO alongside memory
+and pids to the running user manager without restarting it. Only the build
+worker gets the limits in worker-build.conf, installed as resources.conf under
+the instance's user service drop-in directory. Drain the build pool first.
+
+Create /data/prefect-home/build owned by the worker with mode 0700. Keep the
+pub-search-snapshot checkout there and symlink ~/pub-search-snapshot to it
+for older release pins. The Zig cache is private to the build worker. Seed
+its p directory from ~/.cache/zig/p to reuse package downloads. The shared
+user cache stays in place for other jobs.
+
+After a user daemon reload and build worker restart, inspect cpu.max and
+io.max under the unit's ControlGroup. Expect four CPUs and read/write limits
+of 32/16 MiB/s on root and 96/64 MiB/s on /data. Match the device numbers
+against lsblk. These limits cover worker descendants. Jobs launched via the
+Docker daemon have separate cgroups.
