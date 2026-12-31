@@ -58,8 +58,9 @@ the next task can record its input. A scoped sender drains a bounded channel
 while the flow runs. It checkpoints client-orchestrated WebSocket events every
 32 events and at close, replaying retained IDs on reconnect. Logs are batched,
 and an ambiguous POST may repeat a line. The child waits for delivery before
-reporting completion. Backpressure overflow or exhausted delivery attempts
-fail closed. The in-memory queue cannot survive a hard kill.
+reporting completion. Producers wait for space at 256 queued records.
+If delivery exhausts retries, the sender closes the channel to release
+waiting producers and fails the run. The in-memory queue cannot survive a hard kill.
 
 Python reference points are workers/base.py, flow_engine.py, task_engine.py,
 utilities/engine and events/clients.py. The optional BLOOD_EXTERNAL deployment

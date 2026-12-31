@@ -43,7 +43,7 @@ layer Reporter(flow: str, number: u64): Report {
     fn attempt() -> u64 { number }
     fn next() -> u64 { serial.fetch_add(1, .SeqCst) }
     fn enqueue(move item: Record) fails { Problem } {
-        if queue.try_send(move item) is .Err { fail problem("report queue full or closed") }
+        if queue.send(move item) is .Err { fail problem("report queue closed") }
     }
     fn take() -> Option<Record> { (try queue.recv()).ok() }
     fn close() { queue.close() }
@@ -155,4 +155,39 @@ fn step<T>(name: str, work: () -> Result<T, Problem>) -> Output<T>
 fn after<A, B>(source: Output<A>, name: str, work: (A, Context) -> Result<B, Problem>) -> Output<B>
     needs { Report, std.sys.Clock, std.sys.Random } fails { Problem } {
     task(name, .Some(source.producer.clone()), { id => work(source.value, Context { id: id.clone() }) })?
+}
+
+test "a burst larger than the reporting channel drains in order" {
+    provide { std.tasks.PoolTasks, Reporter("flow", 1) } {
+        let count = scope {
+            let sender = fork {
+                let sent = 0u64
+                for i in 0..1024u64 {
+                    if (try Report.enqueue(.Line("$i"))) is .Err { break }
+                    sent += 1
+                }
+                Report.close()
+                sent
+            }
+            let received = 0u64
+            while Report.take() is .Some(item) {
+                if item is .Line(line) && line == "$received" { received += 1 }
+            }
+            (sender.join_ok(), received)
+        }
+        let (sent, received) = count
+        assert sent == 1024 && received == sent
+    }
+}
+
+test "sender failure wakes a producer at capacity" {
+    provide { std.tasks.PoolTasks, Reporter("flow", 1) } {
+        for _ in 0..256u64 { Report.enqueue(.FlushLogs)? }
+        let stopped = scope {
+            let producer = fork { try Report.enqueue(.FlushLogs) }
+            Report.close()
+            producer.join_ok()
+        }
+        assert stopped is .Err
+    }
 }

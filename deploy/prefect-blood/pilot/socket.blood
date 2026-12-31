@@ -98,5 +98,7 @@ fn drain(token: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.R
 }
 
 fn background(token: str) -> Result<(), Problem> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, Report, Api, http.HostLookup } {
+    // Wake producers blocked on a full queue if delivery exhausts retries.
+    defer Report.close()
     try drain(token)
 }
