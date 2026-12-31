@@ -1,7 +1,7 @@
 when:
   - event: ["push"]
     branch: main
-    paths: ["analytics/**", "deploy/**", "flows/**", "hub_dagster/**", "infra/**", "lexicons/**", "packages/**", "plugins/**", "scripts/**", "tests/**", "tools/**", "web/**", "*.yaml", pyproject.toml, uv.lock, justfile, .python-version, .tangled/workflows/check.yml]
+    paths: ["analytics/**", "deploy/**", "flows/**", "hub_dagster/**", "infra/**", "lexicons/**", "packages/**", "plugins/**", "scripts/**", "tests/**", "tools/**", "web/**", "*.yaml", pyproject.toml, uv.lock, justfile, .python-version, .tangled/workflows/check.yml, .tangled/workflows/integration.yml]
 
 engine: kubernetes
 clone:
@@ -19,6 +19,8 @@ steps:
       ci_asset b98d22d7f4aa6e3c93d9db3694c201276ed823b7a3eaa056aafe90b7888c3a01
       export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 DBT_SEND_ANONYMOUS_USAGE_STATS=false PREFECT_SERVER_ANALYTICS_ENABLED=false
       export PATH="$PWD/.venv/bin:$PATH" VIRTUAL_ENV="$PWD/.venv"
+      # Verify the locked external dependencies without rebuilding the editable checkout.
+      uv sync --locked --extra dagster --extra inbox --check --no-install-workspace --inexact
       python scripts/validate_deployments.py --config prefect.heavypad.yaml
       ruff check .
       ruff format --check .
@@ -26,7 +28,6 @@ steps:
       # Reclaim 64 MiB of tmpfs before starting the database fixtures.
       rm .venv/bin/ruff .venv/bin/ty
       python -m pytest -q -x -m "not integration" --durations=10
-      PREFECT_LOGGING_LEVEL=WARNING python -m pytest -q -x -m integration --durations=10
       unset VIRTUAL_ENV
       rm -rf .venv .ci/python
       for project in web deploy/heavypad-watchdog; do

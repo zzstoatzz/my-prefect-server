@@ -36,12 +36,13 @@ and browser interactions need separate verification. Provider probes such as
 
 ## spindle and registration
 
-Spindle starts two independent workflows on each push to main.
-[check.yml](../.tangled/workflows/check.yml) runs the fast Python suite with four
-workers, plus deployment contracts, lint, types, and the hub and watchdog checks.
-[integration.yml](../.tangled/workflows/integration.yml) runs the marked Python
-tests with two workers and prints the slowest cases. Separate jobs let fast
-checks report while integration runs, subject to Spindle capacity.
+Spindle starts two Kubernetes workflows on matching pushes to main.
+[check.yml](../.tangled/workflows/check.yml) runs the fast Python suite,
+deployment contracts, lint, types, and the hub and watchdog checks.
+[integration.yml](../.tangled/workflows/integration.yml) runs the marked
+Python tests. Each pod uses one pytest process and checks the locked external
+dependencies against its seeded environment. The project and workspace packages
+are editable from the checkout. The shared quota may queue one job behind the other.
 
 HeavyPad requires both workflows to pass on the same main push for the exact
 revision it will register. See the
