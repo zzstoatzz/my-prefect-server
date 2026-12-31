@@ -1,56 +1,45 @@
-# a push that only changes docs or top-level markdown skips this run.
 when:
   - event: ["push"]
     branch: main
     paths: ["analytics/**", "deploy/**", "flows/**", "hub_dagster/**", "infra/**", "lexicons/**", "packages/**", "plugins/**", "scripts/**", "tests/**", "tools/**", "web/**", "*.yaml", pyproject.toml, uv.lock, justfile, .python-version, .tangled/workflows/check.yml]
 
-engine: microvm
-image: nixos
-
-dependencies:
-  - uv
-  - python314
-  - bun
-  - ruff
-  - ty
-  - stdenv.cc.cc.lib
-  - zstd
-  - git
-
-environment:
-  UV_PYTHON_PREFERENCE: "only-system"
-  UV_CACHE_DIR: /workspace/repo/.ci-cache/uv
-
-# uv's download cache persists between runs, so a run fetches only the wheels
-# a uv.lock change adds instead of the whole environment from PyPI.
-cache:
-  - key: uv-v2
-    hash:
-      - uv.lock
-    fallback: true
-    compression-level: 1
-    paths:
-      - .ci-cache
+engine: kubernetes
+clone:
+  depth: 1
+  tags: false
+  submodules: false
 
 steps:
-  - name: check
+  - name: Deployment contracts, Python, frontend and watchdog checks
     command: |
       set -euo pipefail
-      ulimit -n 8192
-      for lib in /nix/store/*-gcc-*-lib/lib; do export LD_LIBRARY_PATH="$lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; done
-      uv run scripts/validate_deployments.py --config prefect.heavypad.yaml
-      uv sync --locked --extra dagster --extra inbox
+      source /opt/ci/setup
+      echo '53ef25c2626367b77ca3e7f1a40af19a98a816ca79dc0f8d5baa8bdc170a8564  uv.lock' | sha256sum -c -
+      ci_asset 5865049646dd7f7b7598309ee8231fd4ce5208588504c46d6cba1a51f98ad66b
+      ci_asset b98d22d7f4aa6e3c93d9db3694c201276ed823b7a3eaa056aafe90b7888c3a01
+      export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 DBT_SEND_ANONYMOUS_USAGE_STATS=false PREFECT_SERVER_ANALYTICS_ENABLED=false
+      export PATH="$PWD/.venv/bin:$PATH" VIRTUAL_ENV="$PWD/.venv"
+      python scripts/validate_deployments.py --config prefect.heavypad.yaml
       ruff check .
       ruff format --check .
       ty check
-      uv run --no-sync pytest -q -x -n 4 -m "not integration" --durations=10
-      cd web
-      bun install --frozen-lockfile
-      bun run check
-      bun run lint
-      bun test
-      cd ../deploy/heavypad-watchdog
-      bun install --frozen-lockfile
-      bun run check
-      bun test
-
+      # Reclaim 64 MiB of tmpfs before starting the database fixtures.
+      rm .venv/bin/ruff .venv/bin/ty
+      python -m pytest -q -x -m "not integration" --durations=10
+      PREFECT_LOGGING_LEVEL=WARNING python -m pytest -q -x -m integration --durations=10
+      unset VIRTUAL_ENV
+      rm -rf .venv .ci/python
+      for project in web deploy/heavypad-watchdog; do
+        (
+          cd "$project"
+          # The binary lock hardcodes public tarball URLs. Convert it offline so
+          # frozen installs use the spindle mirror. The checkout is disposable.
+          if [ -f bun.lockb ]; then
+            bun install --save-text-lockfile --frozen-lockfile --lockfile-only --ignore-scripts
+          fi
+          bun install --frozen-lockfile --cache-dir node_modules/.bun-cache --network-concurrency 4
+          bun run check
+          if [ "$project" = web ]; then bun run lint; fi
+          bun test
+        )
+      done

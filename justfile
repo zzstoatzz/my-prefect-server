@@ -41,7 +41,7 @@ check:
     cd web && bun install --frozen-lockfile && bun run check && bun run lint && bun test
     cd deploy/heavypad-watchdog && bun install --frozen-lockfile && bun run check && bun test
 
-# Run Python tests with the same bounded parallelism as CI; use -n 0 for a focused test.
+# Run Python tests with bounded local parallelism; use -n 0 for a focused test.
 [positional-arguments]
 test *args:
     uv run --extra dagster --extra inbox pytest -q -n 4 "$@"
