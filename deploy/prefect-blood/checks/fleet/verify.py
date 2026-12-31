@@ -1,0 +1,90 @@
+"""Exercise a real child against disposable Zig, never a scheduled deployment."""
+
+import json
+import os
+import subprocess
+import time
+import urllib.request
+from pathlib import Path
+
+
+def api(path, data=None):
+    req = urllib.request.Request(
+        "http://127.0.0.1:24848/api/" + path,
+        None if data is None else json.dumps(data).encode(),
+        {"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=5) as response:
+        return json.loads(response.read() or "null")
+
+
+def run():
+    api("work_pools/", {"name": "blood-home", "type": "blood", "base_job_template": {}})
+    flow = api("flows/", {"name": "fleet-health"})
+    dep = api(
+        "deployments/",
+        {
+            "flow_id": flow["id"],
+            "name": "fleet-health",
+            "work_pool_name": "blood-home",
+            "entrypoint": "blood:fleet-health",
+            "parameters": {},
+        },
+    )
+    for scenario in ("down", "broken"):
+        Path("scenario").write_text(scenario)
+        rid = api("deployments/" + dep["id"] + "/create_flow_run", {"parameters": {}})["id"]
+        path = "flow_runs/" + rid
+        api(path + "/set_state", {"state": {"type": "PENDING", "name": "Pending"}})
+        subprocess.run(
+            ["./worker", "run", rid],
+            env={
+                "HOME": os.environ["HOME"],
+                "PREFECT_API_AUTH_STRING": "offline",
+                "BLOOD_FLEET": dep["id"],
+            },
+            timeout=60,
+            check=True,
+        )
+        state = api(path)["state_type"]
+        assert state == ("FAILED" if scenario == "broken" else "COMPLETED"), api(path)["state"][
+            "message"
+        ]
+        assert api("variables/name/zds-follow-notified")["value"] == "1.2.3"
+        for _ in range(50):
+            tasks = api("task_runs/filter", {"flow_runs": {"id": {"any_": [rid]}}})
+            if len(tasks) == 9 and all(t["state_type"] in ("FAILED", "COMPLETED") for t in tasks):
+                break
+            time.sleep(0.1)
+        assert len(tasks) == 9, tasks
+        failed = sorted(t["name"] for t in tasks if t["state_type"] == "FAILED")
+        assert failed == (["evergreen", "fly"] if scenario == "broken" else ["fly"]), failed
+        inventory = next(t for t in tasks if t["name"] == "evergreen")
+        states = [x["name"] for x in api("task_run_states/?task_run_id=" + inventory["id"])]
+        assert states.count("AwaitingRetry") == (3 if scenario == "broken" else 1), states
+        rows = next(x["data"] for x in api("artifacts/filter", {}) if x["flow_run_id"] == rid)
+        assert "**DOWN**" in rows and "**UNKNOWN**" in rows
+        assert ("**CHECK ERRORED**" in rows) == (scenario == "broken")
+        for _ in range(50):
+            events = api(
+                "events/filter",
+                {
+                    "filter": {"event": {"name": ["fleet-health.unhealthy", "zds.behind"]}},
+                    "limit": 200,
+                },
+            )["events"]
+            names = [e["event"] for e in events]
+            if names.count("fleet-health.unhealthy") == (1 if scenario == "down" else 2):
+                break
+            time.sleep(0.1)
+        assert names.count("zds.behind") == 1, names
+        assert names.count("fleet-health.unhealthy") == (1 if scenario == "down" else 2), names
+        assert any(
+            e["event"] == "fleet-health.unhealthy" and rid in e["payload"]["summary"]
+            for e in events
+        )
+        print(scenario, state, len(tasks), states, flush=True)
+
+
+if __name__ == "__main__":
+    run()

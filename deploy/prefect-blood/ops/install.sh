@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run from the extracted deploy/prefect-blood of the specified main revision.
+# Run from deploy/prefect-blood in the extracted repository of the specified main revision.
 set -euo pipefail
 [[ ${1:-} =~ ^[a-f0-9]{40}$ ]]
 root=$HOME/.local/share/prefect-home/blood
@@ -12,6 +12,7 @@ blood check
 blood test pilot
 blood build pilot -o worker
 mkdir "$root/$1"
+bash ops/prepare-fleet.sh "$root/$1/fleet"
 install -m 755 worker "$root/$1/worker"
 install -m 644 ops/routes.json "$root/$1/routes.json"
 install -m 644 ops/prefect-blood.service "$root/$1/prefect-blood.service"

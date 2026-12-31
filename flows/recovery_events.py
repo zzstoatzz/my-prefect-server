@@ -4,14 +4,12 @@ from datetime import UTC, datetime
 from uuid import NAMESPACE_URL, uuid5
 
 from mps.alerts.recovery import EVENT_NAME, RESOURCE_ID, RecoveryFailed
-from prefect.events import emit_event
 
 from flows.evergreen_checks import Finding
-from flows.fleet_events import run_link
 from flows.fly_observations import CELLAR_APP, is_observation_list
 
 
-def publish_exhausted_recovery(evergreen: object, fly: object) -> None:
+def exhausted_recovery(evergreen: object, fly: object, link: str = "") -> dict | None:
     if not isinstance(evergreen, list) or not is_observation_list(fly):
         return
     cellar = [machine for machine in fly if machine.app == CELLAR_APP]
@@ -39,11 +37,11 @@ def publish_exhausted_recovery(evergreen: object, fly: object) -> None:
         exit_code=details.exit_code,
         oom_killed=details.oom_killed,
         failed_at=failed_at,
-        sweep_url=run_link() or None,
+        sweep_url=link or None,
     )
-    emit_event(
-        event=EVENT_NAME,
-        resource={"prefect.resource.id": RESOURCE_ID},
-        id=uuid5(NAMESPACE_URL, f"{RESOURCE_ID}/{machine.machine}/{event.id}"),
-        payload=evidence.model_dump(mode="json"),
-    )
+    return {
+        "event": EVENT_NAME,
+        "resource": {"prefect.resource.id": RESOURCE_ID},
+        "id": str(uuid5(NAMESPACE_URL, f"{RESOURCE_ID}/{machine.machine}/{event.id}")),
+        "payload": evidence.model_dump(mode="json"),
+    }

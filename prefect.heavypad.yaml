@@ -25,6 +25,15 @@ blood_deployments:
     schedules:
       - schedule: {cron: '5 7 * * *', timezone: UTC}
         active: true
+  - name: fleet-health
+    tags: [watch, heavypad]
+    parameters: {}
+    concurrency_limit: 1
+    concurrency_options: {collision_strategy: CANCEL_NEW}
+    schedules:
+      # Keep clear of the stream evaluation and hourly ingest windows.
+      - schedule: {cron: '3,18,33,48 * * * *', timezone: UTC}
+        active: true
 
 deployments:
   - name: phone-presence
@@ -379,30 +388,6 @@ deployments:
     schedules:
       - cron: "0 8 * * *"
         timezone: UTC
-
-  - name: fleet-health
-    entrypoint: flows/fleet_health.py:fleet_health
-    tags: [watch, heavypad]
-    work_pool:
-      name: heavypad-pool
-      job_variables:
-        command: >-
-          uv run --no-project --with prefect==3.9.3
-          --with 'mps @ git+https://github.com/zzstoatzz/my-prefect-server.git{{ $MPS_PIN }}#subdirectory=packages/mps'
-          prefect flow-run execute
-        env:
-          MPS_PIN: "{{ $MPS_PIN }}"
-          PREFECT_UI_URL: https://prefect-server.waow.tech
-          PREFECT_LOCAL_STORAGE_PATH: /home/stoat/.local/share/prefect-home/results
-    concurrency_limit:
-      limit: 1
-      collision_strategy: CANCEL_NEW
-    schedules:
-      # offset from the top of the hour so it never samples stream during the
-      # eval's :06/:36 windows or alongside the hourly ingest spin-up
-      - cron: '3,18,33,48 * * * *'
-        timezone: UTC
-        active: true
 
   - name: mcp-fleet-health
     entrypoint: flows/mcp_fleet_health.py:mcp_fleet_health

@@ -95,20 +95,35 @@ struct Output<T> { producer: str, value: T }
 /// Plain functions own the work. Only the task boundary knows about Prefect.
 fn task<T>(name: str, upstream: Option<str>, work: str -> Result<T, Problem>) -> Output<T>
     needs { Report, std.sys.Clock, std.sys.Random } fails { Problem } {
+    retry_task(name, upstream, [], false, work)?
+}
+
+fn retry_task<T>(name: str, upstream: Option<str>, delays: Vec<u64>, jitter: bool, work: str -> Result<T, Problem>) -> Output<T>
+    needs { Report, std.sys.Clock, std.sys.Random } fails { Problem } {
     let at = std.sys.Clock.wall()
     let t = Task { id: uuid()?, name: name.clone(), key: "${Report.next()}", upstream: upstream.clone(), created: at, started: at, last: at }
     record(mut t, "PENDING", "Pending", "")?
-    record(mut t, "RUNNING", "Running", "")?
-    log(.Some(t.id.clone()), 20, "Running $name")?
-    match work(t.id) {
-        .Ok(v) => {
-            record(mut t, "COMPLETED", "Completed", "")?
-            Output { producer: t.id.clone(), value: v }
-        }
-        .Err(e) => {
-            record(mut t, "FAILED", "Failed", e.message)?
-            log(.Some(t.id.clone()), 40, e.message)?
-            fail e
+    loop {
+        record(mut t, "RUNNING", if t.attempts > 0 { "Retrying" } else { "Running" }, "")?
+        log(.Some(t.id.clone()), 20, "Running $name")?
+        match work(t.id) {
+            .Ok(v) => {
+                record(mut t, "COMPLETED", "Completed", "")?
+                return Output { producer: t.id.clone(), value: v }
+            }
+            .Err(e) => {
+                if t.attempts <= delays.len() {
+                    let delay = delays[t.attempts - 1]
+                    let extra = if jitter { std.rand.below(1000) ?? 0 } else { 0 }
+                    log(.Some(t.id.clone()), 30, "Retrying $name: ${e.message}")?
+                    record(mut t, "SCHEDULED", "AwaitingRetry", e.message)?
+                    std.sys.Clock.sleep(std.time.Duration { ns: (delay * (1000 + extra) * 1000000).to_i64() })
+                    continue
+                }
+                record(mut t, "FAILED", "Failed", e.message)?
+                log(.Some(t.id.clone()), 40, e.message)?
+                fail e
+            }
         }
     }
 }
@@ -189,5 +204,23 @@ test "sender failure wakes a producer at capacity" {
             producer.join_ok()
         }
         assert stopped is .Err
+    }
+}
+
+test "one task keeps its identity through a retry" {
+    provide { std.sys.Host, Reporter("flow", 1) } {
+        let attempts = Atomic.new(0u64)
+        let result = retry_task("flaky", .None, [0], false, { _ =>
+            if attempts.fetch_add(1, .SeqCst) == 0 { .Err(problem("timeout")) } else { .Ok("ok") }
+        })?
+        Report.close()
+        let events: Vec<str> = []
+        while Report.take() is .Some(item) {
+            if item is .Event(raw) {
+                assert raw.contains(result.producer)
+                events.push(field(parse(raw)?, "event")?)
+            }
+        }
+        assert events == ["prefect.task-run.Pending", "prefect.task-run.Running", "prefect.task-run.AwaitingRetry", "prefect.task-run.Retrying", "prefect.task-run.Completed"]
     }
 }

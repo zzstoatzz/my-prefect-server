@@ -226,7 +226,7 @@ def test_partial_provider_report_is_not_complete_coverage():
 @pytest.mark.integration
 def test_no_opt_in_needs_no_provider_credential(api):
     client, _ = api
-    assert fly.observe_fly.fn(inventory_url=str(client.base_url) + "inventory") == []
+    assert fly.observe_fly(token="fixture", inventory_url=str(client.base_url) + "inventory") == []
 
 
 def test_targets_require_explicit_eligible_owned_resources():

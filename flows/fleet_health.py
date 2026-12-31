@@ -34,16 +34,7 @@ import time
 import urllib.request
 from dataclasses import dataclass
 
-from prefect import flow, get_run_logger, task
-from prefect.artifacts import create_markdown_artifact
-from prefect.events import emit_event
-from prefect.states import Failed, State
-
-from flows.evergreen_checks import INVENTORY_URL, STATUS_URL, check_evergreen
-from flows.fleet_events import unhealthy_payload
-from flows.fly_observations import observation_rows, observe_fly
-from flows.recovery_events import publish_exhausted_recovery
-from flows.zds_follow import Follow, zds_follow
+from flows.fleet_events import INVENTORY_URL, STATUS_URL
 
 TIMEOUT_S = 10
 TAIL_WINDOW_S = 20
@@ -158,10 +149,8 @@ def _metric(metrics: str, name: str) -> float | None:
     return None
 
 
-@task(retries=1, retry_delay_seconds=15)
 def check_stream_deep() -> CheckResult:
     """The checks unique to stream: tail advance, seal cost, compaction age."""
-    logger = get_run_logger()
     problems: list[str] = []
 
     st, body_a = _get("https://stream.waow.tech/status")
@@ -211,8 +200,6 @@ def check_stream_deep() -> CheckResult:
     if starting:
         detail = f"starting (tail held for startup rebuild): {detail}"
     if problems:
-        for p in problems:
-            logger.warning("stream: %s", p)
         return CheckResult(STREAM_DEEP, False, "; ".join(problems))
     return CheckResult(STREAM_DEEP, True, detail)
 
@@ -225,7 +212,6 @@ def _shallow(name: str, url: str) -> CheckResult:
     return CheckResult(name, st == 200, f"HTTP {st}")
 
 
-@task
 def check_url(name: str, url: str, retry_delay_s: float = SHALLOW_RETRY_DELAY_S) -> CheckResult:
     result = _shallow(name, url)
     if not result.healthy:
@@ -267,54 +253,3 @@ def _named(name: str, result: object) -> CheckResult | BrokenCheck:
     if isinstance(result, CheckResult):
         return result
     return BrokenCheck(name, str(result) or type(result).__name__)
-
-
-@flow(log_prints=True)
-def fleet_health() -> State | None:
-    logger = get_run_logger()
-
-    deep_future = check_stream_deep.submit()
-    evergreen_future = check_evergreen.submit()
-    fly_future = observe_fly.submit()
-    follow_future = zds_follow.submit()
-    shallow_futures = [(name, check_url.submit(name, url)) for name, url in SUPPLEMENTAL_CHECKS]
-    results = [_named(STREAM_DEEP, deep_future.result(raise_on_failure=False))]
-    results += [_named(name, f.result(raise_on_failure=False)) for name, f in shallow_futures]
-    evergreen = evergreen_future.result(raise_on_failure=False)
-    if isinstance(evergreen, list):
-        results += [CheckResult(f"{f.project}/{f.name}", f.healthy, f.detail) for f in evergreen]
-        logger.info("Evergreen inventory: %d endpoints checked", len(evergreen))
-    else:
-        results.append(_named(EVERGREEN, evergreen))
-
-    rows, unhealthy, broken_checks = summarize(results)
-    follow = follow_future.result(raise_on_failure=False)
-    if isinstance(follow, Follow):
-        rows.append(follow.row())
-    else:
-        logger.warning("zds follow check errored: %s", follow)
-        rows.append(f"| zds follow | **CHECK ERRORED** | {follow} |")
-    fly = fly_future.result(raise_on_failure=False)
-    operational_rows = observation_rows(fly)
-    publish_exhausted_recovery(evergreen, fly)
-
-    create_markdown_artifact(
-        key="fleet-health",
-        markdown="\n".join([*rows, *operational_rows]),
-        description="latest fleet health sweep",
-    )
-
-    for line in rows[2:]:
-        logger.info(line)
-    for line in operational_rows:
-        logger.info("operational observation: %s", line)
-    if unhealthy:
-        logger.warning("%d unhealthy: %s", len(unhealthy), " | ".join(unhealthy))
-        emit_event(
-            event="fleet-health.unhealthy",
-            resource={"prefect.resource.id": "fleet-health"},
-            payload=unhealthy_payload(unhealthy),
-        )
-    if broken_checks:
-        return Failed(message=broken_sweep_message(broken_checks))
-    return None

@@ -1,0 +1,106 @@
+namespace pilot
+
+@derive(std.Json)
+struct FleetHealth {}
+
+@derive(std.Json)
+struct Sweep {
+    rows: Vec<str>
+    warnings: Vec<str>
+    failure: str
+    update: Option<str>
+    events: Vec<std.json.Value>
+}
+
+fn fleet_form() -> Form<FleetHealth> { Form { defaults: FleetHealth {} } }
+
+// Each probe is a plain program. Keep API credentials out of its environment
+// and pass only the Fly token to the two consumers over the input pipe.
+fn probe(name: str, checks: str) -> std.json.Value needs { std.sys.Process, Report, Api } fails { Problem } {
+    let request = "{\"name\":${json(name)},\"run\":${json(Report.flow_id())},\"checks\":$checks"
+    if name == "fly" || name == "zds" {
+        let block = Api.get("/block_types/slug/secret/block_documents/name/fly-api-token?include_secrets=true")?
+        let token = field(member(block, "data")?, "value")?
+        request.push(",\"token\":${json(token)}")
+    }
+    if name == "zds" {
+        let cursor = Api.get("/variables/name/zds-follow-notified") catch { e => {
+            if !e.missing { fail e }
+            std.json.Value.Null
+        } }
+        request.push(",\"notified\":${json(field(cursor, "value") ?? "")}")
+    }
+    request.push("}")
+    let cmd = std.sys.command("./fleet/.venv/bin/python")
+    std.sys.arg(mut cmd, "-B")
+    std.sys.arg(mut cmd, "-m")
+    std.sys.arg(mut cmd, "flows.fleet_probe")
+    cmd.env = .Some(["PYTHONPATH=fleet:fleet/packages/mps/src", "PYTHONUTF8=1"])
+    std.sys.timeout(mut cmd, 60_000_000_000)
+    let opts = std.sys.SpawnOptions.piped()
+    opts.own_group = false
+    let child = std.sys.spawn_io(cmd, opts) catch { _ => fail problem("could not start $name") }
+    child.write_all(std.bytes.of_str(request)) catch { _ => {
+        child.abort()
+        fail problem("could not send input to $name")
+    } }
+    let out = child.close() catch { _ => fail problem("$name timed out or failed") }
+    if out.status != (std.sys.Exit.Code { code: 0 }) { fail problem("$name exited unsuccessfully") }
+    let value = std.json.Value.parse(out.stdout) catch { _ => fail problem("invalid reply from $name") }
+    if value.get_view("error") is .Some(err) { fail problem(err.as_str() ?? "probe failed") }
+    value
+}
+
+fn fleet_check(name: str) -> std.json.Value needs { Report, std.sys.Clock, std.sys.Random, std.sys.Process, Api } {
+    let delays: Vec<u64> = match name {
+        "stream" => [15],
+        "evergreen" | "fly" | "zds" => [2, 5, 10],
+        _ => [],
+    }
+    let result = try retry_task(name, .None, delays, delays.len() > 1, { _ => try probe(name, "{}") })
+    match result {
+        .Ok(item) => item.value,
+        .Err(e) => {
+            let error = std.json.object()
+            error.push("error", .Str(e.message.clone()))
+            error.finish()
+        }
+    }
+}
+
+fn sweep() -> Sweep needs { Report, std.sys.Host, Api, std.tasks.Tasks } fails { Problem } {
+    let names: Vec<str> = ["stream", "evergreen", "fly", "zds", "relay-eval", "jetstream.waow.tech", "hub", "pull-comment-bridge", "noti sync"]
+    let results = std.tasks.par_map(names, { name => fleet_check(name) })
+    let checks = std.json.object()
+    for i in 0..names.len() { checks.push(names[i], results[i]) }
+    let report = probe("report", checks.finish().encode())?
+    std.json.decode<Sweep>(report.encode()) catch { _ => fail problem("invalid sweep report") }
+}
+
+fn fleet_health() -> Finish needs { Report, std.sys.Host, Api, std.tasks.Tasks } fails { Problem } {
+    let report = sweep()?
+    let data = std.text.join(report.rows, "\n")
+    let _ = Api.post("/artifacts/", "{\"key\":\"fleet-health\",\"type\":\"markdown\",\"description\":\"latest fleet health sweep\",\"flow_run_id\":${json(Report.flow_id())},\"data\":${json(data)}}")?
+    for row in report.rows { if !row.is_empty() { log(.None, 20, row)? } }
+    for warning in report.warnings { log(.None, 30, warning)? }
+    for event in report.events {
+        let id = field(event, "id") ?? uuid()?
+        let resource = member(event, "resource")?.encode()
+        let payload = member(event, "payload")?.encode()
+        let kind = json(field(event, "event")?)
+        Report.enqueue(.Event("{\"id\":\"$id\",\"occurred\":\"${now()}\",\"event\":$kind,\"resource\":$resource,\"related\":[],\"payload\":$payload}"))?
+    }
+    let checkpoint: Option<Checkpoint> = match report.update {
+        .None => .None,
+        .Some(value) => .Some(Checkpoint { name: "zds-follow-notified", value: value.clone() }),
+    }
+    Finish { message: report.failure.clone(), failed: !report.failure.is_empty(), checkpoint }
+}
+
+fn preview_fleet() needs { std.sys.Host, std.tasks.Tasks, Api } fails { Problem } {
+    provide { Reporter("00000000-0000-4000-8000-000000000000", 1) } {
+        let sample = sweep()?
+        Report.close()
+        output(json(sample))?
+    }
+}

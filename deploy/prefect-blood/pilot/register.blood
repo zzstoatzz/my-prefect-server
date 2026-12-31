@@ -11,7 +11,12 @@ fn output(text: str) needs { std.sys.Stdio } fails { Problem } {
 fn deployment(policy: std.json.Value, current: std.json.Value, version: str) -> str fails { Problem } {
     let name = field(policy, "name")?
     let form = form_schema(name)?
-    if field(current, "name")? != name || field(current, "work_pool_name")? != "blood-home" {
+    let owner = field(current, "work_pool_name")?
+    let handoff = name == "fleet-health" && owner == "heavypad-pool" &&
+        field(current, "id")? == "c85b78c7-116f-4433-b001-d3bf47d9fefb" &&
+        field(current, "flow_id")? == "2d33cf97-f404-442e-b131-b694e48d78bf" &&
+        field(current, "entrypoint")? == "flows/fleet_health.py:fleet_health"
+    if field(current, "name")? != name || (owner != "blood-home" && !handoff) {
         fail problem("unexpected deployment owner")
     }
     if current.get_view("paused") is .Some(paused) && paused.as_bool() == .Some(false) {
@@ -21,6 +26,7 @@ fn deployment(policy: std.json.Value, current: std.json.Value, version: str) -> 
         }
         let params = policy.get("parameters") catch { _ => fail problem("missing parameters") }
         if name == "diagnostics" { let _ = bind(diagnostics_form(), params)? }
+        else if name == "fleet-health" { let _ = bind(fleet_form(), params)? }
         else { let _ = bind(backup_form(), params)? }
         body.push("flow_id", .Str(checked(field(current, "flow_id")?)?))
         body.push("version", .Str(version.clone()))
@@ -74,4 +80,15 @@ test "registration preserves identity, rejects paused deployments and cannot set
     assert field(saved, "flow_id")? == field(current, "flow_id")?
     assert field(saved, "entrypoint")? == "blood:diagnostics"
     assert saved.get("parameter_openapi_schema")? == parse(form_schema("diagnostics")?)?
+}
+
+test "only the exact former fleet deployment can switch pools" {
+    let policy = parse(r#"{"name":"fleet-health","parameters":{}}"#)?
+    let old = r#"{"id":"c85b78c7-116f-4433-b001-d3bf47d9fefb","name":"fleet-health","paused":false,"flow_id":"2d33cf97-f404-442e-b131-b694e48d78bf","entrypoint":"flows/fleet_health.py:fleet_health","work_pool_name":"heavypad-pool"}"#
+    let body = parse(deployment(policy, parse(old)?, "test")?)?
+    assert field(body, "entrypoint")? == "blood:fleet-health"
+    assert field(body, "work_pool_name")? == "blood-home"
+    assert (try deployment(policy, parse(old.replace("c85b78c7", "aaaaaaaa"))?, "test")) is .Err
+    assert (try deployment(policy, parse(old.replace("false", "true"))?, "test")) is .Err
+    assert (try bind(fleet_form(), parse(r#"{"command":"oops"}"#)?)) is .Err
 }

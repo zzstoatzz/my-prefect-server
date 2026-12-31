@@ -208,7 +208,13 @@ def test_imports_that_do_not_run_at_load_are_allowed(tmp_path):
 def test_blood_is_the_only_owner_of_home_monitors(config):
     native = {d["name"]: d for d in config["blood_deployments"]}
     python = {d["name"] for d in config["deployments"]}
-    assert {"diagnostics", "backup-freshness"} <= native.keys()
+    assert {"diagnostics", "backup-freshness", "fleet-health"} <= native.keys()
+    fleet = native["fleet-health"]
+    assert fleet["schedules"] == [
+        {"schedule": {"cron": "3,18,33,48 * * * *", "timezone": "UTC"}, "active": True}
+    ]
+    assert fleet["concurrency_limit"] == 1
+    assert fleet["concurrency_options"] == {"collision_strategy": "CANCEL_NEW"}
     assert not python.intersection(native)
     assert native["backup-freshness"]["concurrency_limit"] == 1
     assert native["backup-freshness"]["concurrency_options"]["collision_strategy"] == "CANCEL_NEW"

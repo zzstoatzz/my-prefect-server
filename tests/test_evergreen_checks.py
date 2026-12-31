@@ -172,7 +172,7 @@ def test_real_http_preserves_target_failure_and_detects_inventory_drift(
     url, payload = monitor_server
     payload["/status"]["results"][0].update(ok=False, status=503)
     monkeypatch.setattr(evergreen_checks, "probe", lambda client, service: "HTTP 503")
-    results = check_evergreen.fn(f"{url}/inventory", f"{url}/status")
+    results = check_evergreen(f"{url}/inventory", f"{url}/status")
     assert len(results) == 1
     assert not results[0].healthy
     assert results[0].detail == (
@@ -184,7 +184,7 @@ def test_real_http_preserves_target_failure_and_detects_inventory_drift(
     with pytest.raises(
         ValueError, match=r"no result for 1 inventory endpoint\(s\): example/new check"
     ):
-        check_evergreen.fn(f"{url}/inventory", f"{url}/status")
+        check_evergreen(f"{url}/inventory", f"{url}/status")
 
 
 @pytest.mark.integration
@@ -192,7 +192,7 @@ def test_real_http_rejects_stale_report(monitor_server):
     url, payload = monitor_server
     payload["/status"]["checkedAt"] = NOW.isoformat()
     with pytest.raises(ValueError, match="timestamp"):
-        check_evergreen.fn(f"{url}/inventory", f"{url}/status")
+        check_evergreen(f"{url}/inventory", f"{url}/status")
 
 
 def unreachable(service):

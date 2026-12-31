@@ -36,9 +36,10 @@ fn backup_freshness(home: str, options: BackupFreshness) -> Finish needs { std.s
 fn diagnostics_form() -> Form<Diagnostics> { Form { defaults: Diagnostics {} } }
 fn backup_form() -> Form<BackupFreshness> { Form { defaults: BackupFreshness {} } }
 
-fn workflow(name: str, params: std.json.Value, home: str) -> Finish needs { std.sys.Host, Api, Report } fails { Problem } {
+fn workflow(name: str, params: std.json.Value, home: str) -> Finish needs { std.sys.Host, Api, Report, std.tasks.Tasks } fails { Problem } {
     match name {
         "diagnostics" => diagnostics(home, bind(diagnostics_form(), params)?, false)?,
+        "fleet-health" => { let _ = bind(fleet_form(), params)?; fleet_health()? }
         "canary" => diagnostics(home, Diagnostics {}, true)?,
         "backup-freshness" => backup_freshness(home, bind(backup_form(), params)?)?,
         _ => fail problem("unknown workflow"),
@@ -47,6 +48,7 @@ fn workflow(name: str, params: std.json.Value, home: str) -> Finish needs { std.
 
 fn form_schema(name: str) -> str fails { Problem } {
     match name {
+        "fleet-health" => schema(fleet_form())?,
         "diagnostics" => schema(diagnostics_form())?,
         "backup-freshness" => schema(backup_form())?,
         _ => fail problem("unknown workflow"),

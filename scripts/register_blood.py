@@ -31,6 +31,10 @@ def main():
             "deploy/prefect-blood/workspace.blood",
             "deploy/prefect-blood/ops/prefect-blood.service",
             "deploy/prefect-blood/ops/routes.json",
+            "deploy/prefect-blood/ops/prepare-fleet.sh",
+            "deploy/prefect-blood/ops/fleet-requirements.txt",
+            "deploy/prefect-blood/ops/fleet-sources.txt",
+            *Path("deploy/prefect-blood/ops/fleet-sources.txt").read_text().splitlines(),
         ],
         check=True,
     )

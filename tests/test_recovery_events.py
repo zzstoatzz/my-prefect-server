@@ -50,7 +50,7 @@ def test_restart_exhaustion_requires_terminal_automatic_failure():
     assert exhausted_restart(machine, [event, newer], now) is None
 
 
-def test_publish_requires_a_failed_probe_after_the_restart_and_keeps_event_identity(monkeypatch):
+def test_publish_requires_a_failed_probe_after_the_restart_and_keeps_event_identity():
     failed_at = datetime.now(UTC) - timedelta(minutes=1)
     event = Event.model_validate(
         {
@@ -69,21 +69,22 @@ def test_publish_requires_a_failed_probe_after_the_restart_and_keeps_event_ident
         exhausted_restart=event,
     )
     seen = []
-    monkeypatch.setattr(recovery_events, "emit_event", lambda **event: seen.append(event))
-    monkeypatch.setattr(recovery_events, "run_link", lambda: "")
-    recovery_events.publish_exhausted_recovery(
-        [Finding("pollz", "pollz backend", True, "OK")], [machine]
-    )
-    recovery_events.publish_exhausted_recovery(
+
+    def publish(evergreen, fly):
+        if event := recovery_events.exhausted_recovery(evergreen, fly):
+            seen.append(event)
+
+    publish([Finding("pollz", "pollz backend", True, "OK")], [machine])
+    publish(
         [Finding("pollz", "pollz backend", False, "HTTP 503", failed_at - timedelta(minutes=1))],
         [machine],
     )
     assert seen == []
     failure = Finding("pollz", "pollz backend", False, "HTTP 503")
-    recovery_events.publish_exhausted_recovery([failure], [machine, machine])
+    publish([failure], [machine, machine])
     assert seen == []
-    recovery_events.publish_exhausted_recovery([failure], [machine])
-    recovery_events.publish_exhausted_recovery([failure], [machine])
+    publish([failure], [machine])
+    publish([failure], [machine])
     assert len(seen) == 2 and seen[0]["id"] == seen[1]["id"]
     assert seen[0]["event"] == EVENT_NAME and seen[0]["payload"]["attempts"] == 10
 

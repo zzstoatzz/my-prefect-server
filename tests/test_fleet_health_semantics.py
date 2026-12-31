@@ -112,7 +112,7 @@ def test_a_shallow_check_is_read_twice_before_it_counts_as_down(monkeypatch):
         return answer
 
     monkeypatch.setattr(fleet_health, "_get", get)
-    assert check_url.fn("hub", "https://example.org", retry_delay_s=0) == CheckResult(
+    assert check_url("hub", "https://example.org", retry_delay_s=0) == CheckResult(
         "hub", True, "HTTP 200"
     )
 
@@ -125,7 +125,7 @@ def test_a_shallow_check_that_fails_twice_is_down(monkeypatch):
         return 503, b""
 
     monkeypatch.setattr(fleet_health, "_get", get)
-    assert check_url.fn("hub", "https://example.org", retry_delay_s=0) == CheckResult(
+    assert check_url("hub", "https://example.org", retry_delay_s=0) == CheckResult(
         "hub", False, "HTTP 503"
     )
     assert len(calls) == 2

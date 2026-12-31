@@ -11,12 +11,10 @@ from datetime import UTC, datetime
 from typing import Literal
 
 import httpx
-from prefect import task
-from prefect.cache_policies import NONE
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
-INVENTORY_URL = "https://nate.tngl.io/services.json"
-STATUS_URL = "https://evergreen-proxy.n8-3e9.workers.dev/status"
+from flows.fleet_events import INVENTORY_URL as INVENTORY_URL, STATUS_URL as STATUS_URL
+
 PROBE_TIMEOUT_S = 10
 
 
@@ -164,7 +162,6 @@ def confirm(
     return findings
 
 
-@task(cache_policy=NONE, retries=3, retry_delay_seconds=[2, 5, 10], retry_jitter_factor=1)
 def check_evergreen(
     inventory_url: str = INVENTORY_URL, status_url: str = STATUS_URL
 ) -> list[Finding]:

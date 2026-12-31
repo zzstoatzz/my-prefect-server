@@ -29,6 +29,7 @@ fn secret() -> str needs { std.sys.Env } fails { Problem } {
 fn basic(token: str) -> str { "Basic ${std.enc.base64_str(token, .Standard)}" }
 
 shareable service Api {
+    fn set_variable(name: str, value: str) fails { Problem }
     fn labels(id: str, body: str) fails { Problem }
     fn publish_pid(id: str, pid: u32) fails { Problem }
     fn post(path: str, body: str) -> std.json.Value fails { Problem }
@@ -67,6 +68,15 @@ test "label confirmation requires every expected value but tolerates extra label
 }
 
 layer Live(auth: str): Api needs { http.Client } {
+    fn set_variable(name: str, value: str) fails { Problem } {
+        let path = "/variables/name/$name"
+        let body = "{\"name\":${json(name)},\"value\":${json(value)}}"
+        let _ = request(.Patch, path, body, auth) catch { e => {
+            if e.missing { let _ = request(.Post, "/variables/", body, auth)? }
+            if field(request(.Get, path, "", auth)?, "value")? != value { fail e }
+            std.json.Value.Null
+        } }
+    }
     fn labels(id: str, body: str) fails { Problem } {
         // HeavyPad can return an invalid 204 frame after applying the patch.
         // Confirm the desired subset on ambiguous responses, as for the PID.

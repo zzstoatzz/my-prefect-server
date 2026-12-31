@@ -16,20 +16,13 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 from mps.atproto import resolve_pds
-from mps.blocks import secret_sync
 from mps.tangled import DID as OPERATOR_DID
-from prefect import task
-from prefect.cache_policies import NONE
-from prefect.events import emit_event
-from prefect.variables import Variable
 
 from flows.evergreen_checks import INVENTORY_URL, Project
-from flows.fleet_events import run_link
 from flows.fly_observations import MACHINES_API
 
 CANARY_PROJECT = "zds"
 SOAK = timedelta(hours=24)
-STATE = "zds-follow-notified"
 HEALTH = "/xrpc/_health"
 UPGRADE = "cd ~/tangled.org/zzstoatzz.io/pds-infra && just zds-upgrade {version}"
 SEMVER = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
@@ -72,7 +65,7 @@ def canary(projects: list[Project]) -> tuple[str, str]:
     return base, app
 
 
-def notice(follow: Follow, now: datetime, notified: str | None) -> str | None:
+def notice(follow: Follow, now: datetime, notified: str | None, link: str = "") -> str | None:
     """The message to send, or None when the operator is current, the canary has
     not soaked, either version is not a zds release, or this version was sent."""
     behind = semver(follow.operator_version)
@@ -84,7 +77,6 @@ def notice(follow: Follow, now: datetime, notified: str | None) -> str | None:
     if follow.canary_version == notified:
         return None
     hours = int((now - follow.canary_since).total_seconds() // 3600)
-    link = run_link()
     return "\n".join(
         [
             f"pds.zat.dev has run zds {follow.canary_version} for {hours}h; "
@@ -107,9 +99,8 @@ def _version(client: httpx.Client, base: str) -> str | None:
     return response.json().get("version")
 
 
-def _running_since(app: str) -> datetime | None:
+def _running_since(app: str, token: str) -> datetime | None:
     """When the canary's running machine last changed, which a deploy does."""
-    token = secret_sync("fly-api-token")
     headers = {"Authorization": token if token.startswith("FlyV1 ") else f"FlyV1 {token}"}
     with httpx.Client(base_url=MACHINES_API, headers=headers, timeout=5) as client:
         response = client.get(f"apps/{app}/machines")
@@ -122,8 +113,11 @@ def _running_since(app: str) -> datetime | None:
     return max(started) if started else None
 
 
-@task(cache_policy=NONE, retries=3, retry_delay_seconds=[2, 5, 10], retry_jitter_factor=1)
-def zds_follow(inventory_url: str = INVENTORY_URL) -> Follow:
+def zds_follow(
+    inventory_url: str = INVENTORY_URL, *, token: str, notified: str | None = None, link: str = ""
+) -> tuple[Follow, list[dict], str | None]:
+    events: list[dict] = []
+    update = None
     with httpx.Client(timeout=10, follow_redirects=True) as client:
         response = client.get(inventory_url)
         response.raise_for_status()
@@ -134,24 +128,28 @@ def zds_follow(inventory_url: str = INVENTORY_URL) -> Follow:
             operator=operator.removeprefix("https://"),
             operator_version=_version(client, operator),
             canary_version=_version(client, base),
-            canary_since=_running_since(app),
+            canary_since=_running_since(app, token),
         )
-    stored = Variable.get(STATE, default=None)
-    notified = stored if isinstance(stored, str) and stored else None
     if caught_up(follow, notified):
-        emit_event(
-            event="zds.recovered",
-            resource={"prefect.resource.id": "zds-follow"},
-            payload={"summary": f"{follow.operator} now runs zds {follow.operator_version}."},
+        events.append(
+            {
+                "event": "zds.recovered",
+                "resource": {"prefect.resource.id": "zds-follow"},
+                "payload": {
+                    "summary": f"{follow.operator} now runs zds {follow.operator_version}."
+                },
+            }
         )
-        Variable.set(STATE, "", overwrite=True)
+        update = ""
         notified = None
-    follow.notice = notice(follow, datetime.now(UTC), notified)
+    follow.notice = notice(follow, datetime.now(UTC), notified, link)
     if follow.notice:
-        emit_event(
-            event="zds.behind",
-            resource={"prefect.resource.id": "zds-follow"},
-            payload={"summary": follow.notice, "version": follow.canary_version},
+        events.append(
+            {
+                "event": "zds.behind",
+                "resource": {"prefect.resource.id": "zds-follow"},
+                "payload": {"summary": follow.notice, "version": follow.canary_version},
+            }
         )
-        Variable.set(STATE, follow.canary_version, overwrite=True)
-    return follow
+        update = follow.canary_version
+    return follow, events, update

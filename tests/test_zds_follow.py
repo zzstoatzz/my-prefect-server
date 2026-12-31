@@ -66,12 +66,6 @@ class Store:
     def __init__(self, value=None):
         self.value = value
 
-    def get(self, name, default=None):
-        return self.value if self.value is not None else default
-
-    def set(self, name, value, overwrite=False):
-        self.value = value
-
 
 def run(monkeypatch, store: Store, operator_version="0.12.3"):
     versions = {"https://zds.example": operator_version, "https://canary.test": "0.13.0"}
@@ -91,13 +85,15 @@ def run(monkeypatch, store: Store, operator_version="0.12.3"):
     monkeypatch.setattr(
         zds_follow, "resolve_pds", lambda did: resolved.append(did) or "https://zds.example"
     )
-    monkeypatch.setattr(zds_follow, "_running_since", lambda app: NOW - SOAK * 2)
+    monkeypatch.setattr(zds_follow, "_running_since", lambda app, token: NOW - SOAK * 2)
     monkeypatch.setattr(
         zds_follow, "datetime", type("dt", (), {"now": staticmethod(lambda tz: NOW)})
     )
-    monkeypatch.setattr(zds_follow, "Variable", store)
-    monkeypatch.setattr(zds_follow, "emit_event", lambda **kw: events.append(kw))
-    result = zds_follow.zds_follow.fn("https://inventory.test/services.json")
+    result, events, update = zds_follow.zds_follow(
+        "https://inventory.test/services.json", token="fixture", notified=store.value or None
+    )
+    if update is not None:
+        store.value = update
     return result, resolved, events
 
 

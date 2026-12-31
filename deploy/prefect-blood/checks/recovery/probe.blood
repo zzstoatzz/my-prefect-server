@@ -12,6 +12,7 @@ layer Ledger(run: str, history: str): Api needs { std.sys.Stdio } {
         output(field(proposed,"type")?)?
         parse("{\"status\":\"ACCEPT\",\"state\":${json(proposed)}}")?
     }
+    fn set_variable(name: str, value: str) fails { Problem } { fail problem("unexpected cursor") }
     fn labels(id: str, body: str) fails { Problem } { fail problem("unexpected label") }
     fn publish_pid(id: str, pid: u32) fails { Problem } { fail problem("unexpected PID") }
 }

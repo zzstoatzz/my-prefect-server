@@ -4,9 +4,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal, TypeGuard
 
 import httpx
-from mps.blocks import secret_sync
-from prefect import task
-from prefect.cache_policies import NONE
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from flows.evergreen_checks import INVENTORY_URL, Project
@@ -235,8 +232,7 @@ def collect_app(client: httpx.Client, project: str, app: str, now: datetime) -> 
     return observations
 
 
-@task(cache_policy=NONE, retries=3, retry_delay_seconds=[2, 5, 10], retry_jitter_factor=1)
-def observe_fly(inventory_url: str = INVENTORY_URL) -> list[Observation]:
+def observe_fly(inventory_url: str = INVENTORY_URL, *, token: str) -> list[Observation]:
     with httpx.Client(timeout=5, follow_redirects=True) as client:
         response = client.get(inventory_url)
         response.raise_for_status()
@@ -254,7 +250,6 @@ def observe_fly(inventory_url: str = INVENTORY_URL) -> list[Observation]:
         selected.append((CELLAR_PROJECT, CELLAR_APP))
     if not selected:
         return []
-    token = secret_sync("fly-api-token")
     headers = {"Authorization": token if token.startswith("FlyV1 ") else f"FlyV1 {token}"}
     now = datetime.now(UTC)
     with httpx.Client(base_url=MACHINES_API, headers=headers, timeout=5) as client:

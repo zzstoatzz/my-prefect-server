@@ -1,6 +1,12 @@
 namespace pilot
 
-struct Finish { name: str = "Completed", message: str = "" }
+struct Checkpoint { name: str, value: str }
+struct Finish {
+    failed: bool = false
+    checkpoint: Option<Checkpoint> = .None
+    name: str = "Completed"
+    message: str = ""
+}
 
 @derive(std.Json)
 struct BurnReport { burners: Vec<Process> }
