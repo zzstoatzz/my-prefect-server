@@ -49,9 +49,32 @@ priv fn request(method: http.Method, path: str, body: str, auth: str) -> std.jso
     std.json.Value.parse_bytes(res.body) catch { _ => fail problem("invalid JSON from $path") }
 }
 
+priv fn labels_match(run: std.json.Value, expected: std.json.Value) -> bool {
+    let .Object { keys, values } = expected else { return false }
+    let labels = run.get("labels") catch { _ => return false }
+    for i in 0..keys.len() {
+        let value = values[i].as_str() ?? return false
+        if (field(labels, keys[i]) ?? "") != value || value.is_empty() { return false }
+    }
+    keys.len() > 0
+}
+
+test "label confirmation requires every expected value but tolerates extra labels" {
+    let run = parse(r#"{"labels":{"worker":"a","pool":"b","extra":2}}"#)?
+    assert labels_match(run, parse(r#"{"worker":"a","pool":"b"}"#)?)
+    assert !labels_match(run, parse(r#"{"worker":"x","pool":"b"}"#)?)
+    assert !labels_match(run, parse(r#"{"worker":"a","absent":"b"}"#)?)
+}
+
 layer Live(auth: str): Api needs { http.Client } {
     fn labels(id: str, body: str) fails { Problem } {
-        let _ = request(.Patch, "/flow_runs/$id/labels", body, auth)?
+        // HeavyPad can return an invalid 204 frame after applying the patch.
+        // Confirm the desired subset on ambiguous responses, as for the PID.
+        let path = "/flow_runs/$id"
+        let _ = request(.Patch, "$path/labels", body, auth) catch { e => {
+            if e.missing || !labels_match(request(.Get, path, "", auth)?, parse(body)?) { fail e }
+            std.json.Value.Null
+        } }
     }
     fn publish_pid(id: str, pid: u32) fails { Problem } {
         let path = "/flow_runs/$id"

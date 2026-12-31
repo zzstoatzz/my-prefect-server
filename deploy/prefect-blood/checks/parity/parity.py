@@ -48,6 +48,7 @@ echo "$$" >> "$SPAWNS"
 case "$CASE" in
 crash) exit 41 ;;
 cancel|restart) exec sleep 50 ;;
+cancel-stubborn) trap '' TERM; sleep 50 & wait ;;
 esac
 export PREFECT_API_URL=http://127.0.0.1:24853/api
 exec "$HOME/.local/bin/uv" run --offline --no-project --with prefect==3.9.3 --with fastmcp==4.1.3 --with fastmcp-slim==4.1.3 prefect flow-run execute
@@ -227,7 +228,7 @@ def trial(flow, kind, case):
                 break
             if (
                 (
-                    case in ("cancel", "restart")
+                    case in ("cancel", "restart", "cancel-stubborn")
                     or (case in ("cancel-running", "restart-running") and observation.exists())
                 )
                 and not changed
@@ -306,7 +307,16 @@ PAIRED = [
     "limit",
     "enqueue",
 ]
-FAULTS = ["lost", "restart", "restart-running", "late-delete", "cancel-before", "transient"]
+FAULTS = [
+    "lost",
+    "restart",
+    "restart-running",
+    "late-delete",
+    "cancel-before",
+    "transient",
+    "labels-lost",
+    "cancel-stubborn",
+]
 
 
 def verify(r):
@@ -316,6 +326,7 @@ def verify(r):
         "edit": "COMPLETED",
         "retry": "COMPLETED",
         "transient": "COMPLETED",
+        "labels-lost": "COMPLETED",
         "failure": "FAILED",
         "compete": "PENDING",
         "enqueue": "SCHEDULED",
@@ -347,7 +358,7 @@ def verify(r):
     if not case.startswith("restart"):
         for action in ("submitted", "executed"):
             assert r["traffic"].get("parent.prefect.worker." + action + "-flow-run") == 1, r
-    if case in ("success", "edit", "retry", "failure", "transient"):
+    if case in ("success", "edit", "retry", "failure", "transient", "labels-lost"):
         attempts = 2 if case == "retry" else 1
         assert r["output"] == (["42 new"] if case == "edit" else ["42 old"] * attempts), r
         assert r["tasks"] == ["COMPLETED"] * (attempts * 2), r
@@ -356,7 +367,7 @@ def verify(r):
             assert r["traffic"].get("child.prefect.task-run." + state) == attempts * 2, r
         if case == "retry":
             assert "AwaitingRetry" in r["history"]
-    if case in ("cancel", "cancel-running"):
+    if case in ("cancel", "cancel-running", "cancel-stubborn"):
         assert r["traffic"].get("parent.prefect.runner.cancelled-flow-run") == 1, r
     if case in ("restart-running", "cancel-running"):
         assert r["output"] == ["42 old"], r

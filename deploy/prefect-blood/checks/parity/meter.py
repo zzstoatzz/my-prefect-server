@@ -111,6 +111,8 @@ async def proxy(r):
             with contextlib.suppress(Exception):
                 detail += " count=" + str(len(json.loads(body)))
         record(r.method, detail, len(body))
+        if case == "labels-lost" and path.endswith("/labels") and r.method == "PATCH":
+            return web.Response(status=503)
         if proposal == "Pending":
             admitted = True
         if proposal == "Pending" and case == "lost":
