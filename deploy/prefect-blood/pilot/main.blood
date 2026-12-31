@@ -3,8 +3,16 @@ namespace pilot
 fn state(run: std.json.Value) -> str fails { Problem } { field(run, "state_type")? }
 
 fn transition(id: str, kind: str, name: str, message: str) needs { Api, std.sys.Clock } fails { Problem } {
+    propose(id, kind, state_json(kind, name, message))?
+}
+
+fn submitting(due: str) -> str {
+    "{\"type\":\"PENDING\",\"name\":\"Submitting\",\"state_details\":{\"scheduled_time\":${json(due)}}}"
+}
+
+fn propose(id: str, kind: str, payload: str) needs { Api, std.sys.Clock } fails { Problem } {
     let path = "/flow_runs/$id/set_state"
-    let body = "{\"state\":${state_json(kind, name, message)}}"
+    let body = "{\"state\":$payload}"
     for i in 0..4u64 {
         let result = Api.post(path, body) catch { e => {
             // Never infer ownership from someone else's Pending or Running state.

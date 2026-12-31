@@ -15,7 +15,7 @@ fn recover(id: str) needs { Api, std.sys.Clock } fails { Problem } {
     }
 }
 
-fn launch(id: str, name: str) -> Outcome needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Random, Api } fails { Problem } {
+fn launch(id: str, name: str, due: str) -> Outcome needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Random, Api } fails { Problem } {
     let job = prepare(id, name)?
     if !job.scratch.is_empty() {
         std.sys.Fs.create_dir_mode(job.scratch, 448) catch { _ => fail problem("cannot create scratch directory") }
@@ -24,6 +24,10 @@ fn launch(id: str, name: str) -> Outcome needs { std.sys.Env, std.sys.Fs, std.sy
     let options = std.sys.SpawnOptions.piped()
     options.stdout = if job.stream_output { .Inherit } else { .Null }
     options.stderr = if job.stream_output { .Inherit } else { .Null }
+    // Like BaseWorker, Submitting is advisory. A cancellation during setup
+    // must still stop the spawn, even when the proposal was aborted.
+    propose(id, "PENDING", submitting(due)) catch { e => std.sys.Stdio.eprintln(e.message) }
+    if state(Api.get("/flow_runs/$id")?)? != "PENDING" { fail problem("claim no longer pending") }
     let child = std.sys.spawn_io(job.command, options) catch { _ => fail problem("spawn failed") }
     child.close_stdin()
     let pid = child.pid()
@@ -60,7 +64,12 @@ fn reconcile(path: str) needs { std.sys.Fs, std.sys.Clock, Api } fails { Problem
     std.sys.Fs.remove(path) catch { _ => fail problem("cannot clear active run") }
 }
 
-struct Claim { id: str, name: str }
+struct Claim { id: str, name: str, due: str }
+
+fn scheduled_for(run: std.json.Value) -> str fails { Problem } {
+    // A retry can have a different deadline from the first attempt.
+    field(run, "next_scheduled_start_time") catch { _ => field(run, "expected_start_time")? }
+}
 
 fn claim(path: str, index: u64, mut delay: std.time.Duration) -> Option<Claim> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, Api, Admission } fails { Problem } {
     if !Admission.allowed(index) { return .None }
@@ -76,16 +85,17 @@ fn claim(path: str, index: u64, mut delay: std.time.Duration) -> Option<Claim> n
         let deployment = field(run, "deployment_id")?
         let name = route(deployment) catch { e => { std.sys.Stdio.eprintln(e.message); continue } }
         let id = checked(field(run, "id")?)?
-        // Look ahead without taking a slot early. Requery at the boundary,
-        // so a moved, paused or cancelled run is never launched from a stale list.
-        let due = std.time.parse_rfc3339(field(run, "expected_start_time")?) catch { _ => fail problem("invalid scheduled time") }
+        let fresh = Api.get("/flow_runs/$id")?
+        if state(fresh)? != "SCHEDULED" || field(fresh, "deployment_id")? != deployment { continue }
+        let scheduled = scheduled_for(fresh)?
+        let due = std.time.parse_rfc3339(scheduled) catch { _ => fail problem("invalid scheduled time") }
+        if due.ns > cutoff.ns { continue }
+        // Only the legacy executor lacks a Running proposal before effects.
         let delta = due.ns - std.sys.Clock.wall().ns
-        if delta > 0 {
+        if name == "external" && delta > 0 {
             if delta < delay.ns { delay = std.time.Duration { ns: std.num.max(delta, 50_000_000) } }
             continue
         }
-        let fresh = Api.get("/flow_runs/$id")?
-        if state(fresh)? != "SCHEDULED" || field(fresh, "deployment_id")? != deployment { continue }
         if !Admission.allowed(index) { return .None }
         transition(id, "PENDING", "Pending", "")?
         std.sys.Fs.write_atomic(path, std.bytes.of_str(id)) catch { _ => {
@@ -93,7 +103,7 @@ fn claim(path: str, index: u64, mut delay: std.time.Duration) -> Option<Claim> n
             fail problem("cannot persist active run")
         } }
         std.sys.Stdio.eprintln("Claimed $name $id")
-        return .Some(Claim { id, name })
+        return .Some(Claim { id, name, due: scheduled })
     }
     .None
 }
@@ -103,14 +113,14 @@ fn run_claim(job: Claim, token: str)
             std.sys.Net, std.sys.Poll, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks, Api } {
     let pool_id = worker_pool_id() catch { e => {
         std.sys.Stdio.eprintln(e.message)
-        let _ = launch(job.id, job.name) catch { failure => { std.sys.Stdio.eprintln(failure.message); return } }
+        let _ = launch(job.id, job.name, job.due) catch { failure => { std.sys.Stdio.eprintln(failure.message); return } }
         return
     } }
     provide { Reporter(job.id, 1) } {
         scope {
             let reporting = fork { background(token) }
             let submitted = (try worker_event("submitted-flow-run", pool_id, .Some(job.id.clone()), .None, .None)).ok()
-            match (try launch(job.id, job.name)) {
+            match (try launch(job.id, job.name, job.due)) {
                 .Ok(exit) => {
                     let _ = (try worker_event("executed-flow-run", pool_id, .Some(job.id.clone()), submitted, .Some(exit))).ok()
                 }
@@ -157,4 +167,13 @@ priv fn supervise(name: str, token: str, path: str, count: u64)
         supervise(name, token, path, n)
         worker.join_ok()
     }
+}
+
+test "Submitting preserves the retry deadline for the Running gate" {
+    let run = parse(r#"{"expected_start_time":"first","next_scheduled_start_time":"retry"}"#)?
+    let proposal = parse(submitting(scheduled_for(run)?))?
+    assert field(proposal, "name")? == "Submitting"
+    assert field(proposal, "type")? == "PENDING"
+    assert field(proposal.get("state_details") ?? .Null, "scheduled_time")? == "retry"
+    assert scheduled_for(parse(r#"{"expected_start_time":"first","next_scheduled_start_time":null}"#)?)? == "first"
 }

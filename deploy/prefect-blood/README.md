@@ -26,7 +26,11 @@ The worker never passes a server-provided command to a shell. The two native pat
 One control connection negotiates worker.hello.v1, heartbeats and pool
 snapshots over WebSocket. Disconnects use HTTP heartbeats and a pool read
 until reconnection. Slots query the default queue via HTTP with ten seconds
-of lookahead, then requery before admission. A paused pool closes admission.
+of lookahead and refresh the run before admission. A paused pool closes admission.
+Native and approved process routes can prepare early. The worker proposes
+Pending, journals the claim, and proposes Submitting before spawn. Submitting
+carries the scheduled time for the current attempt so the server can delay
+Running. Only the legacy executor waits until the deadline to spawn.
 The service uses one slot. BLOOD_SLOTS accepts 1–8, subject to the pool limit.
 A local lock serializes claims. After Pending is accepted, each slot journals
 its UUID, starts an isolated group and records the PID. Native jobs have a
