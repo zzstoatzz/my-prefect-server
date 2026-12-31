@@ -83,6 +83,12 @@ def main():
             cwd=source,
             env=env,
         )
+        # Stage before the first API edit. On partial registration the next run
+        # retains only the approved command still in use for each deployment.
+        routes = ROOT / "default-routes.json"
+        compiler = source / "scripts/process_routes.py"
+        if routes.exists():
+            run(uv, "run", str(compiler), "--output", str(routes), "--stage", cwd=source, env=env)
         run(
             uv,
             "run",
@@ -101,6 +107,8 @@ def main():
         native = source / "scripts/register_blood.py"
         if native.exists():
             run(uv, "run", str(native), "--apply", cwd=source, env=env)
+        if routes.exists():
+            run(uv, "run", str(compiler), "--output", str(routes), cwd=source, env=env)
         receipt.with_suffix(".tmp").write_text(sha + "\n")
         receipt.with_suffix(".tmp").replace(receipt)
         print("Registered green main revision on HeavyPad:", sha)

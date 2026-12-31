@@ -4,6 +4,8 @@ The [deployment manifest](../../prefect.heavypad.yaml) schedules diagnostics, ba
 
 The client and process worker live in [prefect-blood](https://knotless.dev/zzstoatzz.io/prefect-blood). Its README has a runnable hello world. This application [imports the package](pilot/package.blood) and supplies [flow definitions](pilot/definitions.blood), [routing policy](ops/prefect-blood.service) and [registration](pilot/register.blood).
 
+See the [default process pool](PROCESS.md) for the Python launcher policy and rollback procedure.
+
 ## check a build
 
 On HeavyPad, use Blood 0.0.19 with Clang and LLD. The package manifest pins a Knotless commit and the lockfile verifies its contents.
