@@ -41,7 +41,8 @@ def run():
             env={
                 "HOME": os.environ["HOME"],
                 "PREFECT_API_AUTH_STRING": "offline",
-                "BLOOD_FLEET": dep["id"],
+                "BLOOD_NATIVE_ROUTES": json.dumps({dep["id"]: "fleet-health"}),
+                "BLOOD_API_PORT": "24848",
             },
             timeout=60,
             check=True,

@@ -26,7 +26,7 @@ On the trusted host with the worker environment, `./worker preview-fleet` makes 
 
 ## ownership and rollback
 
-The [manifest](../../prefect.heavypad.yaml) owns one active schedule and a one-run limit with CANCEL_NEW. [Registration](pilot/register.blood) accepts the previous Python owner only for the matching deployment ID, flow ID, entrypoint and pool. Register between sweeps and check the queue IDs of outstanding runs. Never run a second alert publisher.
+The [manifest](../../prefect.heavypad.yaml) owns one active schedule and a one-run limit with CANCEL_NEW. [Registration](pilot/register.blood) requires the existing blood-home deployment. Register between sweeps and check the queue IDs of outstanding runs. Never run a second alert publisher.
 
 To roll back, drain the deployment, restore its Python manifest entry and matching flow modules from cf18426e, remove its Blood policy and ship through the same green-main registration path. Keep the previous worker and its sources together. Verify the original ID, cron and queued runs on heavypad-pool. Do not replay completed sweeps.
 

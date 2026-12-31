@@ -1,39 +1,20 @@
-# prefect in blood
+# HeavyPad flows in Blood
 
-Write a flow as a [Blood](https://github.com/anomalyco/blood) function. Give a call a name with `step` and [Prefect](https://docs.prefect.io/) can show its state, logs and dependencies. This client grew out of running scheduled jobs on HeavyPad against a [Zig implementation of the Prefect API](https://tangled.org/zzstoatzz.io/prefect-server).
+The [deployment manifest](../../prefect.heavypad.yaml) schedules diagnostics, backup freshness and [fleet health](FLEET.md). The same service launches the Python MCP fleet check through [uv](ops/routes.json).
 
-## hello world
+The client and process worker live in the separate `prefect-blood` repository. Its README has a runnable hello world. This application [imports the package](pilot/package.blood) and supplies [flow definitions](pilot/definitions.blood), [routing policy](ops/prefect-blood.service) and [registration](pilot/register.blood).
 
-Use Linux with Blood 0.0.19, Clang and LLD on your path. From the repository root, run
+## check a build
+
+On HeavyPad, use Blood 0.0.19 with Clang and LLD. The pinned Git source is a private bare mirror. To bootstrap it on a replacement host, restore the standalone repo from a trusted copy with `git clone --bare -b main prefect-blood.bundle /home/stoat/.local/share/prefect-home/prefect-blood.git`.
 
 ```sh
-cd deploy/prefect-blood
-blood pkg fetch --frozen
+blood pkg fetch --frozen --offline
+blood test pilot
 blood build pilot -o worker
-./worker hello
+./worker schema fleet-health
 ```
 
-You should see `Hello, world!`. The example runs locally without credentials, Python or a server. With the locked packages cached, add `--offline` to the fetch command.
+The schema command prints the form Prefect uses for manual runs. The offline build requires cached packages. To upgrade, fetch the reviewed commit into the mirror, update the revision in the package manifest, run `blood pkg lock` and commit both files together. Keep older pins available for rollback.
 
-Here's the [flow you just ran](pilot/hello.blood).
-
-```blood
-fn greet(name: str) -> str { "Hello, $name!" }
-
-fn hello(name: str) -> str needs { Report, std.sys.Clock, std.sys.Random } fails { Problem } {
-    let greeting = step("greet", { => .Ok(greet(name)) })?
-    greeting.value
-}
-```
-
-`step` returns the value and the ID of the task that produced it. Pass the whole result to `after` for a dependent task. The local example keeps events in memory. Deployed flows send them to Prefect over WebSocket.
-
-## next steps
-
-- Read [two small flows](pilot/definitions.blood) and inspect a form with `./worker schema diagnostics`.
-- Follow [fleet health](FLEET.md) through concurrent checks, retries and a partial failure.
-- Run `blood test pilot` or see [operations](OPERATIONS.md) for integration tests and the HeavyPad worker.
-
-The client and worker share one package in this repository. The worker only launches explicitly configured deployments.
-
-[MIT license](../../LICENSE)
+Run the [fixture sweep](FLEET.md) before changing alerts. Follow [release and rollback](OPERATIONS.md#release-and-rollback) for live changes.

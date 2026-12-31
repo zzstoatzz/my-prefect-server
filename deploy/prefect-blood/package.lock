@@ -12,6 +12,16 @@ Lock {
       caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
     }
     LockedDep {
+      name: "prefect"
+      url: "file:///home/stoat/.local/share/prefect-home/prefect-blood.git"
+      version: "0.1.0"
+      commit: "3579c1fd9920165e5c2cd0412cbdd25dc0dd6f5f"
+      hash: "blake3:744dd0c99dcea66f1d969855837e62ec179f831ba9c25733c02c23137c3c33a1"
+      path: "prefect"
+      deps: ["http"]
+      caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    }
+    LockedDep {
       name: "schedule"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"

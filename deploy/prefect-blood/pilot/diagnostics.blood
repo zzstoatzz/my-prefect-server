@@ -1,10 +1,10 @@
 namespace pilot
 
-fn run_command(program: str, args: Vec<str>, seconds: u64) -> str needs { std.sys.Process } fails { Problem } {
+fn run_command(program: str, args: Vec<str>, seconds: u64) -> str needs { std.sys.Process } fails { prefect.Problem } {
     let cmd = std.sys.command(program)
     for arg in args { std.sys.arg(mut cmd, arg) }
     std.sys.timeout(mut cmd, seconds * 1_000_000_000)
-    let output = std.sys.Process.run(cmd) catch { _ => fail problem("$program failed") }
+    let output = std.sys.Process.run(cmd) catch { _ => fail prefect.problem("$program failed") }
     output.stdout.trim()
 }
 
@@ -119,18 +119,34 @@ priv fn cache_rows(mut rows: Vec<str>, root: str, scan: bool, timeout: u64)
     size == "n/a"
 }
 
-fn sample_host(home: str, scan: bool, timeout: u64) -> Sample needs { std.sys.Host } fails { Problem } {
-    let hostname = std.sys.Env.hostname() catch { _ => fail problem("cannot read hostname") }
-    let timestamp = now()
+struct HostInputs {
+    home: str
+    hostname: Option<str>
+    cgroup: Option<str>
+    cache: str
+}
+
+fn host_inputs(home: str) -> HostInputs needs { std.sys.Env } {
+    HostInputs {
+        home: home.clone(),
+        hostname: (try std.sys.Env.hostname()).ok(),
+        cgroup: std.sys.Env.var_non_empty("PREFECT_OBSERVED_CGROUP"),
+        cache: std.sys.Env.var_non_empty("UV_CACHE_DIR") ?? "$home/.cache/uv",
+    }
+}
+
+fn sample_host(host: HostInputs, scan: bool, timeout: u64) -> Sample needs { std.sys.Clock, std.sys.Process, std.sys.Fs } fails { prefect.Problem } {
+    let hostname = host.hostname.clone() ?? fail prefect.problem("cannot read hostname")
+    let timestamp = prefect.now()
     let rows: Vec<str> = []
     let load = read("/proc/loadavg").split_whitespace()
     let cpus = run_command("/usr/bin/nproc", ["--all"], 5)?
     let mem = read("/proc/meminfo")
-    let available = measure(mem, "MemAvailable:") ?? fail problem("no MemAvailable")
-    let total = measure(mem, "MemTotal:") ?? fail problem("no MemTotal")
+    let available = measure(mem, "MemAvailable:") ?? fail prefect.problem("no MemAvailable")
+    let total = measure(mem, "MemTotal:") ?? fail prefect.problem("no MemTotal")
     let swap = measure(mem, "SwapTotal:") ?? 0
     let free = measure(mem, "SwapFree:") ?? 0
-    if load.is_empty() { fail problem("no load average") }
+    if load.is_empty() { fail prefect.problem("no load average") }
     row(mut rows, "load (1m)", "${load[0]} over $cpus cpus")
     row(mut rows, "mem available", gib(available * 1024))
     row(mut rows, "mem total", gib(total * 1024))
@@ -139,15 +155,15 @@ fn sample_host(home: str, scan: bool, timeout: u64) -> Sample needs { std.sys.Ho
         row(mut rows, "psi $resource avg60", pressure(read("/proc/pressure/$resource")))
     }
     let disk = run_command("/usr/bin/df", ["-B1", "--output=avail,size", "/"], 10)?.split_whitespace()
-    if disk.len() < 4 { fail problem("missing disk usage") }
-    let space = std.num.parse_u64(disk[2]) ?? fail problem("invalid free space")
-    let capacity = std.num.parse_u64(disk[3]) ?? fail problem("invalid disk capacity")
+    if disk.len() < 4 { fail prefect.problem("missing disk usage") }
+    let space = std.num.parse_u64(disk[2]) ?? fail prefect.problem("invalid free space")
+    let capacity = std.num.parse_u64(disk[3]) ?? fail prefect.problem("invalid disk capacity")
     row(mut rows, "disk free", "${gib(space)} of ${gib(capacity)}")
     let running = run_command("/usr/bin/pgrep", ["-fc", "flow-run execute"], 10) ?? "0"
     row(mut rows, "flow runs in flight", running)
-    let root = std.sys.Env.var_non_empty("PREFECT_OBSERVED_CGROUP") ?? fail problem("missing worker cgroup")
+    let root = host.cgroup ?? fail prefect.problem("missing worker cgroup")
     let oom = cgroup_rows(mut rows, root)
-    let cache = std.sys.Env.var_non_empty("UV_CACHE_DIR") ?? "$home/.cache/uv"
+    let cache = host.cache
     let scan_failed = cache_rows(mut rows, cache, scan, timeout)
     let text = run_command("/usr/bin/ps", ["-eo", "pid=,etimes=,cputimes=,pmem=,args=", "--sort=-cputimes"], 10)?
     let burners = process_rows(mut rows, text)
@@ -165,7 +181,7 @@ test "busy processes exclude kernel threads and known work, and arguments stay p
     let rows: Vec<str> = []
     let found = process_rows(mut rows, "1 7200 3600 0.1 /usr/bin/service secret\n2 7200 4000 0.0 [irq]\n3 7200 3600 0.1 prefect worker start\n4 7200 3600 0.0 flow-run execute\n5 7201 3600 0.0 other")
     assert found.len() == 1 && found[0].pid == 1
-    assert !json(found).contains("secret") && !json(rows).contains("secret")
+    assert !prefect.json(found).contains("secret") && !prefect.json(rows).contains("secret")
     assert pressure("some avg10=1.5 avg60=0.58 total=2") == "0.58%"
     assert measure("anon_thp 300\nanon 12", "anon") == .Some(12)
 }

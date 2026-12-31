@@ -13,8 +13,7 @@ cp -R pilot workspace.blood package.lock "$dir/"
 cd "$dir"
 mv fleet/flows/{fleet_probe,real_probe}.py
 cp "$base/checks/fleet/fixture.py" fleet/flows/fleet_probe.py
-sed -i 's/127.0.0.1:14200/127.0.0.1:24848/g' pilot/*.blood
-sed -i 's|let block = Api.get("/block_types/.*|let block = parse(r#"{"data":{"value":"fixture"}}"#)?|' pilot/fleet.blood
+sed -i 's|let block = prefect.Api.get("/block_types/.*|let block = prefect.parse(r#"{"data":{"value":"fixture"}}"#)?|' pilot/fleet.blood
 if grep -E '14200|/block_types/' pilot/*.blood; then exit 1; fi
 blood build pilot -o worker
 container=$(docker run --pull=never --rm -d -p 127.0.0.1:24848:4200 --memory 512m --cpus 1 "$image")

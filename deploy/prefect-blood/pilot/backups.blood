@@ -11,19 +11,19 @@ struct Backups {
     config_matches: bool
 }
 
-priv fn receipt(path: str) -> Option<std.json.Value> needs { std.sys.Fs } fails { Problem } {
+priv fn receipt(path: str) -> Option<std.json.Value> needs { std.sys.Fs } fails { prefect.Problem } {
     if !(std.sys.Fs.exists(path) ?? false) { return .None }
-    let raw = std.sys.Fs.read_text(path) catch { _ => fail problem("could not read $path") }
-    let value = std.json.Value.parse(raw) catch { _ => fail problem("malformed backup receipt $path") }
+    let raw = std.sys.Fs.read_text(path) catch { _ => fail prefect.problem("could not read $path") }
+    let value = std.json.Value.parse(raw) catch { _ => fail prefect.problem("malformed backup receipt $path") }
     .Some(value)
 }
 
 /// Compare with the source of the last registered revision, even when no
 /// worker binary changed in that release.
-fn scan_backups(home: str, options: BackupFreshness) -> Backups needs { std.sys.Fs } fails { Problem } {
+fn scan_backups(home: str, options: BackupFreshness) -> Backups needs { std.sys.Fs } fails { prefect.Problem } {
     let root = options.state_dir.clone()
-    let directory = std.sys.Fs.list("$root/backups") catch { _ => fail problem("cannot list local backups") }
-    let expected = std.sys.Fs.read_text("$home/.local/share/prefect-home/registration/source/deploy/heavypad-prefect/prefect-dr.toml") catch { _ => fail problem("registered restore config unavailable") }
+    let directory = std.sys.Fs.list("$root/backups") catch { _ => fail prefect.problem("cannot list local backups") }
+    let expected = std.sys.Fs.read_text("$home/.local/share/prefect-home/registration/source/deploy/heavypad-prefect/prefect-dr.toml") catch { _ => fail prefect.problem("registered restore config unavailable") }
     let actual = std.sys.Fs.read_text(options.dr_config) ?? ""
     Backups {
         dumps: [entry.name.clone() for entry in directory],
@@ -42,12 +42,12 @@ priv fn dump_stamp(s: str) -> Option<str> {
     .Some("${s[0..4]}-${s[4..6]}-${s[6..8]}T${s[9..11]}:${s[11..13]}:${s[13..15]}Z")
 }
 
-priv fn stale(at: std.time.Timestamp, stamp: str, seconds: i64) -> bool fails { Problem } {
-    let t = std.time.parse_rfc3339(stamp) catch { _ => fail problem("malformed backup timestamp") }
+priv fn stale(at: std.time.Timestamp, stamp: str, seconds: i64) -> bool fails { prefect.Problem } {
+    let t = std.time.parse_rfc3339(stamp) catch { _ => fail prefect.problem("malformed backup timestamp") }
     t.ns < at.ns - seconds * 1_000_000_000
 }
 
-fn problems(b: Backups, at: std.time.Timestamp) -> Vec<str> fails { Problem } {
+fn problems(b: Backups, at: std.time.Timestamp) -> Vec<str> fails { prefect.Problem } {
     let issues: Vec<str> = []
     let newest = ""
     for name in b.dumps {
@@ -57,26 +57,26 @@ fn problems(b: Backups, at: std.time.Timestamp) -> Vec<str> fails { Problem } {
         if stale(at, stamp, MAX_AGE)? { issues.push("newest local dump $newest is older than 1 day, 2:00:00") }
     } else { issues.push("no local dump") }
     if b.offsite is .Some(offsite) {
-        let uploaded = field(offsite, "newest_uploaded") ?? "None"
+        let uploaded = prefect.field(offsite, "newest_uploaded") ?? "None"
         if !newest.is_empty() && uploaded != newest { issues.push("R2 newest is $uploaded, local newest is $newest") }
-        let checked_at = field(offsite, "checked_at")?
+        let checked_at = prefect.field(offsite, "checked_at")?
         if stale(at, checked_at, MAX_AGE)? { issues.push("R2 upload last succeeded at $checked_at") }
     } else { issues.push("no R2 upload has been recorded") }
     if b.restore is .Some(restore) {
-        let verified = field(restore, "verified_at")?
+        let verified = prefect.field(restore, "verified_at")?
         if stale(at, verified, RESTORE_AGE)? { issues.push("last verified R2 restore was at $verified") }
     } else { issues.push("no restore from R2 has been verified") }
     if b.host is .Some(host) {
-        let snapshot = field(host, "checked_at")?
+        let snapshot = prefect.field(host, "checked_at")?
         if stale(at, snapshot, MAX_AGE)? { issues.push("host state snapshot last uploaded at $snapshot") }
     } else { issues.push("no host state snapshot has been recorded") }
     if !b.config_matches { issues.push("installed prefect-dr config missing or differs from main's prefect-dr.toml") }
     issues
 }
 
-fn assess_backups(b: Backups, at: std.time.Timestamp) fails { Problem } {
+fn assess_backups(b: Backups, at: std.time.Timestamp) fails { prefect.Problem } {
     let errors = problems(b, at)?
-    if !errors.is_empty() { fail problem(std.text.join(errors, "; ")) }
+    if !errors.is_empty() { fail prefect.problem(std.text.join(errors, "; ")) }
 }
 
 
@@ -108,9 +108,9 @@ test "missing receipts, R2 lag, drift and stale host state stay visible" {
         "no restore from R2 has been verified", "no host state snapshot has been recorded"]
     assert (try assess_backups(b, at)) is .Err
     b.dumps.push("20261027T054500Z.dump.age")
-    b.offsite = .Some(parse(r#"{"checked_at":"2026-10-27T06:00:00Z","newest_uploaded":"older"}"#)?)
-    b.restore = .Some(parse(r#"{"verified_at":"2026-10-27T06:00:00Z"}"#)?)
-    b.host = .Some(parse(r#"{"checked_at":"2026-10-25T06:16:10Z"}"#)?)
+    b.offsite = .Some(prefect.parse(r#"{"checked_at":"2026-10-27T06:00:00Z","newest_uploaded":"older"}"#)?)
+    b.restore = .Some(prefect.parse(r#"{"verified_at":"2026-10-27T06:00:00Z"}"#)?)
+    b.host = .Some(prefect.parse(r#"{"checked_at":"2026-10-25T06:16:10Z"}"#)?)
     b.config_matches = false
     let errors = problems(b, at)?
     assert errors.len() == 3 && errors[0].contains("R2 newest") && errors[1].contains("host state") && errors[2].contains("differs")

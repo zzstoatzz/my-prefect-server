@@ -2,6 +2,7 @@ Package {
     name: "pilot"
     entry: "pilot.main"
     deps: [
+        Dep { name: "prefect", source: .Git { url: "file:///home/stoat/.local/share/prefect-home/prefect-blood.git", rev: "3579c1fd9920165e5c2cd0412cbdd25dc0dd6f5f", path: "prefect" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Env, .Stdio] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
 }

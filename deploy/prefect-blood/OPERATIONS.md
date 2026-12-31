@@ -9,12 +9,12 @@ to the current task. The compiled worker also supplies the CLI.
 * `worker schema NAME` works offline for diagnostics, backup-freshness and fleet-health.
 * `worker plan VERSION POLICY_JSON` resolves an existing HeavyPad deployment
   and prints its proposed registration. `worker register VERSION POLICY_JSON`
-  upserts that deployment by name and flow ID. Both refuse paused deployments. The [fleet handoff](FLEET.md) is the only cross-pool exception. These commands target the local Zig API on HeavyPad.
+  upserts that deployment by name and flow ID. Both refuse paused deployments. Registration requires the blood-home pool. These commands target the local Zig API on HeavyPad.
 * The trusted host passes each blood_deployments policy from prefect.heavypad.yaml
   through scripts/register_blood.py after green CI. This bridge checks the installed
   source pin and translates YAML to JSON. It imports no flow or Prefect SDK.
   Native registration currently requires preprovisioned IDs in the service unit.
-  New field kinds need explicit schema and binding rules in pilot/schema.blood.
+  New field kinds need explicit schema and binding rules in the standalone prefect package and pilot/definitions.blood.
   The separate Cloud recovery rehearsal retains a standalone Python probe.
 
 The worker uses a local deployment-ID allowlist.
@@ -137,36 +137,7 @@ and a manual Blood canary. These are the main capabilities to add by workload.
   need pinned builds or artifact delivery. Retain paused schedules.
 * Leave the original canary and externally managed timeline with their owners.
 
-## Process worker parity
-
-On HeavyPad run `bash checks/parity/run.sh` from this package with the
-Blood build tools, Docker and cached dependencies available. The script
-builds a private copy pointed at loopback, runs the Blood tests and starts a
-disposable Zig instance using a cached image. Ports 24848 and 24850–24853
-must be free. REFERENCE selects the installed Prefect worker CLI, DRIVER
-selects a Python interpreter with aiohttp, and GATE_IMAGE selects the cached
-server image. The job itself uses the cached uv environment offline.
-The script prints the temporary evidence directory. See results.jsonl for
-each state history, PID, local output, labels, logs, task records, traffic
-counts, child CPU seconds and sampled parent RSS. CPU includes worker startup,
-the launcher and reaped descendants. Use the same host and versions for comparisons.
-
-The paired tests run the same process configuration on both workers.
-The meter injects a missing deployment response, a real deployment edit and
-a competing proposal at deterministic boundaries. Capacity tests occupy a
-real deployment slot with each collision strategy. Additional Blood-only
-faults cover interrupted admission, late deletion, cancellation during
-submission and simulated service restarts before and during execution.
-The harness models cgroup teardown by stopping test groups and detached
-engines identified by the exact trial path and flow run ID via Linux pidfds.
-It records leftover processes before cleanup and fails if Blood leaves any.
-Run a subset by passing case names, for example
-`bash checks/parity/run.sh edit compete restart-running`.
-Treat traffic as a coverage diagnostic. Different log batches, authentication
-and pool initialization costs preclude using request counts as a speed metric.
-
-For receipt recovery, see the [Hegel checks](checks/recovery/README.md).
-For live fleet behavior with fixture observations, use [the isolated sweep](FLEET.md).
+The worker parity and Hegel recovery suites live in the standalone prefect-blood repository. Test HeavyPad behavior with the [isolated sweep](FLEET.md).
 
 ## Measurement
 

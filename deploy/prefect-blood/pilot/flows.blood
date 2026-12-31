@@ -1,37 +1,29 @@
 namespace pilot
 
-struct Checkpoint { name: str, value: str }
-struct Finish {
-    failed: bool = false
-    checkpoint: Option<Checkpoint> = .None
-    name: str = "Completed"
-    message: str = ""
-}
-
 @derive(std.Json)
 struct BurnReport { burners: Vec<Process> }
 
-fn publish(s: Sample, ctx: Context) -> Finish needs { Api, Report, std.sys.Clock, std.sys.Random } fails { Problem } {
+fn publish(s: Sample, ctx: prefect.Context) -> prefect.Finish needs { prefect.Api, prefect.Report, std.sys.Clock, std.sys.Random } fails { prefect.Problem } {
     ctx.markdown("host-diagnostics", "host resource sample from the diagnostics canary", markdown(s))?
     if s.oom > 0 { ctx.warn("worker cgroup oom kills: ${s.oom}")? }
     if s.scan_failed { ctx.warn("uv cache scan failed")? }
-    if s.burners.is_empty() { return Finish {} }
+    if s.burners.is_empty() { return prefect.Finish {} }
     let messages: Vec<str> = []
     for p in s.burners {
         let warning = "pid ${p.pid} (${p.args}): ${p.cpu_s} CPU seconds over ${p.age_s}s"
         ctx.warn("sustained cpu burn: $warning")?
         messages.push(warning)
     }
-    emit("diagnostics.sustained-burn", "diagnostics.host.${s.hostname}", s.hostname, BurnReport { burners: s.burners.clone() })?
-    Finish { name: "Degraded", message: std.text.join(messages, "; ") }
+    prefect.emit("diagnostics.sustained-burn", "diagnostics.host.${s.hostname}", s.hostname, BurnReport { burners: s.burners.clone() })?
+    prefect.Finish { name: "Degraded", message: std.text.join(messages, "; ") }
 }
 
-fn verify(s: Sample) fails { Problem } {
-    if s.rows.is_empty() { fail problem("no metrics") }
+fn verify(s: Sample) fails { prefect.Problem } {
+    if s.rows.is_empty() { fail prefect.problem("no metrics") }
 }
 
-fn inspect_host(home: str) needs { std.sys.Host } fails { Problem } {
-    let s = sample_host(home, false, 120)?
+fn inspect_host(home: str) needs { std.sys.Host } fails { prefect.Problem } {
+    let s = sample_host(host_inputs(home), false, 120)?
     let errors = problems(scan_backups(home, BackupFreshness {})?, std.sys.Clock.wall())?
-    std.sys.Stdio.eprintln("{\"rows\":${json(s.rows)},\"issues\":${json(errors)},\"burners\":${json(s.burners)}}")
+    std.sys.Stdio.eprintln("{\"rows\":${prefect.json(s.rows)},\"issues\":${prefect.json(errors)},\"burners\":${prefect.json(s.burners)}}")
 }
