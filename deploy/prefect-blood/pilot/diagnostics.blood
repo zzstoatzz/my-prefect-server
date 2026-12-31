@@ -1,0 +1,171 @@
+namespace pilot
+
+fn run_command(program: str, args: Vec<str>, seconds: u64) -> str needs { std.sys.Process } fails { Problem } {
+    let cmd = std.sys.command(program)
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    std.sys.timeout(mut cmd, seconds * 1_000_000_000)
+    let output = std.sys.Process.run(cmd) catch { _ => fail problem("$program failed") }
+    output.stdout.trim()
+}
+
+@derive(std.Json)
+struct Process {
+    pid: u64
+    age_s: u64
+    cpu_s: u64
+    mem_pct: f64
+    args: str
+}
+
+struct Sample {
+    hostname: str
+    timestamp: str
+    rows: Vec<str>
+    burners: Vec<Process>
+    oom: u64
+    scan_failed: bool
+}
+
+fn burner(age: u64, cpu: u64, args: str) -> bool {
+    age >= 7200 && cpu >= 3600 && cpu >= age - age / 2 &&
+    !args.starts_with("[") && !args.contains("prefect worker") && !args.contains("flow-run execute")
+}
+
+priv fn fixed(n: f64) -> str { std.text.fmt_f64_fixed_ties_even(n, 2) }
+priv fn gib(n: u64) -> str { "${fixed(n.to_f64() / 1073741824.0)} GiB" }
+priv fn read(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) ?? "" }
+priv fn row(mut rows: Vec<str>, label: str, value: str) { rows.push("| $label | $value |") }
+
+priv fn measure(text: str, key: str) -> Option<u64> {
+    for line in text.lines() {
+        if !line.starts_with(key) { continue }
+        let parts = line.split_whitespace()
+        if parts.len() >= 2 && parts[0] == key { return (try std.num.parse_u64(parts[1])).ok() }
+    }
+    .None
+}
+
+priv fn pressure(text: str) -> str {
+    for line in text.lines() {
+        if !line.starts_with("some ") { continue }
+        for part in line.split_whitespace() {
+            if part.starts_with("avg60=") {
+                let n = std.num.parse_f64(part[6..]) ?? return "n/a"
+                return "${fixed(n)}%"
+            }
+        }
+    }
+    "n/a"
+}
+
+/// Preserve the original worker's time series when the observer moves to its own cgroup.
+priv fn cgroup_rows(mut rows: Vec<str>, root: str) -> u64 needs { std.sys.Fs } {
+    let stats = read("$root/memory.stat")
+    let events = read("$root/memory.events")
+    let current = (try std.num.parse_u64(read("$root/memory.current").trim())).ok()
+    row(mut rows, "cgroup memory.current", if current is .Some(n) { gib(n) } else { "n/a" })
+    for (key, label) in [("anon", "anon (real)"), ("file", "file (cache)"), ("slab", "slab")] {
+        let value = if measure(stats, key) is .Some(n) { gib(n) } else { "n/a" }
+        row(mut rows, "cgroup $label", value)
+    }
+    for (key, label) in [("high", "high events"), ("oom_kill", "oom kills")] {
+        let value = if measure(events, key) is .Some(n) { "$n" } else { "n/a" }
+        row(mut rows, "cgroup $label", value)
+    }
+    measure(events, "oom_kill") ?? 0
+}
+
+/// Use the whole command for classification, never publish arguments or tokens.
+priv fn process_rows(mut rows: Vec<str>, text: str) -> Vec<Process> {
+    let found: Vec<Process> = []
+    let rank: u64 = 0
+    for line in text.lines() {
+        let fields = line.split_whitespace()
+        if fields.len() < 5 { continue }
+        let pid = std.num.parse_u64(fields[0]) ?? continue
+        let age = std.num.parse_u64(fields[1]) ?? continue
+        let cpu = std.num.parse_u64(fields[2]) ?? continue
+        let pct = std.num.parse_f64(fields[3]) ?? 0.0
+        let command = fields[4].replace("|", " ").replace("<", " ").replace(">", " ")
+        let display = command[0..command.floor_char_boundary(std.num.min(80, command.len()))].clone()
+        if rank < 5 {
+            row(mut rows, "top cpu pid $pid", "${cpu / 60} cpu-min over ${age / 60} min — $display")
+            rank += 1
+        }
+        if !command.starts_with("[") && burner(age, cpu, line) {
+            found.push(Process { pid, age_s: age, cpu_s: cpu, mem_pct: pct, args: display })
+        }
+    }
+    found
+}
+
+priv fn cache_rows(mut rows: Vec<str>, root: str, scan: bool, timeout: u64)
+    -> bool needs { std.sys.Fs, std.sys.Process } {
+    let size = "not scanned"
+    if scan {
+        size = "n/a"
+        let raw = run_command("/usr/bin/du", ["-sxb", root.clone()], timeout) ?? ""
+        let parts = raw.split_whitespace()
+        if !parts.is_empty() {
+            let parsed: Option<u64> = try std.num.parse_u64(parts[0])
+            if parsed is .Some(n) { size = gib(n) }
+        }
+    }
+    row(mut rows, "uv cache size", size)
+    for name in ["archive-v0", "environments-v2", "git-v0", "built-wheels-v3"] {
+        let entries = std.sys.Fs.list("$root/$name") ?? continue
+        row(mut rows, "uv cache/$name", "${entries.len()} entries")
+    }
+    size == "n/a"
+}
+
+fn sample_host(home: str, scan: bool, timeout: u64) -> Sample needs { std.sys.Host } fails { Problem } {
+    let hostname = std.sys.Env.hostname() catch { _ => fail problem("cannot read hostname") }
+    let timestamp = now()
+    let rows: Vec<str> = []
+    let load = read("/proc/loadavg").split_whitespace()
+    let cpus = run_command("/usr/bin/nproc", ["--all"], 5)?
+    let mem = read("/proc/meminfo")
+    let available = measure(mem, "MemAvailable:") ?? fail problem("no MemAvailable")
+    let total = measure(mem, "MemTotal:") ?? fail problem("no MemTotal")
+    let swap = measure(mem, "SwapTotal:") ?? 0
+    let free = measure(mem, "SwapFree:") ?? 0
+    if load.is_empty() { fail problem("no load average") }
+    row(mut rows, "load (1m)", "${load[0]} over $cpus cpus")
+    row(mut rows, "mem available", gib(available * 1024))
+    row(mut rows, "mem total", gib(total * 1024))
+    row(mut rows, "swap used", gib((swap - std.num.min(swap, free)) * 1024))
+    for resource in ["cpu", "memory", "io"] {
+        row(mut rows, "psi $resource avg60", pressure(read("/proc/pressure/$resource")))
+    }
+    let disk = run_command("/usr/bin/df", ["-B1", "--output=avail,size", "/"], 10)?.split_whitespace()
+    if disk.len() < 4 { fail problem("missing disk usage") }
+    let space = std.num.parse_u64(disk[2]) ?? fail problem("invalid free space")
+    let capacity = std.num.parse_u64(disk[3]) ?? fail problem("invalid disk capacity")
+    row(mut rows, "disk free", "${gib(space)} of ${gib(capacity)}")
+    let running = run_command("/usr/bin/pgrep", ["-fc", "flow-run execute"], 10) ?? "0"
+    row(mut rows, "flow runs in flight", running)
+    let root = std.sys.Env.var_non_empty("PREFECT_OBSERVED_CGROUP") ?? fail problem("missing worker cgroup")
+    let oom = cgroup_rows(mut rows, root)
+    let cache = std.sys.Env.var_non_empty("UV_CACHE_DIR") ?? "$home/.cache/uv"
+    let scan_failed = cache_rows(mut rows, cache, scan, timeout)
+    let text = run_command("/usr/bin/ps", ["-eo", "pid=,etimes=,cputimes=,pmem=,args=", "--sort=-cputimes"], 10)?
+    let burners = process_rows(mut rows, text)
+    Sample { hostname, timestamp, rows, burners, oom, scan_failed }
+}
+
+fn markdown(s: Sample) -> str {
+    let output = "# host diagnostics — ${s.hostname}\nsampled ${s.timestamp}\n\n| metric | value |\n| --- | --- |\n"
+    output.push(std.text.join(s.rows, "\n"))
+    output.push("\n\nThe process worker's memory.current includes page cache and slab. See cgroup anon for anonymous memory.")
+    output
+}
+
+test "busy processes exclude kernel threads and known work, and arguments stay private" {
+    let rows: Vec<str> = []
+    let found = process_rows(mut rows, "1 7200 3600 0.1 /usr/bin/service secret\n2 7200 4000 0.0 [irq]\n3 7200 3600 0.1 prefect worker start\n4 7200 3600 0.0 flow-run execute\n5 7201 3600 0.0 other")
+    assert found.len() == 1 && found[0].pid == 1
+    assert !json(found).contains("secret") && !json(rows).contains("secret")
+    assert pressure("some avg10=1.5 avg60=0.58 total=2") == "0.58%"
+    assert measure("anon_thp 300\nanon 12", "anon") == .Some(12)
+}

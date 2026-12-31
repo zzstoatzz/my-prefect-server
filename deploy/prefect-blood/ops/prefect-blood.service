@@ -1,0 +1,27 @@
+[Unit]
+Description=HeavyPad Blood Prefect worker
+After=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/prefect-home/worker.env
+Environment=BLOOD_BIN=%h/.local/share/prefect-home/blood/current/worker
+Environment=BLOOD_POOL=blood-home
+Environment=BLOOD_DIAGNOSTICS=815707b1-4540-40d2-88b9-cdd7c2cf154e
+Environment=BLOOD_BACKUPS=01d45d61-1e97-42f4-869d-112c97bc60a7
+Environment=BLOOD_ACTIVE=%h/.local/state/prefect-home/blood.active
+Environment=PREFECT_OBSERVED_CGROUP=/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/prefect-heavypad-worker.service
+WorkingDirectory=%h/.local/share/prefect-home/blood/current
+ExecStart=%h/.local/share/prefect-home/blood/current/worker serve
+Restart=always
+RestartSec=5
+KillMode=control-group
+NoNewPrivileges=yes
+UMask=0077
+MemoryMax=256M
+TasksMax=192
+CPUAccounting=yes
+MemoryAccounting=yes
+
+[Install]
+WantedBy=default.target

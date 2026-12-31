@@ -1,0 +1,94 @@
+namespace pilot
+
+fn pool() -> str needs { std.sys.Env } fails { Problem } {
+    let name = std.sys.Env.var_non_empty("BLOOD_POOL") ?? fail problem("missing pool")
+    if name != "blood-home" && name != "blood-canary" { fail problem("unknown pool") }
+    name
+}
+
+fn recover(id: str) needs { Api, std.sys.Clock } fails { Problem } {
+    let status = state(Api.get("/flow_runs/$id")?)?
+    if status == "CANCELLING" {
+        transition(id, "CANCELLED", "Cancelled", "Process stopped")?
+    } else if status == "PENDING" || status == "RUNNING" {
+        transition(id, "CRASHED", "Crashed", "Process exited without delivering terminal state")?
+    }
+}
+
+fn launch(id: str, name: str) needs { std.sys.Host, Api } fails { Problem } {
+    let external = name == "external"
+    let key = if external { "BLOOD_EXECUTOR" } else { "BLOOD_BIN" }
+    let program = std.sys.Env.var_non_empty(key) ?? fail problem("missing $key")
+    if !program.starts_with("/") { fail problem("expected absolute path") }
+    let cmd = std.sys.command(program)
+    if !external { std.sys.arg(mut cmd, "run") }
+    std.sys.arg(mut cmd, id)
+    std.sys.timeout(mut cmd, 300_000_000_000)
+    let options = std.sys.SpawnOptions.piped()
+    options.stdout = .Inherit
+    options.stderr = .Inherit
+    let child = std.sys.spawn_io(cmd, options) catch { _ => fail problem("spawn failed") }
+    child.close_stdin()
+    let ticks = 0u64
+    loop {
+        let exit = child.wait_within(3_000_000_000) catch { _ => {
+            child.abort()
+            fail problem("child timed out or wait failed")
+        } }
+        if exit is .Some {
+            let _ = child.close_exit() catch { _ => fail problem("reap failed") }
+            return
+        }
+        ticks += 1
+        if ticks % 8 == 0 { heartbeat() catch { e => std.sys.Stdio.eprintln(e.message) } }
+        if (try Api.get("/flow_runs/$id")) is .Ok(run) {
+            let status = state(run) ?? ""
+            if status == "CANCELLING" || status == "CANCELLED" {
+                child.abort()
+                return
+            }
+        }
+    }
+}
+
+// A single systemd service owns this file. Its cgroup is reaped before restart.
+fn reconcile(path: str) needs { std.sys.Host, Api } fails { Problem } {
+    if !(std.sys.Fs.exists(path) catch { _ => fail problem("cannot inspect active run") }) { return }
+    let saved = std.sys.Fs.read_text(path) catch { _ => fail problem("cannot read active run") }
+    recover(checked(saved)?)?
+    std.sys.Fs.remove(path) catch { _ => fail problem("cannot clear active run") }
+}
+
+fn poll(path: str) needs { std.sys.Host, Api } fails { Problem } {
+    reconcile(path)?
+    let result = Api.post("/work_pools/${pool()?}/get_scheduled_flow_runs", "{\"scheduled_before\":\"${now()}\",\"limit\":10}")?
+    if !result.is_array() { fail problem("expected scheduled runs") }
+    for i in 0..result.len() {
+        let item = result.at(i) catch { _ => fail problem("invalid scheduled run") }
+        let run = item.get("flow_run") catch { _ => fail problem("missing flow run") }
+        let name = route(field(run, "deployment_id")?) catch { e => { std.sys.Stdio.eprintln(e.message); continue } }
+        let id = checked(field(run, "id")?)?
+        if state(Api.get("/flow_runs/$id")?)? != "SCHEDULED" { continue }
+        transition(id, "PENDING", "Pending", "")?
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(id)) catch { _ => {
+            recover(id)?
+            fail problem("cannot persist active run")
+        } }
+        std.sys.Stdio.eprintln("Claimed $name $id")
+        launch(id, name) catch { e => std.sys.Stdio.eprintln(e.message) }
+        reconcile(path)?
+        return
+    }
+}
+
+fn serve() needs { std.sys.Host, Api } fails { Problem } {
+    let _ = pool()?
+    let path = std.sys.Env.var_non_empty("BLOOD_ACTIVE") ?? fail problem("missing active run path")
+    while true {
+        heartbeat() catch { e => std.sys.Stdio.eprintln(e.message) }
+        for _ in 0..3u64 {
+            poll(path) catch { e => std.sys.Stdio.eprintln(e.message) }
+            std.sys.Clock.sleep(std.time.seconds(10))
+        }
+    }
+}

@@ -1,0 +1,79 @@
+namespace pilot
+
+fn state(run: std.json.Value) -> str fails { Problem } { field(run, "state_type")? }
+
+fn transition(id: str, kind: str, name: str, message: str) needs { Api, std.sys.Clock } fails { Problem } {
+    let path = "/flow_runs/$id/set_state"
+    let body = "{\"state\":${state_json(kind, name, message)}}"
+    for i in 0..4u64 {
+        let result = Api.post(path, body) catch { e => {
+            // Never infer ownership from someone else's Pending or Running state.
+            if kind == "PENDING" || kind == "RUNNING" || i == 3 { fail e }
+            std.sys.Clock.sleep(std.time.seconds(2))
+            let current = state(Api.get("/flow_runs/$id")?)?
+            if current == kind { return }
+            if current != "RUNNING" && current != "PENDING" { fail e }
+            continue
+        } }
+        let decision = field(result, "status")?
+        if decision == "ACCEPT" {
+            let approved = result.get("state") catch { _ => fail problem("missing approved state") }
+            if field(approved, "type")? != kind { fail problem("server redirected $id") }
+            return
+        }
+        if decision != "WAIT" { fail problem("$kind $id: $decision") }
+        let details = result.get("details") catch { _ => fail problem("missing wait details") }
+        let delay = details.get("delay_seconds") catch { _ => fail problem("missing wait delay") }
+        std.sys.Clock.sleep(std.time.seconds(std.num.min(delay.as_u64() ?? 1, 30).to_i64()))
+    }
+    fail problem("transition timed out")
+}
+
+fn route(deployment: str) -> str needs { std.sys.Env } fails { Problem } {
+    for (key, name) in [("BLOOD_DIAGNOSTICS", "diagnostics"), ("BLOOD_BACKUPS", "backup-freshness"), ("BLOOD_CANARY", "canary"), ("BLOOD_EXTERNAL", "external")] {
+        if std.sys.Env.var_non_empty(key) == .Some(deployment.clone()) { return name.clone() }
+    }
+    fail problem("deployment outside allowlist")
+}
+
+fn execute(id: str, token: str, home: str) needs { std.sys.Host, Api, http.HostLookup, std.tasks.Tasks } fails { Problem } {
+    let run = Api.get("/flow_runs/$id")?
+    let name = route(field(run, "deployment_id")?)?
+    if state(run)? != "PENDING" { fail problem("run no longer pending") }
+    let params = run.get("parameters") catch { _ => fail problem("missing parameters") }
+    transition(id, "RUNNING", "Running", "")?
+    let active = Api.get("/flow_runs/$id")?
+    let number = active.get("run_count") catch { _ => fail problem("missing attempt") }
+    provide { Reporter(id, number.as_u64() ?? 1) } {
+        let (result, sent) = scope {
+            let sender = fork { background(token) }
+            let value = try workflow(name, params, home)
+            Report.close()
+            (value, sender.join_ok())
+        }
+        sent?
+        match result {
+            .Ok(finish) => transition(id, "COMPLETED", finish.name, finish.message)?,
+            .Err(e) => transition(id, "FAILED", "Failed", e.message)?,
+        }
+    }
+}
+
+fn start(args: Vec<str>, token: str) needs { std.sys.Host, Api, http.HostLookup, std.tasks.Tasks } fails { Problem } {
+    let home = std.sys.Env.var_non_empty("HOME") ?? fail problem("missing home")
+    if args.len() == 1 && args[0] == "inspect" { return inspect_host(home)? }
+    if args.len() == 2 && args[0] == "run" { return execute(checked(args[1])?, token, home)? }
+    if args.len() == 1 && args[0] == "serve" { return serve()? }
+    fail problem("expected inspect, serve or run UUID")
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup,
+              http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let auth = secret() catch { e => { std.sys.Stdio.eprintln(e.message); return 1 } }
+        provide { Live(basic(auth)) } {
+            start(std.os.args(), auth) catch { Problem { message } => { std.sys.Stdio.eprintln(message); return 1 } }
+            0
+        }
+    }
+}

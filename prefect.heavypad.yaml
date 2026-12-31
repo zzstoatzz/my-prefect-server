@@ -436,13 +436,9 @@ deployments:
   - name: diagnostics
     entrypoint: flows/diagnostics.py:diagnostics
     tags: [watch, heavypad]
+    pull: []
     work_pool:
-      name: heavypad-pool
-      job_variables:
-        command: uv run --no-project --with prefect==3.9.3 prefect flow-run execute
-        env:
-          MPS_PIN: "{{ $MPS_PIN }}"
-          PREFECT_LOCAL_STORAGE_PATH: /home/stoat/.local/share/prefect-home/results
+      name: blood-home
     parameters:
       scan_cache_size: false
     schedules:
@@ -467,13 +463,9 @@ deployments:
   - name: backup-freshness
     entrypoint: flows/backup_freshness.py:backup_freshness
     tags: [watch, heavypad]
+    pull: []
     work_pool:
-      name: heavypad-pool
-      job_variables:
-        command: uv run --no-project --with prefect==3.9.3 prefect flow-run execute
-        env:
-          MPS_PIN: "{{ $MPS_PIN }}"
-          PREFECT_LOCAL_STORAGE_PATH: /home/stoat/.local/share/prefect-home/results
+      name: blood-home
     concurrency_limit:
       limit: 1
       collision_strategy: CANCEL_NEW

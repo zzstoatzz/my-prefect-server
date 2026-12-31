@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Run from the extracted deploy/prefect-blood of the specified main revision.
+set -euo pipefail
+[[ ${1:-} =~ ^[a-f0-9]{40}$ ]]
+root=$HOME/.local/share/prefect-home/blood
+units=$HOME/.config/systemd/user
+mkdir -p "$root" "$units"
+test ! -e "$root/$1"
+test ! -e "$HOME/.local/state/prefect-home/blood.active"
+blood check
+blood test pilot
+blood build pilot -o worker
+mkdir "$root/$1"
+install -m 755 worker "$root/$1/worker"
+install -m 644 ops/prefect-blood.service "$root/$1/prefect-blood.service"
+sha256sum "$root/$1/worker"
+ln -s "$1" "$root/.next-$$"
+mv -Tf "$root/.next-$$" "$root/current"
+install -m 644 "$root/current/prefect-blood.service" "$units/"
+systemctl --user daemon-reload
+systemctl --user enable prefect-blood.service
+systemctl --user restart prefect-blood.service
+systemctl --user is-active prefect-blood.service

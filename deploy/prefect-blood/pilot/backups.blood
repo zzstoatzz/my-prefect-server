@@ -1,0 +1,107 @@
+namespace pilot
+
+priv const MAX_AGE: i64 = 26 * 3600
+priv const RESTORE_AGE: i64 = 8 * 86400
+
+struct Backups {
+    dumps: Vec<str>
+    offsite: Option<std.json.Value>
+    restore: Option<std.json.Value>
+    host: Option<std.json.Value>
+    config_matches: bool
+}
+
+priv fn receipt(path: str) -> Option<std.json.Value> needs { std.sys.Fs } fails { Problem } {
+    if !(std.sys.Fs.exists(path) ?? false) { return .None }
+    let raw = std.sys.Fs.read_text(path) catch { _ => fail problem("could not read $path") }
+    let value = std.json.Value.parse(raw) catch { _ => fail problem("malformed backup receipt $path") }
+    .Some(value)
+}
+
+/// Compare with the source of the last registered revision, even when no
+/// worker binary changed in that release.
+fn scan_backups(home: str) -> Backups needs { std.sys.Fs } fails { Problem } {
+    let root = "$home/.local/state/prefect-home"
+    let directory = std.sys.Fs.list("$root/backups") catch { _ => fail problem("cannot list local backups") }
+    let expected = std.sys.Fs.read_text("$home/.local/share/prefect-home/registration/source/deploy/heavypad-prefect/prefect-dr.toml") catch { _ => fail problem("registered restore config unavailable") }
+    let actual = std.sys.Fs.read_text("$home/.config/prefect-dr/heavypad.toml") ?? ""
+    Backups {
+        dumps: [entry.name.clone() for entry in directory],
+        offsite: receipt("$root/offsite.json")?,
+        restore: receipt("$root/restore-verified.json")?,
+        host: receipt("$root/host-backup.json")?,
+        config_matches: !expected.is_empty() && expected == actual,
+    }
+}
+
+priv fn dump_stamp(s: str) -> Option<str> {
+    if s.len() != 25 || !s.ends_with("Z.dump.age") || s.byte(8) != 'T' { return .None }
+    for i in 0..15u64 {
+        if i != 8 && (s.byte(i) < '0' || s.byte(i) > '9') { return .None }
+    }
+    .Some("${s[0..4]}-${s[4..6]}-${s[6..8]}T${s[9..11]}:${s[11..13]}:${s[13..15]}Z")
+}
+
+priv fn stale(at: std.time.Timestamp, stamp: str, seconds: i64) -> bool fails { Problem } {
+    let t = std.time.parse_rfc3339(stamp) catch { _ => fail problem("malformed backup timestamp") }
+    t.ns < at.ns - seconds * 1_000_000_000
+}
+
+fn problems(b: Backups, at: std.time.Timestamp) -> Vec<str> fails { Problem } {
+    let issues: Vec<str> = []
+    let newest = ""
+    for name in b.dumps {
+        if dump_stamp(name) is .Some && name > newest { newest = name.clone() }
+    }
+    if dump_stamp(newest) is .Some(stamp) {
+        if stale(at, stamp, MAX_AGE)? { issues.push("newest local dump $newest is older than 1 day, 2:00:00") }
+    } else { issues.push("no local dump") }
+    if b.offsite is .Some(offsite) {
+        let uploaded = field(offsite, "newest_uploaded") ?? "None"
+        if !newest.is_empty() && uploaded != newest { issues.push("R2 newest is $uploaded, local newest is $newest") }
+        let checked_at = field(offsite, "checked_at")?
+        if stale(at, checked_at, MAX_AGE)? { issues.push("R2 upload last succeeded at $checked_at") }
+    } else { issues.push("no R2 upload has been recorded") }
+    if b.restore is .Some(restore) {
+        let verified = field(restore, "verified_at")?
+        if stale(at, verified, RESTORE_AGE)? { issues.push("last verified R2 restore was at $verified") }
+    } else { issues.push("no restore from R2 has been verified") }
+    if b.host is .Some(host) {
+        let snapshot = field(host, "checked_at")?
+        if stale(at, snapshot, MAX_AGE)? { issues.push("host state snapshot last uploaded at $snapshot") }
+    } else { issues.push("no host state snapshot has been recorded") }
+    if !b.config_matches { issues.push("installed prefect-dr config missing or differs from main's prefect-dr.toml") }
+    issues
+}
+
+fn assess_backups(b: Backups, at: std.time.Timestamp) fails { Problem } {
+    let errors = problems(b, at)?
+    if !errors.is_empty() { fail problem(std.text.join(errors, "; ")) }
+}
+
+fn backup_freshness(home: str) needs { std.sys.Host, Report } fails { Problem } {
+    let files = task("read-backup-receipts", .None, { _ => try scan_backups(home) })?
+    let check = task("check-freshness", .Some(files.producer.clone()), { _ => try assess_backups(files.value, std.sys.Clock.wall()) })?
+    log(.Some(check.producer), 20, "Local, R2, restore-verified and host state backups are fresh")?
+}
+
+test "backup age includes timezone, ignores unrelated files and allows the exact limit" {
+    let at = std.time.parse_rfc3339("2026-10-27T07:05:00Z")?
+    let b = Backups {
+        dumps: [".lock", "20261026T050500Z.dump.age", "20261024T050500Z.dump.age"],
+        offsite: .Some(std.json.Value.parse(r#"{"checked_at":"2026-10-26T05:05:00+00:00","newest_uploaded":"20261026T050500Z.dump.age"}"#)?),
+        restore: .Some(std.json.Value.parse(r#"{"verified_at":"2026-10-19T07:05:00Z"}"#)?),
+        host: .Some(std.json.Value.parse(r#"{"checked_at":"2026-10-26T05:05:00Z"}"#)?),
+        config_matches: true,
+    }
+    assert problems(b, at)?.is_empty()
+    assert problems(b, std.time.add(at, std.time.seconds(1))?)?.len() == 4
+    b.config_matches = false
+    b.dumps.push("20261027T051234Z.dump.age")
+    assert problems(b, at)?.len() == 2
+    b.dumps.clear()
+    b.offsite = .None
+    b.restore = .None
+    b.host = .None
+    assert problems(b, at)?.len() == 5
+}

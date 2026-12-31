@@ -1,0 +1,54 @@
+namespace pilot
+
+struct Finish { name: str = "Completed", message: str = "" }
+
+fn publish(s: Sample, id: str) -> Finish needs { Api, Report, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let body = "{\"type\":\"markdown\",\"key\":\"host-diagnostics\",\"description\":\"host resource sample from the diagnostics canary\",\"flow_run_id\":\"${Report.flow_id()}\",\"task_run_id\":\"$id\",\"data\":${json(markdown(s))}}"
+    let _ = Api.post("/artifacts/", body)?
+    if s.oom > 0 { log(.Some(id.clone()), 30, "worker cgroup oom kills: ${s.oom}")? }
+    if s.scan_failed { log(.Some(id.clone()), 30, "uv cache scan failed")? }
+    if s.burners.is_empty() { return Finish {} }
+    let messages: Vec<str> = []
+    for p in s.burners {
+        let warning = "pid ${p.pid} (${p.args}): ${p.cpu_s} CPU seconds over ${p.age_s}s"
+        log(.Some(id.clone()), 30, "sustained cpu burn: $warning")?
+        messages.push(warning)
+    }
+    let resource = "{\"prefect.resource.id\":${json("diagnostics.host.${s.hostname}")},\"prefect.resource.name\":${json(s.hostname)}}"
+    Report.enqueue(.Event("{\"id\":\"${uuid()?}\",\"occurred\":\"${now()}\",\"event\":\"diagnostics.sustained-burn\",\"resource\":$resource,\"related\":[],\"payload\":{\"burners\":${json(s.burners)}}}"))?
+    Finish { name: "Degraded", message: std.text.join(messages, "; ") }
+}
+
+fn workflow(name: str, params: std.json.Value, home: str) -> Finish needs { std.sys.Host, Api, Report } fails { Problem } {
+    if name == "backup-freshness" {
+        for (key, path) in [("state_dir", "$home/.local/state/prefect-home"), ("dr_config", "$home/.config/prefect-dr/heavypad.toml")] {
+            if (try params.get(key)) is .Ok(value) && value.as_str() != .Some(path.clone()) { fail problem("unsupported backup path") }
+        }
+        backup_freshness(home)?
+        return Finish {}
+    }
+    if name != "diagnostics" && name != "canary" { fail problem("unknown workflow") }
+    let scan = (params.get("scan_cache_size") ?? .Bool(false)).as_bool() ?? fail problem("invalid scan flag")
+    let timeout = match (try params.get("cache_scan_timeout")) {
+        .Ok(v) => v.as_u64() ?? fail problem("invalid scan timeout"),
+        .Err(_) => 120,
+    }
+    if timeout == 0 || timeout > 180 { fail problem("cache timeout outside worker limits") }
+    let sample = task("sample-host", .None, { _ => try sample_host(home, scan, timeout) })?
+    if name == "canary" {
+        let _ = task("verify-sample", .Some(sample.producer.clone()), { _ => try verify(sample.value) })?
+        return Finish {}
+    }
+    let artifact = task("publish-host-diagnostics", .Some(sample.producer.clone()), { id => try publish(sample.value, id) })?
+    artifact.value
+}
+
+fn verify(s: Sample) fails { Problem } {
+    if s.rows.is_empty() { fail problem("no metrics") }
+}
+
+fn inspect_host(home: str) needs { std.sys.Host } fails { Problem } {
+    let s = sample_host(home, false, 120)?
+    let errors = problems(scan_backups(home)?, std.sys.Clock.wall())?
+    std.sys.Stdio.eprintln("{\"rows\":${json(s.rows)},\"issues\":${json(errors)},\"burners\":${json(s.burners)}}")
+}
