@@ -27,22 +27,30 @@ One control connection negotiates worker.hello.v1, heartbeats and pool
 snapshots over WebSocket. Disconnects use HTTP heartbeats and a pool read
 until reconnection. Slots query the default queue via HTTP with ten seconds
 of lookahead. Slots wait on the first positive capacity snapshot before polling.
-Each claim carries the pool ID from discovery and the refreshed run and local
-route configuration into launch. The worker still rechecks for cancellation
-after Submitting. A paused pool closes admission.
-Native and approved process routes can prepare early. The worker proposes
-Pending, journals the claim, and proposes Submitting before spawn. Submitting
-carries the scheduled time for the current attempt so the server can delay
-Running. Only the legacy executor waits until the deadline to spawn.
-The service uses one slot. BLOOD_SLOTS accepts 1–8, subject to the pool limit.
-A local lock serializes claims. After Pending is accepted, each slot journals
-its UUID, starts an isolated group and records the PID. Native jobs have a
-300-second budget. Process routes configure their own limit. Worker start,
-stop, submission and execution events are distinct from task state events.
-Cancellation stops that group. systemd stops the whole cgroup on restart.
-The next poll reconciles a saved nonterminal run without repeating its effects.
-Keep one service instance and drain all slots before reducing their count. An ambiguous Pending
-response or a crash between acceptance and journaling needs operator inspection.
+The worker checks for a missing deployment before Pending. This avoids
+repeatedly picking up orphaned retries, as in [Prefect issue 16213](https://github.com/PrefectHQ/prefect/issues/16213).
+After admission it applies worker and pool labels, proposes Submitting with
+the scheduled time and reads the deployment again. An edit during admission
+must reach the child. The final run read checks the claim, routing and latest
+job overrides before spawning. Changes after that read can still race spawn.
+The worker sends launch logs asynchronously and records the PID on the run.
+
+The service uses one slot. BLOOD_SLOTS accepts 1–8, subject to pool capacity.
+A local lock serializes claims. Native jobs have a 300-second budget and
+process routes configure their own limit. The worker checks cancellation
+every three seconds and stops the process group. Python hooks, ad hoc bundles,
+arbitrary templates and multi-host pool admission remain outside this scope.
+
+Each slot atomically saves its transition IDs before proposing Pending and
+marks the receipt accepted before launch. Only the owning submission can
+reconcile Pending. After restart systemd has reaped the service cgroup.
+The worker checks the attempt count before reconciling Running or Cancelling.
+Recovery preserves terminal states and scheduled retries. It records a crash
+for interrupted owned work and never reruns effects from the journal.
+This assumes a single service instance and intact local storage. An unreadable
+journal closes its slot for inspection. Drain all slots before upgrading,
+rolling back or reducing their count. Older versions store only a UUID and
+cannot exchange live receipts with this version.
 
 The child proposes Running and terminal flow states over HTTP. Plain Blood
 functions return typed values. A task boundary attaches an ID to a value so
@@ -126,6 +134,34 @@ and a manual Blood canary. These are the main capabilities to add by workload.
 * atproto-docs, atevals-daily, pub-search-atlas, pub-search-snapshot and bisk-snapshot
   need pinned builds or artifact delivery. Retain paused schedules.
 * Leave the original canary and externally managed timeline with their owners.
+
+## Process worker parity
+
+On HeavyPad run `bash checks/parity/run.sh` from this package with the
+Blood build tools, Docker and cached dependencies available. The script
+builds a private copy pointed at loopback, runs the Blood tests and starts a
+disposable Zig instance using a cached image. Ports 24848 and 24850–24853
+must be free. REFERENCE selects the installed Prefect worker CLI, DRIVER
+selects a Python interpreter with aiohttp, and GATE_IMAGE selects the cached
+server image. The job itself uses the cached uv environment offline.
+The script prints the temporary evidence directory. See results.jsonl for
+each state history, PID, local output, labels, logs, task records, traffic
+counts, child CPU seconds and sampled parent RSS. CPU includes worker startup,
+the launcher and reaped descendants. Use the same host and versions for comparisons.
+
+The paired tests run the same process configuration on both workers.
+The meter injects a missing deployment response, a real deployment edit and
+a competing proposal at deterministic boundaries. Capacity tests occupy a
+real deployment slot with each collision strategy. Additional Blood-only
+faults cover interrupted admission, late deletion, cancellation during
+submission and simulated service restarts before and during execution.
+The harness models cgroup teardown by stopping test groups and detached
+engines identified by the exact trial path and flow run ID via Linux pidfds.
+It records leftover processes before cleanup and fails if Blood leaves any.
+Run a subset by passing case names, for example
+`bash checks/parity/run.sh edit compete restart-running`.
+Treat traffic as a coverage diagnostic. Different log batches, authentication
+and pool initialization costs preclude using request counts as a speed metric.
 
 ## Measurement
 

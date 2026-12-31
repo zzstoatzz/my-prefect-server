@@ -96,15 +96,18 @@ fn process_job(policy: ProcessRoute, id: str, run: std.json.Value, deployment: s
     Job { command: cmd, stream_output: stream, scratch }
 }
 
-fn prepare(claimed: Claim) -> Job needs { Api, std.sys.Env, std.sys.Fs, std.sys.Random } fails { Problem } {
+fn prepare(claimed: Claim, run: std.json.Value, deployment: std.json.Value) -> Job needs { Api, std.sys.Env, std.sys.Fs, std.sys.Random } fails { Problem } {
     let id = claimed.id
     let name = claimed.name
+    let dep = checked(field(run, "deployment_id")?)?
+    if field(deployment, "id")? != dep || field(deployment, "flow_id")? != field(run, "flow_id")? ||
+        field(deployment, "work_pool_name")? != pool()? || field(deployment, "work_queue_id")? != field(run, "work_queue_id")? {
+        fail problem("deployment changed queue or flow during submission")
+    }
     if name == "process" {
-        let run = claimed.run
-        let dep = checked(field(run, "deployment_id")?)?
         let policy = claimed.policies.get(dep) catch { _ => fail problem("missing process route") }
         let route = std.json.decode<ProcessRoute>(policy.encode()) catch { _ => fail problem("invalid process route") }
-        return process_job(route, id, run, Api.get("/deployments/$dep")?)?
+        return process_job(route, id, run, deployment)?
     }
     let external = name == "external"
     let key = if external { "BLOOD_EXECUTOR" } else { "BLOOD_BIN" }

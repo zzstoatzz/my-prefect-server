@@ -6,18 +6,25 @@ fn pool() -> str needs { std.sys.Env } fails { Problem } {
     name
 }
 
-fn recover(id: str) needs { Api, std.sys.Clock } fails { Problem } {
-    let status = state(Api.get("/flow_runs/$id")?)?
-    if status == "CANCELLING" {
-        transition(id, "CANCELLED", "Cancelled", "Process stopped")?
-    } else if status == "PENDING" || status == "RUNNING" {
-        transition(id, "CRASHED", "Crashed", "Process exited without delivering terminal state")?
-    }
-}
-
-fn launch(claimed: Claim) -> Outcome needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Random, Api } fails { Problem } {
+fn launch(claimed: Claim) -> Outcome needs { Report, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Random, Api } fails { Problem } {
     let id = claimed.id
-    let job = prepare(claimed)?
+    let labels = "{\"prefect.worker.name\":\"blood-heavypad\",\"prefect.worker.type\":\"blood\",\"prefect.work-pool.name\":${json(pool()?)},\"prefect.work-pool.id\":${json(claimed.pool_id)}}"
+    Api.labels(id, labels)?
+    worker_log(id, 20, "Submitting flow run to infrastructure")?
+    let payload = admission_state("Submitting", claimed.due, claimed.receipt.submitting)
+    propose(id, "PENDING", payload)?
+    // Refresh configuration after admission. Read the run last so a cancellation
+    // or changed override during the deployment fetch is visible before spawn.
+    let deployment = Api.get("/deployments/${claimed.deployment}") catch { e => {
+        if e.missing { deleted(id, claimed.deployment)? }
+        fail e
+    } }
+    let run = Api.get("/flow_runs/$id")?
+    if state(run)? != "PENDING" || marker(run)? != claimed.receipt.submitting ||
+        field(run, "deployment_id")? != claimed.deployment || field(run, "work_queue_id")? != claimed.queue {
+        fail problem("submission no longer current")
+    }
+    let job = prepare(claimed, run, deployment)?
     if !job.scratch.is_empty() {
         std.sys.Fs.create_dir_mode(job.scratch, 448) catch { _ => fail problem("cannot create scratch directory") }
     }
@@ -25,14 +32,13 @@ fn launch(claimed: Claim) -> Outcome needs { std.sys.Clock, std.sys.Env, std.sys
     let options = std.sys.SpawnOptions.piped()
     options.stdout = if job.stream_output { .Inherit } else { .Null }
     options.stderr = if job.stream_output { .Inherit } else { .Null }
-    // Like BaseWorker, Submitting is advisory. A cancellation during setup
-    // must still stop the spawn, even when the proposal was aborted.
-    propose(id, "PENDING", submitting(claimed.due)) catch { e => std.sys.Stdio.eprintln(e.message) }
-    if state(Api.get("/flow_runs/$id")?)? != "PENDING" { fail problem("claim no longer pending") }
     let child = std.sys.spawn_io(job.command, options) catch { _ => fail problem("spawn failed") }
     child.close_stdin()
     let pid = child.pid()
     Api.publish_pid(id, pid) catch { e => std.sys.Stdio.eprintln(e.message) }
+    worker_log(id, 20, "Submitted flow run to process $pid") catch { e => std.sys.Stdio.eprintln(e.message) }
+    // Publish launch logs while the child runs. Never abandon a live child on backpressure.
+    Report.enqueue(.FlushLogs) catch { e => std.sys.Stdio.eprintln(e.message) }
     loop {
         let exit = child.wait_within(3_000_000_000) catch { _ => {
             child.abort()
@@ -51,18 +57,15 @@ fn launch(claimed: Claim) -> Outcome needs { std.sys.Clock, std.sys.Env, std.sys
             let status = state(run) ?? ""
             if status == "CANCELLING" || status == "CANCELLED" {
                 child.abort()
+                if status == "CANCELLING" {
+                    if (try transition(id, "CANCELLED", "Cancelled", "Process stopped")) is .Ok {
+                        cancellation_event(run, deployment) catch { e => std.sys.Stdio.eprintln(e.message) }
+                    }
+                }
                 return Outcome { pid, code: -1 }
             }
         }
     }
-}
-
-// A single systemd service owns this file. Its cgroup is reaped before restart.
-fn reconcile(path: str) needs { std.sys.Fs, std.sys.Clock, Api } fails { Problem } {
-    if !(std.sys.Fs.exists(path) catch { _ => fail problem("cannot inspect active run") }) { return }
-    let saved = std.sys.Fs.read_text(path) catch { _ => fail problem("cannot read active run") }
-    recover(checked(saved)?)?
-    std.sys.Fs.remove(path) catch { _ => fail problem("cannot clear active run") }
 }
 
 struct Claim {
@@ -70,7 +73,9 @@ struct Claim {
     name: str
     due: str
     pool_id: str
-    run: std.json.Value
+    deployment: str
+    queue: str
+    receipt: Receipt
     policies: std.json.Value
 }
 
@@ -79,7 +84,7 @@ fn scheduled_for(run: std.json.Value) -> str fails { Problem } {
     field(run, "next_scheduled_start_time") catch { _ => field(run, "expected_start_time")? }
 }
 
-fn claim(path: str, index: u64, mut delay: std.time.Duration) -> Option<Claim> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, Api, Admission } fails { Problem } {
+fn claim(path: str, index: u64, mut delay: std.time.Duration) -> Option<Claim> needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, Api, Admission } fails { Problem } {
     if !Admission.allowed(index) { return .None }
     if !Admission.enter() { delay = std.time.millis(100); return .None }
     defer Admission.leave()
@@ -108,13 +113,26 @@ fn claim(path: str, index: u64, mut delay: std.time.Duration) -> Option<Claim> n
             continue
         }
         if !Admission.allowed(index) { return .None }
-        transition(id, "PENDING", "Pending", "")?
-        std.sys.Fs.write_atomic(path, std.bytes.of_str(id)) catch { _ => {
-            recover(id)?
-            fail problem("cannot persist active run")
+        let queue = field(fresh, "work_queue_id")?
+        let before = Api.get("/deployments/$deployment") catch { e => {
+            if !e.missing { fail e }
+            deleted(id, deployment)?
+            admission_log(id, 30, "Deployment $deployment no longer exists, cancelled run.")
+            continue
         } }
+        if field(before, "work_queue_id")? != queue || field(before, "work_pool_name")? != pool()? ||
+            field(before, "flow_id")? != field(fresh, "flow_id")? || !Admission.allowed(index) { continue }
+        let receipt = Receipt { id: id.clone(), pending: uuid()?, submitting: uuid()?, previous_runs: attempt_count(fresh)? }
+        save(path, receipt)?
+        propose(id, "PENDING", admission_state("Pending", scheduled, receipt.pending)) catch { e => {
+            reconcile(path)?
+            admission_log(id, 30, "Submission stopped: ${e.message}")
+            fail e
+        } }
+        receipt.accepted = true
+        save(path, receipt)?
         std.sys.Stdio.eprintln("Claimed $name $id")
-        return .Some(Claim { id, name, due: scheduled, pool_id, run: fresh, policies })
+        return .Some(Claim { id, name, due: scheduled, pool_id, deployment, queue, receipt, policies })
     }
     .None
 }
@@ -129,9 +147,13 @@ fn run_claim(job: Claim, token: str)
             let submitted = (try worker_event("submitted-flow-run", pool_id, .Some(job.id.clone()), .None, .None)).ok()
             match (try launch(job)) {
                 .Ok(exit) => {
+                    let _ = (try worker_log(job.id, if exit.code == 0 { 20 } else { 40 }, "Process ${exit.pid} exited with code ${exit.code}")).ok()
                     let _ = (try worker_event("executed-flow-run", pool_id, .Some(job.id.clone()), submitted, .Some(exit))).ok()
                 }
-                .Err(e) => std.sys.Stdio.eprintln(e.message),
+                .Err(e) => {
+                    std.sys.Stdio.eprintln(e.message)
+                    let _ = (try worker_log(job.id, 40, e.message)).ok()
+                },
             }
             Report.close()
             if reporting.join_ok() is .Err(e) { std.sys.Stdio.eprintln(e.message) }
@@ -179,9 +201,25 @@ priv fn supervise(name: str, token: str, path: str, count: u64)
 
 test "Submitting preserves the retry deadline for the Running gate" {
     let run = parse(r#"{"expected_start_time":"first","next_scheduled_start_time":"retry"}"#)?
-    let proposal = parse(submitting(scheduled_for(run)?))?
+    let proposal = parse(admission_state("Submitting", scheduled_for(run)?, "test"))?
     assert field(proposal, "name")? == "Submitting"
     assert field(proposal, "type")? == "PENDING"
     assert field(proposal.get("state_details") ?? .Null, "scheduled_time")? == "retry"
     assert scheduled_for(parse(r#"{"expected_start_time":"first","next_scheduled_start_time":null}"#)?)? == "first"
+}
+
+
+fn deleted(id: str, deployment: str) needs { Api, std.sys.Clock } fails { Problem } {
+    transition(id, "CANCELLED", "Cancelled", "Deployment $deployment no longer exists, cancelled run.")?
+}
+
+fn worker_log(id: str, level: i64, message: str) needs { Report, std.sys.Clock } fails { Problem } {
+    let entry = Log { name: "prefect.flow_runs.worker", flow_run_id: id.clone(), task_run_id: .None, level, timestamp: now(), message: message.clone() }
+    Report.enqueue(.Line(json(entry)))?
+}
+
+
+fn admission_log(id: str, level: i64, message: str) needs { Api, std.sys.Clock, std.sys.Stdio } {
+    let entry = Log { name: "prefect.flow_runs.worker", flow_run_id: id.clone(), task_run_id: .None, level, timestamp: now(), message: message.clone() }
+    let _ = Api.post("/logs/", "[${json(entry)}]") catch { e => { std.sys.Stdio.eprintln(e.message); return } }
 }

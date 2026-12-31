@@ -45,3 +45,31 @@ test "worker events carry the actual process identifier and predecessor" {
         assert line.contains("\"prefect.infrastructure.identifier\":\"42\"")
     }
 }
+
+fn cancellation_event(run: std.json.Value, deployment: std.json.Value)
+    needs { Api, Report, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let related: Vec<str> = []
+    let flow_id = checked(field(run, "flow_id")?)?
+    let flow = Api.get("/flows/$flow_id") ?? std.json.Value.Null
+    for (role, record) in [("deployment", deployment.clone()), ("flow", flow), ("flow-run", run.clone())] {
+        if record.is_null() { continue }
+        let key = checked(field(record, "id")?)?
+        let name = field(record, "name") ?? key.clone()
+        related.push("{\"prefect.resource.id\":\"prefect.$role.$key\",\"prefect.resource.role\":\"$role\",\"prefect.resource.name\":${json(name)}}")
+    }
+    for record in [deployment.clone(), run.clone()] {
+        let tags = record.get("tags") ?? .Null
+        if tags.is_array() {
+            for i in 0..tags.len() {
+                let tag = tags.at(i) ?? .Null
+                if tag.as_str() is .Some(value) {
+                    let key = "prefect.tag.$value"
+                    let resource = "{\"prefect.resource.id\":${json(key)},\"prefect.resource.role\":\"tag\"}"
+                    if !related.contains(resource) { related.push(resource.clone()) }
+                }
+            }
+        }
+    }
+    let who = r#"{"prefect.resource.id":"prefect.runner.blood-heavypad","prefect.resource.name":"blood-heavypad"}"#
+    Report.enqueue(.Event("{\"id\":\"${uuid()?}\",\"occurred\":\"${now()}\",\"event\":\"prefect.runner.cancelled-flow-run\",\"resource\":$who,\"related\":[${std.text.join(related, ",")}],\"payload\":{}}"))?
+}

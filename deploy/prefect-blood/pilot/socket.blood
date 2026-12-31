@@ -47,6 +47,7 @@ fn stream(token: str, mut events: Vec<str>, mut lines: Vec<str>) needs { Report,
                 events.push(text.clone())
                 send(mut socket, text)?
             }
+            .FlushLogs => flush(mut lines)?,
             .Line(text) => lines.push(text.clone()),
         }
         if events.len() >= 32 {

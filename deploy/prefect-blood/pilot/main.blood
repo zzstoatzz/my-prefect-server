@@ -6,8 +6,8 @@ fn transition(id: str, kind: str, name: str, message: str) needs { Api, std.sys.
     propose(id, kind, state_json(kind, name, message))?
 }
 
-fn submitting(due: str) -> str {
-    "{\"type\":\"PENDING\",\"name\":\"Submitting\",\"state_details\":{\"scheduled_time\":${json(due)}}}"
+fn admission_state(name: str, due: str, token: str) -> str {
+    "{\"type\":\"PENDING\",\"name\":${json(name)},\"state_details\":{\"transition_id\":${json(token)},\"scheduled_time\":${json(due)}}}"
 }
 
 fn propose(id: str, kind: str, payload: str) needs { Api, std.sys.Clock } fails { Problem } {
@@ -89,7 +89,7 @@ pub fn main() -> u8 {
         }
         let auth = secret() catch { e => { std.sys.Stdio.eprintln(e.message); return 1 } }
         provide { Live(basic(auth)) } {
-            start(args, auth) catch { Problem { message } => { std.sys.Stdio.eprintln(message); return 1 } }
+            start(args, auth) catch { Problem { message, .. } => { std.sys.Stdio.eprintln(message); return 1 } }
             0
         }
     }
