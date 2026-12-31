@@ -17,7 +17,7 @@ layer Ledger(run: str, history: str): Api needs { std.sys.Stdio } {
     fn publish_pid(id: str, pid: u32) fails { Problem } { fail problem("unexpected PID") }
 }
 
-fn probe(args: Vec<str>) needs { std.sys.Host, Api } fails { Problem } {
+fn recovery_probe(args: Vec<str>) needs { std.sys.Host, Api } fails { Problem } {
     let receipt = std.json.decode<Receipt>(args[0]) catch { _ => fail problem("bad receipt") }
     save("receipt", receipt)?
     reconcile("receipt")?
@@ -29,7 +29,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
         provide { Ledger(args[1],args[2]) } {
-            probe(args) catch { e => { std.sys.Stdio.eprintln(e.message); return 1 } }
+            recovery_probe(args) catch { e => { std.sys.Stdio.eprintln(e.message); return 1 } }
             0
         }
     }

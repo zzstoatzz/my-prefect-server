@@ -1,12 +1,12 @@
 # operating the Blood worker
 
 The existing Zig API owns schedules, admission, flow state and the UI.
-Each flow's typed defaults in pilot/definitions.blood supply both run
-parameters and its UI schema. Steps return typed values and after records
-their dependency automatically. Context attaches log lines and artifacts
+The [flow definitions](pilot/definitions.blood) use typed defaults for
+both run parameters and the UI schema. Steps return typed values and
+`after` records their dependency automatically. Context attaches log lines and artifacts
 to the current task. The compiled worker also supplies the CLI.
 
-* `worker schema diagnostics` and `worker schema backup-freshness` work offline.
+* `worker schema NAME` works offline for diagnostics, backup-freshness and fleet-health.
 * `worker plan VERSION POLICY_JSON` resolves an existing HeavyPad deployment
   and prints its proposed registration. `worker register VERSION POLICY_JSON`
   upserts that deployment by name and flow ID. Both refuse paused deployments. The [fleet handoff](FLEET.md) is the only cross-pool exception. These commands target the local Zig API on HeavyPad.
@@ -107,14 +107,16 @@ allows room for the Python supervisor and engine and is not reserved RAM.
   and the host-diagnostics artifact. Diagnostics observes the original process
   worker cgroup and omits command arguments. Backup paths are pinned to the
   installed defaults. Cache scans accept 1–180 seconds.
-* To revert, pause blood-home, drain in-flight work, restore flows/diagnostics.py,
-  flows/backup_freshness.py and both original Python deployment blocks from
-  316c192. Remove the corresponding blood_deployments policies. If reverting
-  both, revert the native registration bridge in the source and installed
-  registration script too. Push both mirrors and wait for green registration.
-  Check the same IDs, schedules and next runs on heavypad-pool before
-  disabling prefect-blood.service. Reconcile outstanding old-queue runs
-  individually. Never create a second schedule or blindly replay an effect.
+* For a binary rollback, drain the service, verify that no receipt remains,
+  and restore the prior release with its matching unit, routes and probes.
+  Verify that it supports every assigned deployment first.
+* To return deployments to the Python pool, follow the [fleet](FLEET.md)
+  and [MCP](#python-process-route) instructions separately. The old
+  diagnostics and backup definitions and Python manifest blocks are
+  in 316c192. Remove only the corresponding native policies when restoring
+  those definitions. Keep the native registration bridge and worker while
+  any deployment still uses them. Check the same IDs, schedules and queue
+  assignments after registration. Never replay effects blindly.
 
 ## Remaining coverage
 

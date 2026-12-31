@@ -29,3 +29,24 @@ On the trusted host with the worker environment, `./worker preview-fleet` makes 
 The [manifest](../../prefect.heavypad.yaml) owns one active schedule and a one-run limit with CANCEL_NEW. [Registration](pilot/register.blood) accepts the previous Python owner only for the matching deployment ID, flow ID, entrypoint and pool. Register between sweeps and check the queue IDs of outstanding runs. Never run a second alert publisher.
 
 To roll back, drain the deployment, restore its Python manifest entry and matching flow modules from cf18426e, remove its Blood policy and ship through the same green-main registration path. Keep the previous worker and its sources together. Verify the original ID, cron and queued runs on heavypad-pool. Do not replay completed sweeps.
+
+## handoff notes
+
+On December 31, 2026 the read-only preview matched all 75 Markdown table
+lines by label and status in the [reference sweep](https://prefect-server.waow.tech/runs/flow-run/c544362a-f69d-48bb-b400-92d119b82047).
+That comparison includes headers and separators. It excludes changing
+measurements such as sequence numbers and memory readings.
+
+Both fixture sweeps produced nine tasks on isolated Zig v0.0.35. A transient
+inventory error recovered under the same task ID. With the inventory still
+broken after three retries, the run failed and kept the partial report.
+Both recorded an unhealthy event with the correct run link. Only the first
+recorded the ZDS notice. No real alert destination was attached.
+
+The [last Python sweep](https://prefect-server.waow.tech/runs/flow-run/078a6bab-001a-4a5d-9e1a-babee254df61)
+completed before [the release](https://github.com/zzstoatzz/my-prefect-server/commit/ecd88952582d5687d7b1425e69c21516f5266009).
+After [CI](https://tangled.org/zzstoatzz.io/my-prefect-server/pipelines/3n5yqielog622/workflow/check.yml),
+HeavyPad registered the same deployment ID on blood-home. All five upcoming
+starts were distinct and used the new queue. The previous pull steps and
+Python launch command were empty. The worker now uses the local immutable
+release, including the probe environment, for each run.
