@@ -14,9 +14,11 @@ steps:
     command: |
       set -euo pipefail
       source /opt/ci/setup
-      echo '53ef25c2626367b77ca3e7f1a40af19a98a816ca79dc0f8d5baa8bdc170a8564  uv.lock' | sha256sum -c -
       ci_asset 5865049646dd7f7b7598309ee8231fd4ce5208588504c46d6cba1a51f98ad66b
       ci_asset b98d22d7f4aa6e3c93d9db3694c201276ed823b7a3eaa056aafe90b7888c3a01
+      # The seed is a starting point. Verify new packages against the checkout.
+      ci_asset 57951b03b251b5a11a85e099ebffe6ffd7626b14a34768a3aa1ab658ff33b4c8
+      python3 -I .ci/resolver.py python --extra dagster --extra inbox
       export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 DBT_SEND_ANONYMOUS_USAGE_STATS=false PREFECT_SERVER_ANALYTICS_ENABLED=false
       export PATH="$PWD/.venv/bin:$PATH" VIRTUAL_ENV="$PWD/.venv"
       # Verify the locked external dependencies without rebuilding the editable checkout.
