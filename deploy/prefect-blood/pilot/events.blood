@@ -144,3 +144,14 @@ test "failure has one chain, stable producer and correlated task log" {
         assert logs == 2
     }
 }
+
+/// Task authors receive ordinary values. The client carries provenance.
+fn step<T>(name: str, work: () -> Result<T, Problem>) -> Output<T>
+    needs { Report, std.sys.Clock, std.sys.Random } fails { Problem } {
+    task(name, .None, { _ => work() })?
+}
+
+fn after<A, B>(source: Output<A>, name: str, work: (A, Context) -> Result<B, Problem>) -> Output<B>
+    needs { Report, std.sys.Clock, std.sys.Random } fails { Problem } {
+    task(name, .Some(source.producer.clone()), { id => work(source.value, Context { id: id.clone() }) })?
+}

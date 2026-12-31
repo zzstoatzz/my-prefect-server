@@ -8,6 +8,24 @@ pull:
   - prefect.deployments.steps.set_working_directory:
       directory: flow-source
 
+# The Blood CLI supplies entrypoints and OpenAPI schemas from its typed flows.
+# Only the Python list below is consumed by prefect deploy --all.
+blood_deployments:
+  - name: diagnostics
+    tags: [watch, heavypad]
+    parameters: {}
+    schedules:
+      - schedule: {cron: '37 * * * *', timezone: UTC}
+        active: true
+  - name: backup-freshness
+    tags: [watch, heavypad]
+    parameters: {}
+    concurrency_limit: 1
+    concurrency_options: {collision_strategy: CANCEL_NEW}
+    schedules:
+      - schedule: {cron: '5 7 * * *', timezone: UTC}
+        active: true
+
 deployments:
   - name: phone-presence
     tags: [home, heavypad]
@@ -433,19 +451,6 @@ deployments:
         timezone: UTC
         active: true
 
-  - name: diagnostics
-    entrypoint: flows/diagnostics.py:diagnostics
-    tags: [watch, heavypad]
-    pull: []
-    work_pool:
-      name: blood-home
-    parameters:
-      scan_cache_size: false
-    schedules:
-      - cron: '37 * * * *'
-        timezone: UTC
-        active: true
-
   - name: canary
     entrypoint: flows/prefect_home_canary.py:prefect_home_canary
     tags: [heavypad]
@@ -459,20 +464,6 @@ deployments:
           MPS_PIN: "{{ $MPS_PIN }}"
           PREFECT_LOCAL_STORAGE_PATH: /home/stoat/.local/share/prefect-home/results
     schedules: []
-
-  - name: backup-freshness
-    entrypoint: flows/backup_freshness.py:backup_freshness
-    tags: [watch, heavypad]
-    pull: []
-    work_pool:
-      name: blood-home
-    concurrency_limit:
-      limit: 1
-      collision_strategy: CANCEL_NEW
-    schedules:
-      - cron: '5 7 * * *'
-        timezone: UTC
-        active: true
 
   - name: energy-report
     entrypoint: flows/energy_report.py:energy_report

@@ -85,6 +85,37 @@ def validate_deployments(config: dict, *, root: Path, release_pin: str | None = 
     if release_pin is not None and not re.fullmatch(r"@[0-9a-f]{40}", release_pin):
         errors.append("release: MPS_PIN must be @ followed by a full 40-character commit SHA")
     seen = set()
+    native = config.get("blood_deployments", [])
+    if not isinstance(native, list):
+        return ["blood_deployments must be a list"], []
+    for dep in native:
+        if not isinstance(dep, dict) or not isinstance(dep.get("name"), str):
+            errors.append("invalid Blood deployment")
+            continue
+        name = dep["name"]
+        if name in seen:
+            errors.append(f"{name}: duplicate Blood deployment")
+        seen.add(name)
+        if dep.keys() - {
+            "name",
+            "tags",
+            "parameters",
+            "schedules",
+            "concurrency_limit",
+            "concurrency_options",
+        }:
+            errors.append(f"{name}: unexpected Blood policy field")
+        schedules = dep.get("schedules")
+        if (
+            not isinstance(schedules, list)
+            or len(schedules) != 1
+            or not isinstance(schedules[0], dict)
+            or not isinstance(schedules[0].get("schedule"), dict)
+            or not isinstance(schedules[0].get("active"), bool)
+        ):
+            errors.append(f"{name}: expected a single explicit Blood schedule")
+        if not isinstance(dep.get("parameters"), dict):
+            errors.append(f"{name}: Blood parameters must be a mapping")
     for dep in config["deployments"]:
         if not isinstance(dep, dict) or not isinstance(dep.get("name"), str):
             errors.append("config: each deployment needs a name")

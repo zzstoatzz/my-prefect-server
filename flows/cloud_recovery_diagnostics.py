@@ -1,35 +1,7 @@
-"""diagnostic flow — liveness canary plus host resource telemetry.
+"""Manual diagnostics for the managed Cloud recovery drill.
 
-Originally just printed system info to prove the worker pulls code and
-executes. Still does that, so it keeps working as a canary.
-
-It now also samples host resources, because the home box (heavypad) is
-load-bearing for spindle CI, the process worker, and several containers,
-and nothing was recording whether it trends toward trouble.
-
-Everything here is stdlib and read-only. No new dependency, because every
-dep is installed from git on each flow run — the exact cost this flow
-exists to measure.
-
-Two metrics deserve a note, since both look alarming and are not:
-
-  - The worker cgroup's memory.current reads ~9G while its processes hold
-    under 1G. The rest is reclaimable page cache and dentry/inode slab,
-    charged here only because the worker's children touched those files
-    first. Read `anon` for real usage; `file` and `slab` are the kernel's.
-  - memory.events `high` climbs into the hundreds of thousands. That counts
-    cache trimming against MemoryHigh, not starvation. `oom_kill` is the
-    number that matters.
-
-It also attributes CPU to processes and goes `Completed(name="Degraded")`
-plus a `diagnostics.sustained-burn` event when something outside the
-prefect workload has held a core for hours — a forgotten simulator once ran
-two days at 100% before anyone noticed, because host graphs can say "hot"
-but not "who".
-
-`scan_cache_size` defaults to False on purpose: the uv cache is tens of GB
-and walking it takes minutes while evicting the dentry cache — a probe that
-degrades the thing it measures. Enable it on an infrequent schedule only.
+The HeavyPad deployment runs Blood and gets its form from the worker.
+This module must remain standalone for the recovery image.
 """
 
 import datetime

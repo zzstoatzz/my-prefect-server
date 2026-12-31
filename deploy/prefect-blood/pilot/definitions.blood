@@ -1,0 +1,54 @@
+namespace pilot
+
+@derive(std.Json)
+struct Diagnostics {
+    scan_cache_size: bool = false
+    cache_scan_timeout: u64 = 120
+}
+
+@derive(std.Json)
+struct BackupFreshness {
+    state_dir: str = "/home/stoat/.local/state/prefect-home"
+    dr_config: str = "/home/stoat/.config/prefect-dr/heavypad.toml"
+}
+
+fn diagnostics(home: str, options: Diagnostics, canary: bool) -> Finish
+    needs { std.sys.Host, Api, Report } fails { Problem } {
+    let sample = step("sample-host", { => try sample_host(home, options.scan_cache_size, options.cache_scan_timeout) })?
+    if canary {
+        let _ = after(sample, "verify-sample", { value, _ => try verify(value) })?
+        return Finish {}
+    }
+    after(sample, "publish-host-diagnostics", { value, ctx => try publish(value, ctx) })?.value
+}
+
+fn check_receipts(files: Backups, ctx: Context) -> Finish needs { Report, std.sys.Clock } fails { Problem } {
+    assess_backups(files, std.sys.Clock.wall())?
+    ctx.info("Local, R2, restore-verified and host state backups are fresh")?
+    Finish {}
+}
+
+fn backup_freshness(home: str, options: BackupFreshness) -> Finish needs { std.sys.Host, Report } fails { Problem } {
+    let receipts = step("read-backup-receipts", { => try scan_backups(home, options) })?
+    after(receipts, "check-freshness", { files, ctx => try check_receipts(files, ctx) })?.value
+}
+
+fn diagnostics_form() -> Form<Diagnostics> { Form { defaults: Diagnostics {} } }
+fn backup_form() -> Form<BackupFreshness> { Form { defaults: BackupFreshness {} } }
+
+fn workflow(name: str, params: std.json.Value, home: str) -> Finish needs { std.sys.Host, Api, Report } fails { Problem } {
+    match name {
+        "diagnostics" => diagnostics(home, bind(diagnostics_form(), params)?, false)?,
+        "canary" => diagnostics(home, Diagnostics {}, true)?,
+        "backup-freshness" => backup_freshness(home, bind(backup_form(), params)?)?,
+        _ => fail problem("unknown workflow"),
+    }
+}
+
+fn form_schema(name: str) -> str fails { Problem } {
+    match name {
+        "diagnostics" => schema(diagnostics_form())?,
+        "backup-freshness" => schema(backup_form())?,
+        _ => fail problem("unknown workflow"),
+    }
+}

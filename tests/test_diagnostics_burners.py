@@ -5,7 +5,7 @@ regression for the simulator incident: a load generator ran two days at
 just as importantly, what must never flag (the prefect workload itself).
 """
 
-from flows.diagnostics import parse_ps, sustained_burners
+from flows.cloud_recovery_diagnostics import parse_ps, sustained_burners
 
 PS_OUTPUT = """\
  458333  180000  175500  0.4 /home/stoat/.cache/go-build/40/…/simulator serve --reset --accounts=100

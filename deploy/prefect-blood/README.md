@@ -1,8 +1,24 @@
 # HeavyPad Blood worker
 
 The existing Zig API owns schedules, admission, flow state and the UI.
-The two Python entrypoints in prefect.heavypad.yaml still supply registration
-metadata and parameter schemas. The worker uses a local deployment-ID allowlist.
+Each flow's typed defaults in pilot/definitions.blood supply both run
+parameters and its UI schema. Steps return typed values and after records
+their dependency automatically. Context attaches log lines and artifacts
+to the current task. The compiled worker also supplies the CLI.
+
+* `worker schema diagnostics` and `worker schema backup-freshness` work offline.
+* `worker plan VERSION POLICY_JSON` resolves an existing HeavyPad deployment
+  and prints its proposed registration. `worker register VERSION POLICY_JSON`
+  upserts that deployment by name and flow ID. Both refuse paused or foreign
+  deployments. These commands target the local Zig API on HeavyPad.
+* The trusted host passes each blood_deployments policy from prefect.heavypad.yaml
+  through scripts/register_blood.py after green CI. This bridge checks the installed
+  source pin and translates YAML to JSON. It imports no flow or Prefect SDK.
+  Native registration currently requires preprovisioned IDs in the service unit.
+  New field kinds need explicit schema and binding rules in pilot/schema.blood.
+  The separate Cloud recovery rehearsal retains a standalone Python probe.
+
+The worker uses a local deployment-ID allowlist.
 It never checks out flow code, interprets job variables or executes a command
 from a run. The scheduled path needs no Python runtime.
 
@@ -46,9 +62,11 @@ the installed unit.
   and the host-diagnostics artifact. Diagnostics observes the original process
   worker cgroup and omits command arguments. Backup paths are pinned to the
   installed defaults. Cache scans accept 1–180 seconds.
-* To revert, pause blood-home, drain in-flight work, restore just the two
-  original process pool blocks including their commands and remove their
-  empty pull overrides. Push both mirrors and wait for green registration.
+* To revert, pause blood-home, drain in-flight work, restore flows/diagnostics.py,
+  flows/backup_freshness.py and both original Python deployment blocks from
+  316c192. Remove the corresponding blood_deployments policies. If reverting
+  both, revert the native registration bridge in the source and installed
+  registration script too. Push both mirrors and wait for green registration.
   Check the same IDs, schedules and next runs on heavypad-pool before
   disabling prefect-blood.service. Reconcile outstanding old-queue runs
   individually. Never create a second schedule or blindly replay an effect.

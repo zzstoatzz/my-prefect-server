@@ -97,6 +97,10 @@ def main():
             cwd=source,
             env=env,
         )
+        # Never acknowledge a revision whose native deployments failed to register.
+        native = source / "scripts/register_blood.py"
+        if native.exists():
+            run(uv, "run", str(native), "--apply", cwd=source, env=env)
         receipt.with_suffix(".tmp").write_text(sha + "\n")
         receipt.with_suffix(".tmp").replace(receipt)
         print("Registered green main revision on HeavyPad:", sha)

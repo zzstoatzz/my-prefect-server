@@ -1,0 +1,77 @@
+namespace pilot
+
+fn parse(text: str) -> std.json.Value fails { Problem } {
+    std.json.Value.parse(text) catch { _ => fail problem("invalid deployment JSON") }
+}
+
+fn output(text: str) needs { std.sys.Stdio } fails { Problem } {
+    std.sys.Stdio.write_out(std.bytes.of_str("$text\n")) catch { _ => fail problem("could not write output") }
+}
+
+fn deployment(policy: std.json.Value, current: std.json.Value, version: str) -> str fails { Problem } {
+    let name = field(policy, "name")?
+    let form = form_schema(name)?
+    if field(current, "name")? != name || field(current, "work_pool_name")? != "blood-home" {
+        fail problem("unexpected deployment owner")
+    }
+    if current.get_view("paused") is .Some(paused) && paused.as_bool() == .Some(false) {
+        let body = std.json.object()
+        for key in ["name", "parameters", "tags", "schedules", "concurrency_limit", "concurrency_options"] {
+            if policy.get_view(key) is .Some(value) { body.push(key, value) }
+        }
+        let params = policy.get("parameters") catch { _ => fail problem("missing parameters") }
+        if name == "diagnostics" { let _ = bind(diagnostics_form(), params)? }
+        else { let _ = bind(backup_form(), params)? }
+        body.push("flow_id", .Str(checked(field(current, "flow_id")?)?))
+        body.push("version", .Str(version.clone()))
+        body.push("work_pool_name", .Str("blood-home"))
+        body.push("entrypoint", .Str("blood:$name"))
+        body.push("parameter_openapi_schema", parse(form)?)
+        body.push("enforce_parameter_schema", .Bool(true))
+        body.push("pull_steps", parse("[]")?)
+        body.push("job_variables", parse("{}")?)
+        body.finish().encode()
+    } else { fail problem("refusing to resume a paused deployment") }
+}
+
+fn register(raw: str, version: str, apply: bool) needs { Api, std.sys.Stdio } fails { Problem } {
+    let policy = parse(raw)?
+    let name = field(policy, "name")?
+    let _ = form_schema(name)?
+    let current = Api.get("/deployments/name/$name/$name")?
+    let body = deployment(policy, current, version)?
+    if !apply { return output(body)? }
+    let saved = Api.post("/deployments/", body)?
+    if field(saved, "id")? != field(current, "id")? { fail problem("deployment identity changed") }
+    output("Registered $name ${field(saved, "id")?}")?
+}
+
+test "form and runner use the same defaults, constraints and field names" {
+    let form = diagnostics_form()
+    let empty = parse("{}")?
+    let options = bind(form, empty)?
+    assert !options.scan_cache_size && options.cache_scan_timeout == 120
+    assert bind(form, parse(r#"{"scan_cache_size":true}"#)?)?.scan_cache_size
+    assert bind(form, parse(r#"{"cache_scan_timeout":180}"#)?)?.cache_scan_timeout == 180
+    for raw in [r#"{"scan_cache_size":"false"}"#, r#"{"cache_scan_timeout":0}"#, r#"{"cache_scan_timeout":181}"#, r#"{"oops":1}"#] {
+        let invalid = parse(raw)?
+        assert (try bind(form, invalid)) is .Err
+    }
+    let paths = parse(r#"{"dr_config":"/tmp/override"}"#)?
+    assert (try bind(backup_form(), paths)) is .Err
+    assert schema(form)?.contains("\"maximum\":180")
+    assert schema(backup_form())?.contains("\"enum\":[\"/home/stoat/")
+}
+
+test "registration preserves identity, rejects paused deployments and cannot set commands" {
+    let policy = parse(r#"{"name":"diagnostics","parameters":{},"job_variables":{"command":"bad"}}"#)?
+    let paused = parse(r#"{"name":"diagnostics","work_pool_name":"blood-home","paused":true}"#)?
+    assert (try deployment(policy, paused, "test")) is .Err
+    let current = parse(r#"{"name":"diagnostics","work_pool_name":"blood-home","paused":false,"flow_id":"bce3808c-70e9-46f0-9b6b-2d1680ff231c"}"#)?
+    let body = deployment(policy, current, "test")?
+    assert !body.contains("command")
+    let saved = parse(body)?
+    assert field(saved, "flow_id")? == field(current, "flow_id")?
+    assert field(saved, "entrypoint")? == "blood:diagnostics"
+    assert saved.get("parameter_openapi_schema")? == parse(form_schema("diagnostics")?)?
+}

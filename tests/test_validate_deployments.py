@@ -9,6 +9,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("validator", ROOT / "scripts/validate_deployments.py")
+assert spec is not None and spec.loader is not None
 validator = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(validator)
 
@@ -200,3 +201,24 @@ def test_imports_that_do_not_run_at_load_are_allowed(tmp_path):
         ),
     )
     assert validator.validate_deployments(checkout_config(LIGHT), root=tmp_path)[0] == []
+
+
+def test_blood_is_the_only_owner_of_home_monitors(config):
+    native = {d["name"]: d for d in config["blood_deployments"]}
+    python = {d["name"] for d in config["deployments"]}
+    assert {"diagnostics", "backup-freshness"} <= native.keys()
+    assert not python.intersection(native)
+    assert native["backup-freshness"]["concurrency_limit"] == 1
+    assert native["backup-freshness"]["concurrency_options"]["collision_strategy"] == "CANCEL_NEW"
+    assert not check(config)[0]
+    config["deployments"].append({**config["deployments"][0], "name": "diagnostics"})
+    assert any("duplicate" in e for e in check(config)[0])
+
+
+def test_blood_rejects_a_second_schedule_or_python_entrypoint(config):
+    dep = config["blood_deployments"][0]
+    dep["schedules"] *= 2
+    dep["entrypoint"] = "flows/diagnostics.py:diagnostics"
+    errors, _ = check(config)
+    assert any("single explicit Blood schedule" in e for e in errors)
+    assert any("unexpected Blood policy field" in e for e in errors)

@@ -93,7 +93,7 @@ deployments:
     schedules: []
 
   - name: diagnostics-recovery
-    entrypoint: flows/diagnostics.py:diagnostics
+    entrypoint: flows/cloud_recovery_diagnostics.py:diagnostics
     description: >-
       Manual portability rehearsal. Measures its managed runtime, not HeavyPad.
       No home mounts, credentials, schedules or notification automations.

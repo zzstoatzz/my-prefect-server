@@ -178,7 +178,11 @@ registration runs on the trusted HeavyPad host, using its existing
 fetches GitHub main into a dedicated clean clone, requires `check.yml` and
 `integration.yml` to pass in the matching Tangled push pipeline, verifies the existing HeavyPad process
 pool, then validates and registers `prefect.heavypad.yaml` with the exact
-`MPS_PIN=@<SHA>`. It records success in
+`MPS_PIN=@<SHA>`. The Python CLI sees only `deployments`. The same gate then passes
+`blood_deployments` to the [Blood worker CLI](../prefect-blood/README.md).
+Install the matching pinned worker first when its code or unit changes.
+A failed native plan or registration leaves the receipt unchanged.
+It records success in
 `~/.local/share/prefect-home/registration/registered-sha`. A lock prevents
 concurrent registration; the same successful SHA is a no-op. Failed or pending
 CI leaves the previous deployed revision in place. Keep GitHub and Tangled main

@@ -1,0 +1,40 @@
+namespace pilot
+
+struct Context { id: str }
+
+fn Context.info(ctx: Context, message: str) needs { Report, std.sys.Clock } fails { Problem } {
+    log(.Some(ctx.id.clone()), 20, message)?
+}
+
+fn Context.warn(ctx: Context, message: str) needs { Report, std.sys.Clock } fails { Problem } {
+    log(.Some(ctx.id.clone()), 30, message)?
+}
+
+@derive(std.Json)
+struct Markdown {
+    key: str
+    description: str
+    data: str
+    flow_run_id: str
+    task_run_id: str
+    r#type: str = "markdown"
+}
+
+fn Context.markdown(ctx: Context, key: str, description: str, data: str) needs { Api, Report } fails { Problem } {
+    let artifact = Markdown {
+        key: key.clone(), description: description.clone(), data: data.clone(),
+        flow_run_id: Report.flow_id(), task_run_id: ctx.id.clone(),
+    }
+    let _ = Api.post("/artifacts/", json(artifact))?
+}
+
+fn emit<T: std.Json>(name: str, resource_id: str, label: str, payload: T)
+    needs { Report, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let resource = "{\"prefect.resource.id\":${json(resource_id)},\"prefect.resource.name\":${json(label)}}"
+    Report.enqueue(.Event("{\"id\":\"${uuid()?}\",\"occurred\":\"${now()}\",\"event\":${json(name)},\"resource\":$resource,\"related\":[],\"payload\":${json(payload)}}"))?
+}
+
+test "artifact payload uses the Prefect type key" {
+    let item = Markdown { key: "x", description: "test", data: "text", flow_run_id: "f", task_run_id: "t" }
+    assert field(parse(json(item))?, "type")? == "markdown"
+}

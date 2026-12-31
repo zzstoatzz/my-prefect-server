@@ -11,7 +11,7 @@ fn uuid() -> str needs { std.sys.Random } fails { Problem } {
 }
 
 fn field(v: std.json.Value, key: str) -> str fails { Problem } {
-    let item = v.get(key) catch { _ => fail problem("missing $key") }
+    let .Some(item) = v.get_view(key) else { fail problem("missing $key") }
     let .Some(text) = item.as_str() else { fail problem("expected a string for $key") }
     text
 }

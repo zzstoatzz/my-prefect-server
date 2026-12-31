@@ -60,19 +60,26 @@ fn execute(id: str, token: str, home: str) needs { std.sys.Host, Api, http.HostL
 }
 
 fn start(args: Vec<str>, token: str) needs { std.sys.Host, Api, http.HostLookup, std.tasks.Tasks } fails { Problem } {
+    if args.len() == 3 && (args[0] == "register" || args[0] == "plan") { return register(args[2], args[1], args[0] == "register")? }
     let home = std.sys.Env.var_non_empty("HOME") ?? fail problem("missing home")
     if args.len() == 1 && args[0] == "inspect" { return inspect_host(home)? }
     if args.len() == 2 && args[0] == "run" { return execute(checked(args[1])?, token, home)? }
     if args.len() == 1 && args[0] == "serve" { return serve()? }
-    fail problem("expected inspect, serve or run UUID")
+    fail problem("expected schema NAME, plan|register VERSION JSON, inspect, serve or run UUID")
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup,
               http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let args = std.os.args()
+        if args.len() == 2 && args[0] == "schema" {
+            let form = form_schema(args[1]) catch { e => { std.sys.Stdio.eprintln(e.message); return 1 } }
+            output(form) catch { e => { std.sys.Stdio.eprintln(e.message); return 1 } }
+            return 0
+        }
         let auth = secret() catch { e => { std.sys.Stdio.eprintln(e.message); return 1 } }
         provide { Live(basic(auth)) } {
-            start(std.os.args(), auth) catch { Problem { message } => { std.sys.Stdio.eprintln(message); return 1 } }
+            start(args, auth) catch { Problem { message } => { std.sys.Stdio.eprintln(message); return 1 } }
             0
         }
     }

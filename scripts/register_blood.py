@@ -1,0 +1,49 @@
+"""Bridge the trusted host's YAML policies to the pinned Blood CLI."""
+
+import argparse
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import yaml
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--apply", action="store_true")
+    args = parser.parse_args()
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    if os.environ.get("MPS_PIN") != "@" + revision:
+        raise RuntimeError("Registration checkout does not match the release")
+    release = (Path.home() / ".local/share/prefect-home/blood/current").resolve(strict=True)
+    subprocess.run(
+        [
+            "git",
+            "diff",
+            "--exit-code",
+            "--quiet",
+            release.name,
+            revision,
+            "--",
+            "deploy/prefect-blood/pilot",
+            "deploy/prefect-blood/package.lock",
+            "deploy/prefect-blood/workspace.blood",
+            "deploy/prefect-blood/ops/prefect-blood.service",
+        ],
+        check=True,
+    )
+    config = yaml.safe_load(Path("prefect.heavypad.yaml").read_text())
+    policies = config["blood_deployments"]
+    if not policies:
+        raise RuntimeError("No native deployment policies")
+    for action in ["plan", "register"] if args.apply else ["plan"]:
+        for policy in policies:
+            subprocess.run(
+                [str(release / "worker"), action, release.name[:8], json.dumps(policy)],
+                check=True,
+            )
+
+
+if __name__ == "__main__":
+    main()
