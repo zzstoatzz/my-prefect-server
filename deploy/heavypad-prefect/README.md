@@ -38,6 +38,54 @@ restart, not loss of the host. Preserve the qualified handler counts in the
 manifest; see the [HTTP pool qualification](../../docs/audits/2026-11-06-http-thread-pools.md)
 and [services replica qualification](../../docs/audits/2026-11-14-two-services-replicas.md).
 
+## Tagged server releases
+
+After merging the release commit to [prefect-server](https://tangled.org/zzstoatzz.io/prefect-server)
+and pushing its annotated tag, run this from the operator Mac. Substitute the desired version.
+
+```sh
+just publish-prefect-server v0.0.35
+```
+
+Keep the command running through publication. The operator needs owner access in
+`tangled`, the sibling server checkout at `~/tangled.org/zzstoatzz.io/prefect-server`,
+the canonical SOPS store and SSH access through the production target. HeavyPad
+needs the local Docker socket, buildx, uv with Python 3.14, and access to the
+Spindle pilot cluster. The command prints the pipeline URL and a final JSON receipt.
+**Publication ends at the registry.** Deploy the returned digest separately.
+
+1. The [operator](../../scripts/publish_prefect_server.py) resolves the remote tag
+   and checks ancestry on main. It requests both Kubernetes checks in one
+   owner-triggered manual pipeline at the peeled commit with the full tag ref.
+   The controller admits reviewed workflow bytes. Coordinate changes with its
+   allowlist before updating the server workflows.
+2. The [trusted host](../../scripts/prefect_release_host.py) watches the backend
+   pod identified by repository DID and workflow ID. During its collection
+   window it reads the release binary and checksum into a private temporary
+   directory. The executable stays on HeavyPad. Checks have no registry credentials.
+3. Before packaging, the operator verifies both workflow sources and successful
+   verdicts, then checks the binary against the exact release marker in the public
+   backend log. HeavyPad rechecks the bytes, builds the runtime image and runs it
+   with networking disabled. The in-container binary digest and build metrics
+   must match. This image uses the separate UI volume supplied by this stack.
+4. The operator rechecks the tag and pipes the canonical ATCR app password over
+   SSH stdin to Docker login in a temporary config. HeavyPad publishes only
+   `atcr.io/zzstoatzz.io/prefect-server:<full commit>`. It verifies the remote
+   manifest's configuration digest against the tested image before printing a pin.
+   A conflicting remote tag or ambiguous lookup stops publication.
+
+If the artifact window was missed or either job failed, correct the cause and
+rerun the command. Keep the old deployment until the receipt is verified. Check
+for lease-storage changes before applying. Redis-to-SQL changes require a drain
+and coordinated replica switch per the server's concurrency documentation.
+
+For an API-only patch, replace only the API image in `stack.yaml`, land that
+change on main through both mirrors, and compare the live deployment to the
+reviewed manifest. Use the targeted command from the access section. Check both
+pod image IDs, build metrics, the original reproduction and a real deployment run.
+For rollback, revert the pin in Git and apply the same single Deployment.
+Preserve the old local image if it was an emergency build absent from the registry.
+
 ## workers and flow interpreters
 
 The default `prefect-heavypad-worker.service` and the background, build,

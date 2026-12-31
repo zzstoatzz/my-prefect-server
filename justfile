@@ -206,3 +206,8 @@ albedo-phone-install:
 # print the phone's sign-in link (QR code in a terminal); --new-link replaces it
 albedo-phone-link *args:
     ssh -t -o ConnectTimeout=10 -o BatchMode=yes stoat@heavypad 'ALBEDO_SANDBOX=$HOME/albedo-phone $HOME/.local/share/albedo-phone/sandbox.sh albedo web --no-open --local --port 4317 --public-url https://heavypad.tailb660b6.ts.net:11443 {{ args }}'
+
+# Run the release checks and publish only the tagged, verified server binary.
+[positional-arguments]
+publish-prefect-server tag:
+    uv run --no-project python -m scripts.publish_prefect_server "$1"
