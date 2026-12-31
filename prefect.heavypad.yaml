@@ -866,7 +866,6 @@ deployments:
     - cron: 0 */6 * * *
       active: true
   - name: pub-search-snapshot
-    paused: true
     tags:
     - publish
     - heavypad
