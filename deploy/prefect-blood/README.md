@@ -26,7 +26,10 @@ The worker never passes a server-provided command to a shell. The two native pat
 One control connection negotiates worker.hello.v1, heartbeats and pool
 snapshots over WebSocket. Disconnects use HTTP heartbeats and a pool read
 until reconnection. Slots query the default queue via HTTP with ten seconds
-of lookahead and refresh the run before admission. A paused pool closes admission.
+of lookahead. Slots wait on the first positive capacity snapshot before polling.
+Each claim carries the pool ID from discovery and the refreshed run and local
+route configuration into launch. The worker still rechecks for cancellation
+after Submitting. A paused pool closes admission.
 Native and approved process routes can prepare early. The worker proposes
 Pending, journals the claim, and proposes Submitting before spawn. Submitting
 carries the scheduled time for the current attempt so the server can delay

@@ -4,6 +4,7 @@ namespace pilot
 /// Zero slots keeps new claims closed before the first snapshot or during a pause.
 shareable service Admission {
     fn update(slots: u64)
+    fn await_ready()
     fn allowed(index: u64) -> bool
     fn enter() -> bool
     fn leave()
@@ -12,7 +13,19 @@ shareable service Admission {
 layer Capacity: Admission {
     let active: Atomic<u64> = Atomic.new(0)
     let lock: Atomic<u64> = Atomic.new(0)
-    fn update(slots: u64) { active.store(slots, .SeqCst) }
+    // Closing once wakes every slot, including late receivers. Pause and
+    // subsequent capacity changes still go through the atomic admission check.
+    let ready: std.sync.Channel<u64> = std.sync.Channel.new(1)
+    defer release_ready(move ready)
+    let initialized: Atomic<u64> = Atomic.new(0)
+    fn update(slots: u64) {
+        active.store(slots, .SeqCst)
+        if slots > 0 && initialized.load(.SeqCst) == 0 {
+            initialized.store(1, .SeqCst)
+            ready.close()
+        }
+    }
+    fn await_ready() { let _ = (try ready.recv()).ok() }
     fn allowed(index: u64) -> bool { index < active.load(.SeqCst) }
     fn enter() -> bool {
         if lock.fetch_add(1, .SeqCst) == 0 { return true }
@@ -116,5 +129,22 @@ test "snapshots enforce pause, owner and ordered capacity" {
         assert !Admission.allowed(0)
         assert accept_snapshot(first, "test", newer)? == 2 && !Admission.allowed(0)
         assert (try accept_snapshot(first, "other", 0)) is .Err
+    }
+}
+
+priv fn release_ready(move ready: std.sync.Channel<u64>) { ready.release() }
+
+test "initial capacity wakes every slot and does not override later pauses" {
+    provide { Capacity } {
+        Admission.update(0)
+        assert !Admission.allowed(0)
+        Admission.update(2)
+        Admission.await_ready()
+        Admission.await_ready()
+        assert Admission.allowed(1)
+        Admission.update(0)
+        assert !Admission.allowed(0)
+        Admission.update(1)
+        assert Admission.allowed(0) && !Admission.allowed(1)
     }
 }

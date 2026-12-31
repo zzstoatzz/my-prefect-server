@@ -96,12 +96,13 @@ fn process_job(policy: ProcessRoute, id: str, run: std.json.Value, deployment: s
     Job { command: cmd, stream_output: stream, scratch }
 }
 
-fn prepare(id: str, name: str) -> Job needs { Api, std.sys.Env, std.sys.Fs, std.sys.Random } fails { Problem } {
+fn prepare(claimed: Claim) -> Job needs { Api, std.sys.Env, std.sys.Fs, std.sys.Random } fails { Problem } {
+    let id = claimed.id
+    let name = claimed.name
     if name == "process" {
-
-        let run = Api.get("/flow_runs/$id")?
+        let run = claimed.run
         let dep = checked(field(run, "deployment_id")?)?
-        let policy = routes()?.get(dep) catch { _ => fail problem("missing process route") }
+        let policy = claimed.policies.get(dep) catch { _ => fail problem("missing process route") }
         let route = std.json.decode<ProcessRoute>(policy.encode()) catch { _ => fail problem("invalid process route") }
         return process_job(route, id, run, Api.get("/deployments/$dep")?)?
     }

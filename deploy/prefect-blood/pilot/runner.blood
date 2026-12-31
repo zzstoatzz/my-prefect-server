@@ -15,8 +15,9 @@ fn recover(id: str) needs { Api, std.sys.Clock } fails { Problem } {
     }
 }
 
-fn launch(id: str, name: str, due: str) -> Outcome needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Random, Api } fails { Problem } {
-    let job = prepare(id, name)?
+fn launch(claimed: Claim) -> Outcome needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Random, Api } fails { Problem } {
+    let id = claimed.id
+    let job = prepare(claimed)?
     if !job.scratch.is_empty() {
         std.sys.Fs.create_dir_mode(job.scratch, 448) catch { _ => fail problem("cannot create scratch directory") }
     }
@@ -26,7 +27,7 @@ fn launch(id: str, name: str, due: str) -> Outcome needs { std.sys.Clock, std.sy
     options.stderr = if job.stream_output { .Inherit } else { .Null }
     // Like BaseWorker, Submitting is advisory. A cancellation during setup
     // must still stop the spawn, even when the proposal was aborted.
-    propose(id, "PENDING", submitting(due)) catch { e => std.sys.Stdio.eprintln(e.message) }
+    propose(id, "PENDING", submitting(claimed.due)) catch { e => std.sys.Stdio.eprintln(e.message) }
     if state(Api.get("/flow_runs/$id")?)? != "PENDING" { fail problem("claim no longer pending") }
     let child = std.sys.spawn_io(job.command, options) catch { _ => fail problem("spawn failed") }
     child.close_stdin()
@@ -64,7 +65,14 @@ fn reconcile(path: str) needs { std.sys.Fs, std.sys.Clock, Api } fails { Problem
     std.sys.Fs.remove(path) catch { _ => fail problem("cannot clear active run") }
 }
 
-struct Claim { id: str, name: str, due: str }
+struct Claim {
+    id: str
+    name: str
+    due: str
+    pool_id: str
+    run: std.json.Value
+    policies: std.json.Value
+}
 
 fn scheduled_for(run: std.json.Value) -> str fails { Problem } {
     // A retry can have a different deadline from the first attempt.
@@ -79,12 +87,15 @@ fn claim(path: str, index: u64, mut delay: std.time.Duration) -> Option<Claim> n
     let result = Api.post("/work_pools/${pool()?}/get_scheduled_flow_runs",
         "{\"work_queue_names\":[\"default\"],\"scheduled_before\":\"${std.time.format_rfc3339(cutoff)}\",\"limit\":10}")?
     if !result.is_array() { fail problem("expected scheduled runs") }
+    if result.len() == 0 { return .None }
+    let policies = routes() catch { e => { std.sys.Stdio.eprintln(e.message); std.json.Value.Null } }
     for i in 0..result.len() {
         let item = result.at(i) catch { _ => fail problem("invalid scheduled run") }
         let run = item.get("flow_run") catch { _ => fail problem("missing flow run") }
         let deployment = field(run, "deployment_id")?
-        let name = route(deployment) catch { e => { std.sys.Stdio.eprintln(e.message); continue } }
+        let name = route(deployment, policies) catch { e => { std.sys.Stdio.eprintln(e.message); continue } }
         let id = checked(field(run, "id")?)?
+        let pool_id = checked(field(item, "work_pool_id")?)?
         let fresh = Api.get("/flow_runs/$id")?
         if state(fresh)? != "SCHEDULED" || field(fresh, "deployment_id")? != deployment { continue }
         let scheduled = scheduled_for(fresh)?
@@ -103,7 +114,7 @@ fn claim(path: str, index: u64, mut delay: std.time.Duration) -> Option<Claim> n
             fail problem("cannot persist active run")
         } }
         std.sys.Stdio.eprintln("Claimed $name $id")
-        return .Some(Claim { id, name, due: scheduled })
+        return .Some(Claim { id, name, due: scheduled, pool_id, run: fresh, policies })
     }
     .None
 }
@@ -111,16 +122,12 @@ fn claim(path: str, index: u64, mut delay: std.time.Duration) -> Option<Claim> n
 fn run_claim(job: Claim, token: str)
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random,
             std.sys.Net, std.sys.Poll, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks, Api } {
-    let pool_id = worker_pool_id() catch { e => {
-        std.sys.Stdio.eprintln(e.message)
-        let _ = launch(job.id, job.name, job.due) catch { failure => { std.sys.Stdio.eprintln(failure.message); return } }
-        return
-    } }
+    let pool_id = job.pool_id
     provide { Reporter(job.id, 1) } {
         scope {
             let reporting = fork { background(token) }
             let submitted = (try worker_event("submitted-flow-run", pool_id, .Some(job.id.clone()), .None, .None)).ok()
-            match (try launch(job.id, job.name, job.due)) {
+            match (try launch(job)) {
                 .Ok(exit) => {
                     let _ = (try worker_event("executed-flow-run", pool_id, .Some(job.id.clone()), submitted, .Some(exit))).ok()
                 }
@@ -139,6 +146,7 @@ fn slot(index: u64, path: str, token: str) needs { std.sys.Net, std.sys.Poll, st
             std.sys.Clock.sleep(std.time.seconds(5))
             continue
         } }
+        Admission.await_ready()
         let delay = std.time.seconds(10)
         let next = claim(path, index, mut delay) catch { e => { std.sys.Stdio.eprintln(e.message); Option<Claim>.None } }
         if next is .Some(job) {

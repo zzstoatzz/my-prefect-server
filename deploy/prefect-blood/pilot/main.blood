@@ -37,17 +37,17 @@ fn propose(id: str, kind: str, payload: str) needs { Api, std.sys.Clock } fails 
     fail problem("transition timed out")
 }
 
-fn route(deployment: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+fn route(deployment: str, policies: std.json.Value) -> str needs { std.sys.Env } fails { Problem } {
     for (key, name) in [("BLOOD_DIAGNOSTICS", "diagnostics"), ("BLOOD_BACKUPS", "backup-freshness"), ("BLOOD_CANARY", "canary"), ("BLOOD_EXTERNAL", "external")] {
         if std.sys.Env.var_non_empty(key) == .Some(deployment.clone()) { return name.clone() }
     }
-    if routes()?.get_view(deployment) is .Some { return "process" }
+    if policies.get_view(deployment) is .Some { return "process" }
     fail problem("deployment outside allowlist")
 }
 
 fn execute(id: str, token: str, home: str) needs { std.sys.Host, Api, http.HostLookup, std.tasks.Tasks } fails { Problem } {
     let run = Api.get("/flow_runs/$id")?
-    let name = route(field(run, "deployment_id")?)?
+    let name = route(field(run, "deployment_id")?, .Null)?
     if state(run)? != "PENDING" { fail problem("run no longer pending") }
     let params = run.get("parameters") catch { _ => fail problem("missing parameters") }
     transition(id, "RUNNING", "Running", "")?
