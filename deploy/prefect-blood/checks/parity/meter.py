@@ -76,7 +76,7 @@ async def proxy(r):
     if proposal == "Pending" and case == "transient" and not admitted:
         admitted = True
         return web.Response(status=503)
-    if proposal == "Pending" and case == "compete":
+    if proposal == "Pending" and case in ("compete", "compete-cancel"):
         async with session.post(
             url,
             json={
@@ -117,11 +117,15 @@ async def proxy(r):
             admitted = True
         if proposal == "Pending" and case == "lost":
             return web.Response(status=503)
-        if proposal == "Submitting" and case == "cancel-before":
+        if (proposal == "Submitting" and case == "cancel-before") or (
+            proposal == "Pending" and case in ("lost-cancel", "compete-cancel")
+        ):
             async with session.post(
                 url, json={"state": {"type": "CANCELLING", "name": "Cancelling"}}
             ) as change:
                 assert (await change.json())["status"] == "ACCEPT"
+            if case in ("lost-cancel", "compete-cancel"):
+                return web.Response(status=503)
         return web.Response(
             body=data,
             status=resp.status,

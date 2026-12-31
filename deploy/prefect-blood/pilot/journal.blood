@@ -37,6 +37,22 @@ fn owns(receipt: Receipt, run: std.json.Value) -> bool fails { Problem } {
     status == "RUNNING" && count == receipt.previous_runs + 1
 }
 
+// Cancellation replaces the current transition ID. If Pending's response
+// was lost, only the immediately preceding claim can prove ownership.
+fn interrupted_cancel(receipt: Receipt, run: std.json.Value) -> bool needs { Api } fails { Problem } {
+    if receipt.accepted || state(run)? != "CANCELLING" { return false }
+    if attempt_count(run)? != receipt.previous_runs { return false }
+    let id = checked(receipt.id)?
+    let history = Api.get("/flow_run_states/?flow_run_id=$id")?
+    if !history.is_array() || history.len() < 2 { fail problem("missing cancellation history") }
+    let last = history.at(history.len() - 1) catch { _ => fail problem("missing cancellation") }
+    if field(last, "type")? != "CANCELLING" { fail problem("run changed during reconciliation") }
+    let prior = history.at(history.len() - 2) catch { _ => fail problem("missing previous state") }
+    if field(prior, "type")? != "PENDING" { return false }
+    let token = field(member(prior, "state_details")?, "transition_id") ?? ""
+    token == receipt.pending
+}
+
 // A single systemd service owns each slot. Its cgroup is reaped before restart.
 fn reconcile(path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Api } fails { Problem } {
     if !(std.sys.Fs.exists(path) catch { _ => fail problem("cannot inspect active run") }) { return }
@@ -47,7 +63,7 @@ fn reconcile(path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Api } 
         if !e.missing { fail e }
         std.json.Value.Null
     } }
-    if !run.is_null() && owns(receipt, run)? {
+    if !run.is_null() && (owns(receipt, run)? || interrupted_cancel(receipt, run)?) {
         if state(run)? == "CANCELLING" {
             transition(id, "CANCELLED", "Cancelled", "Process stopped")?
         } else {

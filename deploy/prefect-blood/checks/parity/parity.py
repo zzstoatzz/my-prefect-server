@@ -223,6 +223,10 @@ def trial(flow, kind, case):
                 break
             if case == "enqueue" and r["state_name"] == "AwaitingConcurrencySlot":
                 break
+            if case == "compete-cancel" and r["state_type"] == "CANCELLING":
+                time.sleep(1)
+                r = api(path)
+                break
             if case == "compete" and r["state_type"] == "PENDING":
                 time.sleep(1)
                 break
@@ -316,6 +320,8 @@ FAULTS = [
     "transient",
     "labels-lost",
     "cancel-stubborn",
+    "lost-cancel",
+    "compete-cancel",
 ]
 
 
@@ -329,6 +335,7 @@ def verify(r):
         "labels-lost": "COMPLETED",
         "failure": "FAILED",
         "compete": "PENDING",
+        "compete-cancel": "CANCELLING",
         "enqueue": "SCHEDULED",
         "crash": "CRASHED",
         "restart": "CRASHED",
@@ -341,7 +348,17 @@ def verify(r):
         assert not r["survivors"], r
     if case == "enqueue":
         assert r["history"][-1] == "AwaitingConcurrencySlot", r
-    if case in ("deleted", "late-delete", "compete", "cancel-before", "limit", "enqueue", "lost"):
+    if case in (
+        "deleted",
+        "late-delete",
+        "compete",
+        "cancel-before",
+        "limit",
+        "enqueue",
+        "lost",
+        "lost-cancel",
+        "compete-cancel",
+    ):
         assert not r["pid"] and not r["spawns"] and not r["output"], r
         return
     assert r["spawns"] == [r["pid"]], r
