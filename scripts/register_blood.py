@@ -30,6 +30,7 @@ def main():
             "deploy/prefect-blood/package.lock",
             "deploy/prefect-blood/workspace.blood",
             "deploy/prefect-blood/ops/prefect-blood.service",
+            "deploy/prefect-blood/ops/routes.json",
         ],
         check=True,
     )

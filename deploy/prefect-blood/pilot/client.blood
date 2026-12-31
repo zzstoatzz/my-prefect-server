@@ -29,6 +29,7 @@ fn secret() -> str needs { std.sys.Env } fails { Problem } {
 fn basic(token: str) -> str { "Basic ${std.enc.base64_str(token, .Standard)}" }
 
 shareable service Api {
+    fn publish_pid(id: str, pid: u32) fails { Problem }
     fn post(path: str, body: str) -> std.json.Value fails { Problem }
     fn get(path: str) -> std.json.Value fails { Problem }
 }
@@ -47,6 +48,14 @@ priv fn request(method: http.Method, path: str, body: str, auth: str) -> std.jso
 }
 
 layer Live(auth: str): Api needs { http.Client } {
+    fn publish_pid(id: str, pid: u32) fails { Problem } {
+        let path = "/flow_runs/$id"
+        let _ = request(.Patch, path, "{\"infrastructure_pid\":\"$pid\"}", auth) catch { e => {
+            let run = request(.Get, path, "", auth)?
+            if field(run, "infrastructure_pid")? != "$pid" { fail e }
+            std.json.Value.Null
+        } }
+    }
     fn post(path: str, body: str) -> std.json.Value fails { Problem } { request(.Post, path, body, auth)? }
     fn get(path: str) -> std.json.Value fails { Problem } { request(.Get, path, "", auth)? }
 }

@@ -29,10 +29,11 @@ fn transition(id: str, kind: str, name: str, message: str) needs { Api, std.sys.
     fail problem("transition timed out")
 }
 
-fn route(deployment: str) -> str needs { std.sys.Env } fails { Problem } {
+fn route(deployment: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Problem } {
     for (key, name) in [("BLOOD_DIAGNOSTICS", "diagnostics"), ("BLOOD_BACKUPS", "backup-freshness"), ("BLOOD_CANARY", "canary"), ("BLOOD_EXTERNAL", "external")] {
         if std.sys.Env.var_non_empty(key) == .Some(deployment.clone()) { return name.clone() }
     }
+    if routes()?.get_view(deployment) is .Some { return "process" }
     fail problem("deployment outside allowlist")
 }
 
@@ -60,11 +61,12 @@ fn execute(id: str, token: str, home: str) needs { std.sys.Host, Api, http.HostL
 }
 
 fn start(args: Vec<str>, token: str) needs { std.sys.Host, Api, http.HostLookup, std.tasks.Tasks } fails { Problem } {
+    if args.len() == 2 && args[0] == "lifecycle" { return lifecycle(args[1], token)? }
     if args.len() == 3 && (args[0] == "register" || args[0] == "plan") { return register(args[2], args[1], args[0] == "register")? }
     let home = std.sys.Env.var_non_empty("HOME") ?? fail problem("missing home")
     if args.len() == 1 && args[0] == "inspect" { return inspect_host(home)? }
     if args.len() == 2 && args[0] == "run" { return execute(checked(args[1])?, token, home)? }
-    if args.len() == 1 && args[0] == "serve" { return serve()? }
+    if args.len() == 1 && args[0] == "serve" { return serve(token)? }
     fail problem("expected schema NAME, plan|register VERSION JSON, inspect, serve or run UUID")
 }
 

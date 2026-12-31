@@ -7,11 +7,13 @@ units=$HOME/.config/systemd/user
 mkdir -p "$root" "$units"
 test ! -e "$root/$1"
 test ! -e "$HOME/.local/state/prefect-home/blood.active"
+for journal in "$HOME"/.local/state/prefect-home/blood.active.*; do test ! -e "$journal"; done
 blood check
 blood test pilot
 blood build pilot -o worker
 mkdir "$root/$1"
 install -m 755 worker "$root/$1/worker"
+install -m 644 ops/routes.json "$root/$1/routes.json"
 install -m 644 ops/prefect-blood.service "$root/$1/prefect-blood.service"
 sha256sum "$root/$1/worker"
 ln -s "$1" "$root/.next-$$"

@@ -2,6 +2,8 @@
 
 import copy
 import importlib.util
+import json
+import shlex
 from pathlib import Path
 
 import pytest
@@ -222,3 +224,23 @@ def test_blood_rejects_a_second_schedule_or_python_entrypoint(config):
     errors, _ = check(config)
     assert any("single explicit Blood schedule" in e for e in errors)
     assert any("unexpected Blood policy field" in e for e in errors)
+
+
+def test_blood_process_route_matches_the_live_python_environment(config):
+    dep = deployment(config, "mcp-fleet-health")
+    routes = json.loads((ROOT / "deploy/prefect-blood/ops/routes.json").read_text())
+    route = routes["05b19ef0-225e-4a4e-96af-e28971d5f91a"]
+    pool = dep["work_pool"]
+    assert pool["name"] == "blood-home"
+    variables = pool["job_variables"]
+    assert route["command"] == variables["command"]
+    assert [Path(route["program"]).name, *route["args"]] == shlex.split(variables["command"])
+    assert set(route["env_keys"]) == set(variables["env"])
+    assert "fastmcp==4.1.3" in route["args"] and "fastmcp-slim==4.1.3" in route["args"]
+    assert route["args"][-3:] == ["prefect", "flow-run", "execute"]
+    assert dep["concurrency_limit"] == {"limit": 1, "collision_strategy": "CANCEL_NEW"}
+    assert dep["schedules"] == [{"cron": "12 * * * *", "timezone": "UTC", "active": True}]
+    checkout, cd = dep["pull"]
+    script = checkout["prefect.deployments.steps.run_shell_script"]["script"]
+    assert 'archive "${MPS_PIN#@}" flows' in script
+    assert cd["prefect.deployments.steps.set_working_directory"]["directory"] == "flow-source"

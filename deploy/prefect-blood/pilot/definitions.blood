@@ -1,6 +1,6 @@
 namespace pilot
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 struct Diagnostics {
     scan_cache_size: bool = false
     cache_scan_timeout: u64 = 120

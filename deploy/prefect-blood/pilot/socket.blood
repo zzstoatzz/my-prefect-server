@@ -1,20 +1,20 @@
 namespace pilot
 
-priv fn deadline() -> u64 needs { std.sys.Clock } { http.read_deadline(std.sys.Clock.now(), 6000) }
+fn deadline() -> u64 needs { std.sys.Clock } { http.read_deadline(std.sys.Clock.now(), 6000) }
 
-priv fn send(mut socket: http.WsConn, text: str)
+fn send(mut socket: http.WsConn, text: str)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Problem } {
     socket.send_text(text, deadline()) catch { _ => fail problem("event stream send failed") }
 }
 
-priv fn receive(mut socket: http.WsConn, until: u64) -> http.WsEvent
+fn receive(mut socket: http.WsConn, until: u64) -> http.WsEvent
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Problem } {
     let event = socket.next_event(until) catch { _ => fail problem("event stream closed") }
     let .Some(value) = event else { fail problem("event stream timeout") }
     value
 }
 
-priv fn authenticate(mut socket: http.WsConn, token: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Problem } {
+fn authenticate(mut socket: http.WsConn, token: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Problem } {
     send(mut socket, "{\"type\":\"auth\",\"token\":${json(token)}}")?
     let .Message(.Text(reply)) = receive(mut socket, deadline())? else { fail problem("expected auth reply") }
     let result = std.json.Value.parse(reply) catch { _ => fail problem("invalid auth response") }

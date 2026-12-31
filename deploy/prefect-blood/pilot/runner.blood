@@ -15,80 +15,146 @@ fn recover(id: str) needs { Api, std.sys.Clock } fails { Problem } {
     }
 }
 
-fn launch(id: str, name: str) needs { std.sys.Host, Api } fails { Problem } {
-    let external = name == "external"
-    let key = if external { "BLOOD_EXECUTOR" } else { "BLOOD_BIN" }
-    let program = std.sys.Env.var_non_empty(key) ?? fail problem("missing $key")
-    if !program.starts_with("/") { fail problem("expected absolute path") }
-    let cmd = std.sys.command(program)
-    if !external { std.sys.arg(mut cmd, "run") }
-    std.sys.arg(mut cmd, id)
-    std.sys.timeout(mut cmd, 300_000_000_000)
+fn launch(id: str, name: str) -> Outcome needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Random, Api } fails { Problem } {
+    let job = prepare(id, name)?
+    if !job.scratch.is_empty() {
+        std.sys.Fs.create_dir_mode(job.scratch, 448) catch { _ => fail problem("cannot create scratch directory") }
+    }
+    defer remove_scratch(job.scratch)
     let options = std.sys.SpawnOptions.piped()
-    options.stdout = .Inherit
-    options.stderr = .Inherit
-    let child = std.sys.spawn_io(cmd, options) catch { _ => fail problem("spawn failed") }
+    options.stdout = if job.stream_output { .Inherit } else { .Null }
+    options.stderr = if job.stream_output { .Inherit } else { .Null }
+    let child = std.sys.spawn_io(job.command, options) catch { _ => fail problem("spawn failed") }
     child.close_stdin()
-    let ticks = 0u64
+    let pid = child.pid()
+    Api.publish_pid(id, pid) catch { e => std.sys.Stdio.eprintln(e.message) }
     loop {
         let exit = child.wait_within(3_000_000_000) catch { _ => {
             child.abort()
             fail problem("child timed out or wait failed")
         } }
         if exit is .Some {
-            let _ = child.close_exit() catch { _ => fail problem("reap failed") }
-            return
+            let status = child.close_exit() catch { _ => fail problem("reap failed") }
+            let code = match status {
+                .Code { code } => code.to_i64(),
+                .Signal { number } => -number.to_i64(),
+                .Unknown => -1,
+            }
+            return Outcome { pid, code }
         }
-        ticks += 1
-        if ticks % 8 == 0 { heartbeat() catch { e => std.sys.Stdio.eprintln(e.message) } }
         if (try Api.get("/flow_runs/$id")) is .Ok(run) {
             let status = state(run) ?? ""
             if status == "CANCELLING" || status == "CANCELLED" {
                 child.abort()
-                return
+                return Outcome { pid, code: -1 }
             }
         }
     }
 }
 
 // A single systemd service owns this file. Its cgroup is reaped before restart.
-fn reconcile(path: str) needs { std.sys.Host, Api } fails { Problem } {
+fn reconcile(path: str) needs { std.sys.Fs, std.sys.Clock, Api } fails { Problem } {
     if !(std.sys.Fs.exists(path) catch { _ => fail problem("cannot inspect active run") }) { return }
     let saved = std.sys.Fs.read_text(path) catch { _ => fail problem("cannot read active run") }
     recover(checked(saved)?)?
     std.sys.Fs.remove(path) catch { _ => fail problem("cannot clear active run") }
 }
 
-fn poll(path: str) needs { std.sys.Host, Api } fails { Problem } {
-    reconcile(path)?
-    let result = Api.post("/work_pools/${pool()?}/get_scheduled_flow_runs", "{\"scheduled_before\":\"${now()}\",\"limit\":10}")?
+struct Claim { id: str, name: str }
+
+fn claim(path: str, index: u64, mut delay: std.time.Duration) -> Option<Claim> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, Api, Admission } fails { Problem } {
+    if !Admission.allowed(index) { return .None }
+    if !Admission.enter() { delay = std.time.millis(100); return .None }
+    defer Admission.leave()
+    let cutoff = std.time.add(std.sys.Clock.wall(), std.time.seconds(10)) catch { _ => fail problem("invalid clock") }
+    let result = Api.post("/work_pools/${pool()?}/get_scheduled_flow_runs",
+        "{\"work_queue_names\":[\"default\"],\"scheduled_before\":\"${std.time.format_rfc3339(cutoff)}\",\"limit\":10}")?
     if !result.is_array() { fail problem("expected scheduled runs") }
     for i in 0..result.len() {
         let item = result.at(i) catch { _ => fail problem("invalid scheduled run") }
         let run = item.get("flow_run") catch { _ => fail problem("missing flow run") }
-        let name = route(field(run, "deployment_id")?) catch { e => { std.sys.Stdio.eprintln(e.message); continue } }
+        let deployment = field(run, "deployment_id")?
+        let name = route(deployment) catch { e => { std.sys.Stdio.eprintln(e.message); continue } }
         let id = checked(field(run, "id")?)?
-        if state(Api.get("/flow_runs/$id")?)? != "SCHEDULED" { continue }
+        // Look ahead without taking a slot early. Requery at the boundary,
+        // so a moved, paused or cancelled run is never launched from a stale list.
+        let due = std.time.parse_rfc3339(field(run, "expected_start_time")?) catch { _ => fail problem("invalid scheduled time") }
+        let delta = due.ns - std.sys.Clock.wall().ns
+        if delta > 0 {
+            if delta < delay.ns { delay = std.time.Duration { ns: std.num.max(delta, 50_000_000) } }
+            continue
+        }
+        let fresh = Api.get("/flow_runs/$id")?
+        if state(fresh)? != "SCHEDULED" || field(fresh, "deployment_id")? != deployment { continue }
+        if !Admission.allowed(index) { return .None }
         transition(id, "PENDING", "Pending", "")?
         std.sys.Fs.write_atomic(path, std.bytes.of_str(id)) catch { _ => {
             recover(id)?
             fail problem("cannot persist active run")
         } }
         std.sys.Stdio.eprintln("Claimed $name $id")
-        launch(id, name) catch { e => std.sys.Stdio.eprintln(e.message) }
-        reconcile(path)?
+        return .Some(Claim { id, name })
+    }
+    .None
+}
+
+fn run_claim(job: Claim, token: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random,
+            std.sys.Net, std.sys.Poll, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks, Api } {
+    let pool_id = worker_pool_id() catch { e => {
+        std.sys.Stdio.eprintln(e.message)
+        let _ = launch(job.id, job.name) catch { failure => { std.sys.Stdio.eprintln(failure.message); return } }
         return
+    } }
+    provide { Reporter(job.id, 1) } {
+        scope {
+            let reporting = fork { background(token) }
+            let submitted = (try worker_event("submitted-flow-run", pool_id, .Some(job.id.clone()), .None, .None)).ok()
+            match (try launch(job.id, job.name)) {
+                .Ok(exit) => {
+                    let _ = (try worker_event("executed-flow-run", pool_id, .Some(job.id.clone()), submitted, .Some(exit))).ok()
+                }
+                .Err(e) => std.sys.Stdio.eprintln(e.message),
+            }
+            Report.close()
+            if reporting.join_ok() is .Err(e) { std.sys.Stdio.eprintln(e.message) }
+        }
     }
 }
 
-fn serve() needs { std.sys.Host, Api } fails { Problem } {
-    let _ = pool()?
-    let path = std.sys.Env.var_non_empty("BLOOD_ACTIVE") ?? fail problem("missing active run path")
+fn slot(index: u64, path: str, token: str) needs { std.sys.Net, std.sys.Poll, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, Api, Admission } {
     while true {
-        heartbeat() catch { e => std.sys.Stdio.eprintln(e.message) }
-        for _ in 0..3u64 {
-            poll(path) catch { e => std.sys.Stdio.eprintln(e.message) }
-            std.sys.Clock.sleep(std.time.seconds(10))
+        reconcile(path) catch { e => {
+            std.sys.Stdio.eprintln(e.message)
+            std.sys.Clock.sleep(std.time.seconds(5))
+            continue
+        } }
+        let delay = std.time.seconds(10)
+        let next = claim(path, index, mut delay) catch { e => { std.sys.Stdio.eprintln(e.message); Option<Claim>.None } }
+        if next is .Some(job) {
+            run_claim(job, token)
+        } else {
+            std.sys.Clock.sleep(delay)
         }
+    }
+}
+
+fn serve(token: str) needs { std.sys.Host, Api, http.HostLookup, std.tasks.Tasks } fails { Problem } {
+    let name = pool()?
+    let path = std.sys.Env.var_non_empty("BLOOD_ACTIVE") ?? fail problem("missing active run path")
+    let count = std.num.parse_u64(std.sys.Env.var_non_empty("BLOOD_SLOTS") ?? "1") ?? 0
+    if count < 1 || count > 8 { fail problem("expected 1 to 8 slots") }
+    provide { Capacity } { supervise(name, token, path, count) }
+}
+
+priv fn supervise(name: str, token: str, path: str, count: u64)
+    needs { std.sys.Host, Api, http.HostLookup, std.tasks.Tasks, Admission } {
+    if count == 0 { return control(name, token) }
+    let n = count - 1
+    let file = if n == 0 { path.clone() } else { "$path.$n" }
+    scope {
+        let worker = fork { provide { std.sys.Env.Snapshot } { slot(n, file, token) } }
+        supervise(name, token, path, n)
+        worker.join_ok()
     }
 }

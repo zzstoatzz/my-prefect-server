@@ -1,0 +1,47 @@
+namespace pilot
+
+@derive(Copy)
+struct Outcome { pid: u32, code: i64 }
+
+fn worker_event(action: str, pool_id: str, run: Option<str>, previous: Option<str>, result: Option<Outcome>) -> str
+    needs { std.sys.Clock, std.sys.Random, Report } fails { Problem } {
+    let id = uuid()?
+    let related: Vec<str> = ["{\"prefect.resource.id\":\"prefect.work-pool.$pool_id\",\"prefect.resource.role\":\"work-pool\"}"]
+    if run is .Some(flow) {
+        let fields = if result is .Some(exit) {
+            ",\"prefect.infrastructure.identifier\":\"${exit.pid}\",\"prefect.infrastructure.status-code\":\"${exit.code}\""
+        } else { "" }
+        related.push("{\"prefect.resource.id\":\"prefect.flow-run.$flow\",\"prefect.resource.role\":\"flow-run\"$fields}")
+    }
+    let resource = r#"{"prefect.resource.id":"prefect.worker.blood.blood-heavypad","prefect.resource.name":"blood-heavypad","prefect.worker-type":"blood"}"#
+    Report.enqueue(.Event("{\"id\":\"$id\",\"occurred\":\"${now()}\",\"event\":\"prefect.worker.$action\",\"resource\":$resource,\"related\":[${std.text.join(related, ",")}],\"payload\":{},\"follows\":${json(previous)}}"))?
+    id
+}
+
+fn worker_pool_id() -> str needs { Api, std.sys.Env } fails { Problem } {
+    checked(field(Api.get("/work_pools/${pool()?}")?, "id")?)?
+}
+
+fn lifecycle(action: str, token: str) needs { Api, std.sys.Host, http.HostLookup } fails { Problem } {
+    if action != "started" && action != "stopped" { fail problem("expected started or stopped") }
+    let pool_id = worker_pool_id()?
+    provide { Reporter(pool_id, 1) } {
+        let _ = worker_event(action, pool_id, .None, .None, .None)?
+        Report.close()
+        let events: Vec<str> = []
+        let lines: Vec<str> = []
+        stream(token, mut events, mut lines)?
+    }
+}
+
+test "worker events carry the actual process identifier and predecessor" {
+    provide { std.sys.Host, Reporter("id", 1) } {
+        let first = worker_event("submitted-flow-run", "pool", .Some("run"), .None, .None)?
+        let _ = worker_event("executed-flow-run", "pool", .Some("run"), .Some(first.clone()), .Some(Outcome { pid: 42, code: 0 }))?
+        Report.close()
+        assert Report.take() is .Some
+        let .Some(.Event(line)) = Report.take() else { fail problem("missing outcome") }
+        assert field(parse(line)?, "follows")? == first
+        assert line.contains("\"prefect.infrastructure.identifier\":\"42\"")
+    }
+}

@@ -19,16 +19,22 @@ to the current task. The compiled worker also supplies the CLI.
   The separate Cloud recovery rehearsal retains a standalone Python probe.
 
 The worker uses a local deployment-ID allowlist.
-It never checks out flow code, interprets job variables or executes a command
-from a run. The scheduled path needs no Python runtime.
+The worker never passes a server-provided command to a shell. The two native paths need no Python runtime. Python deployments use an operator-approved process route.
 
 ## Execution
 
-One process polls blood-home and verifies heartbeats. After Pending is accepted,
-it journals the UUID and supervises a separate process group for up to 300 s.
+One control connection negotiates worker.hello.v1, heartbeats and pool
+snapshots over WebSocket. Disconnects use HTTP heartbeats and a pool read
+until reconnection. Slots query the default queue via HTTP with ten seconds
+of lookahead, then requery before admission. A paused pool closes admission.
+The service uses one slot. BLOOD_SLOTS accepts 1–8, subject to the pool limit.
+A local lock serializes claims. After Pending is accepted, each slot journals
+its UUID, starts an isolated group and records the PID. Native jobs have a
+300-second budget. Process routes configure their own limit. Worker start,
+stop, submission and execution events are distinct from task state events.
 Cancellation stops that group. systemd stops the whole cgroup on restart.
 The next poll reconciles a saved nonterminal run without repeating its effects.
-One instance per host and a pool limit of one are required. An ambiguous Pending
+Keep one service instance and drain all slots before reducing their count. An ambiguous Pending
 response or a crash between acceptance and journaling needs operator inspection.
 
 The child proposes Running and terminal flow states over HTTP. Plain Blood
@@ -44,8 +50,32 @@ Python reference points are workers/base.py, flow_engine.py, task_engine.py,
 utilities/engine and events/clients.py. The optional BLOOD_EXTERNAL deployment
 uses a trusted absolute BLOOD_EXECUTOR with one UUID argument. That executor
 owns flow state and environment setup. checks/python_canary.py demonstrates
-this contract on the unscheduled canary. External execution is disabled in
-the installed unit.
+this contract on the unscheduled canary. That legacy route is disabled in the installed unit.
+
+## Python process route
+
+mcp-fleet-health retains its Python client, concurrency limit and hourly
+schedule. ops/routes.json binds the deployment UUID to a trusted absolute uv
+binary and argument vector. The deployment command must match. The worker
+merges approved environment keys, sets Prefect run identity, creates a private
+temporary working directory and controls output streaming. Python's
+`prefect flow-run execute` handles pull steps and flow execution. Its first
+step extracts the flows subtree at MPS_PIN from the trusted registration Git
+clone. Its second selects flow-source. Keep that clone and the uv cache
+available. Treat deployment edits as code execution privileges.
+
+To return just this flow to Python's worker, restore the mcp-fleet-health
+block from 4096785, push both mirrors and verify the next scheduled runs
+on heavypad-pool after green registration. The old route is then inert.
+Never change a pool while the affected flow is running.
+
+To compare releases run `uv run --no-project python ops/profile.py` on the
+host before and after. Save stdout outside the checkout. The first record
+identifies the binary. Seven samples cover the worker PID alone. Three
+fresh inspect probes measure native client CPU microseconds and peak
+cgroup bytes with no API writes. Compare equivalent loads, check PID
+continuity and report thread churn separately. The 512 MiB service limit
+allows room for the Python supervisor and engine and is not reserved RAM.
 
 ## Release and rollback
 
@@ -82,7 +112,7 @@ and a manual Blood canary. These are the main capabilities to add by workload.
 * archive-key-watch, relay-health, watch-stream, spindle-ci-watch, albedo-alert-check,
   status-page-bluesky and energy-report need durable checkpoints, HTTP retries,
   variables and event publication.
-* mcp-atlas, strata-hourly, ingest, classify-emails, fleet-health and mcp-fleet-health
+* mcp-atlas, strata-hourly, ingest, classify-emails, fleet-health and the Python mcp-fleet-health client
   motivate concurrent submission, fan-out, joins and partial failure handling.
 * analytics-maintenance, transform, costs, bufo-traffic, brief, docket and the email
   jobs need data access, leases, snapshots and external clients. Dagster retains dbt.

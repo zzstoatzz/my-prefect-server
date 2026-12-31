@@ -407,8 +407,17 @@ deployments:
   - name: mcp-fleet-health
     entrypoint: flows/mcp_fleet_health.py:mcp_fleet_health
     tags: [watch, heavypad]
+    # The Python engine executes both steps inside its isolated workspace.
+    # The trusted registration clone already has the exact commit.
+    pull:
+      - prefect.deployments.steps.run_shell_script:
+          stream_output: true
+          script: |
+            bash -eo pipefail -c 'mkdir flow-source && git -C "$HOME/.local/share/prefect-home/registration/source" archive "${MPS_PIN#@}" flows | tar -x -C flow-source'
+      - prefect.deployments.steps.set_working_directory:
+          directory: flow-source
     work_pool:
-      name: heavypad-pool
+      name: blood-home
       job_variables:
         command: >-
           uv run --no-project --with prefect==3.9.3
