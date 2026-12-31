@@ -46,6 +46,8 @@ def main():
         for policy in policies:
             subprocess.run(
                 [str(release / "worker"), action, release.name[:8], json.dumps(policy)],
+                # Registration runs outside the worker unit on the same loopback API.
+                env={**os.environ, "BLOOD_API_PORT": "14200"},
                 check=True,
             )
 
