@@ -11,6 +11,10 @@ What we test:
   - a check task that itself errored (non-CheckResult) does fail the flow
 """
 
+import logging
+
+import pytest
+
 from flows import fleet_health
 from flows.evergreen_checks import STATUS_URL
 from flows.fleet_events import unhealthy_payload
@@ -129,3 +133,53 @@ def test_a_shallow_check_that_fails_twice_is_down(monkeypatch):
         "hub", False, "HTTP 503"
     )
     assert len(calls) == 2
+
+
+def _stream_deep(monkeypatch, seqs, events, uptime="2d 8h"):
+    """Run the deep check against two reads each of /status and /metrics."""
+    statuses = iter(seqs)
+    counters = iter(events)
+
+    def get(url):
+        if url.endswith("/status"):
+            body = f"upstream seq     {next(statuses):,}\nuptime           {uptime}\n"
+        else:
+            count = next(counters)
+            body = "jetstream_compaction_watermark_lag_seconds 31545.9\n"
+            if count is not None:
+                body += f"jetstream_livestream_events_received_total {count}\n"
+        return 200, body.encode()
+
+    monkeypatch.setattr(fleet_health, "_get", get)
+    monkeypatch.setattr(fleet_health.time, "sleep", lambda _: None)
+    monkeypatch.setattr(fleet_health, "get_run_logger", lambda: logging.getLogger("test"))
+    return fleet_health.check_stream_deep.fn()
+
+
+def test_stream_advancing_seq_is_healthy(monkeypatch):
+    assert _stream_deep(monkeypatch, [100, 7100], [50, 7050]).healthy
+
+
+def test_stream_seq_held_by_a_repair_is_healthy(monkeypatch):
+    result = _stream_deep(monkeypatch, [36903703934] * 2, [71000000, 71007000])
+    assert result.healthy
+    assert "events still arriving (+7000)" in result.detail
+
+
+def test_stream_upstream_silence_is_down(monkeypatch):
+    result = _stream_deep(monkeypatch, [36903894894] * 2, [71000000] * 2)
+    assert not result.healthy
+    assert "tail not advancing" in result.detail
+
+
+@pytest.mark.parametrize("events", [(None, 7050), (50, None), (None, None)])
+def test_stream_flat_seq_without_a_readable_event_count_is_down(monkeypatch, events):
+    result = _stream_deep(monkeypatch, [100, 100], events)
+    assert not result.healthy
+    assert "unreadable" in result.detail
+
+
+def test_stream_flat_tail_during_startup_is_not_down(monkeypatch):
+    result = _stream_deep(monkeypatch, [100, 100], [0, 0], uptime="2m")
+    assert result.healthy
+    assert result.detail.startswith("starting")

@@ -4,7 +4,8 @@ Born 2026-08-12, the morning after a day of diagnosing stream by hand. The
 things that needed discovering with ad-hoc probes are exactly what this flow
 watches:
 
-  - a live tail that serves but does not advance (seq must move between reads)
+  - a live tail that serves but does not advance (seq must move between reads,
+    or events must still be arriving while a repair holds the seq)
   - seals that stall ingest (seal duration from /metrics)
   - compaction quietly not running (watermark commit age vs its interval)
   - a wedged consumer-facing surface while /status still says "live"
@@ -61,6 +62,10 @@ SEAL_MAX_S = 10.0
 # process that is still stuck past the grace pages on the next sweep, and a
 # crash-loop keeps failing the shallow site check regardless.
 STARTUP_GRACE_S = 6 * 60
+
+# a large account repair holds "upstream seq" until its rows are written, while
+# live events keep flowing; this counter goes flat only when they stop too
+EVENTS_RECEIVED = "jetstream_livestream_events_received_total"
 
 STREAM_DEEP = "stream (deep)"
 EVERGREEN = "Evergreen inventory"
@@ -158,6 +163,10 @@ def _metric(metrics: str, name: str) -> float | None:
     return None
 
 
+def _stream_metrics() -> str:
+    return _get("https://stream.waow.tech/metrics")[1].decode()
+
+
 @task(retries=1, retry_delay_seconds=15)
 def check_stream_deep() -> CheckResult:
     """The checks unique to stream: tail advance, seal cost, compaction age."""
@@ -168,13 +177,17 @@ def check_stream_deep() -> CheckResult:
     if st != 200:
         return CheckResult(STREAM_DEEP, False, f"/status returned {st}")
     seq_a = _status_int(body_a.decode(), "upstream seq")
+    events_a = _metric(_stream_metrics(), EVENTS_RECEIVED)
 
     time.sleep(TAIL_WINDOW_S)
     _, body_b = _get("https://stream.waow.tech/status")
     text_b = body_b.decode()
     seq_b = _status_int(text_b, "upstream seq")
+    metrics = _stream_metrics()
+    events_b = _metric(metrics, EVENTS_RECEIVED)
 
     starting = False
+    repair_events: float | None = None
     uptime_s = _uptime_seconds(_status_fields(text_b).get("uptime"))
     if seq_a is None or seq_b is None:
         problems.append("could not parse upstream seq from /status")
@@ -182,13 +195,19 @@ def check_stream_deep() -> CheckResult:
         if uptime_s is not None and uptime_s < STARTUP_GRACE_S:
             # deploy booting: ingest holds until the tombstone rebuild ends
             starting = True
+        elif events_a is not None and events_b is not None and events_b > events_a:
+            repair_events = events_b - events_a
         else:
             # "state live" only means the process serves; the tail is alive
-            # only if the seq moved across the window
-            problems.append(f"tail not advancing: seq {seq_a} -> {seq_b} over {TAIL_WINDOW_S}s")
-
-    _, metrics_raw = _get("https://stream.waow.tech/metrics")
-    metrics = metrics_raw.decode()
+            # only if the seq or the event count moved across the window
+            events = (
+                f"{EVENTS_RECEIVED} unreadable"
+                if events_a is None or events_b is None
+                else f"events received +{events_b - events_a:.0f}"
+            )
+            problems.append(
+                f"tail not advancing: seq {seq_a} -> {seq_b}, {events} over {TAIL_WINDOW_S}s"
+            )
 
     seal_sum = _metric(metrics, "jetstream_segment_seal_duration_seconds_sum")
     seal_count = _metric(metrics, "jetstream_segment_seal_duration_seconds_count")
@@ -210,6 +229,8 @@ def check_stream_deep() -> CheckResult:
     )
     if starting:
         detail = f"starting (tail held for startup rebuild): {detail}"
+    if repair_events is not None:
+        detail = f"seq held, events still arriving (+{repair_events:.0f}): {detail}"
     if problems:
         for p in problems:
             logger.warning("stream: %s", p)
