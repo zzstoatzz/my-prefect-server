@@ -581,21 +581,43 @@ def test_costs_names_the_run_incomplete_when_a_connector_reports_a_gap(monkeypat
     assert wrote[0].line_items[0].project == "app"
 
 
-def test_turso_bills_the_scaler_plan_to_shared_by_default(monkeypatch):
+@pytest.mark.parametrize(
+    ("end", "expected"),
+    [
+        (dt.datetime(2026, 12, 31, 23, 59, tzinfo=dt.UTC), [("scaler-plan", 2900)]),
+        (
+            dt.datetime(2027, 1, 1, tzinfo=dt.UTC),
+            [("developer-plan", 599), ("developer-read-estimate", 600)],
+        ),
+    ],
+)
+def test_turso_plan_boundary(monkeypatch, end, expected):
     from mps.costs.connectors.turso import TursoConnector
 
-    monkeypatch.delenv("TURSO_PLAN", raising=False)
-    monkeypatch.delenv("TURSO_PLAN_USD", raising=False)
-    items = asyncio.run(TursoConnector().collect(Period.trailing_month()))
+    for key in ("TURSO_PLAN", "TURSO_PLAN_USD", "TURSO_MONTHLY_READS"):
+        monkeypatch.delenv(key, raising=False)
+    items = asyncio.run(TursoConnector().collect(Period.trailing_month(end)))
+    assert [(i.service, i.amount) for i in items] == expected
+    assert all(i.provider == "turso" and i.project == "shared" and i.estimated for i in items)
 
-    assert [(i.provider, i.project, i.service, i.amount, i.estimated) for i in items] == [
-        ("turso", "shared", "scaler-plan", 2900, True)
-    ]
+
+@pytest.mark.parametrize(
+    "reads,total", [(0, 599), (2_500_000_000, 599), (2_500_000_001, 699), (3_500_000_000, 699)]
+)
+def test_turso_developer_reads(monkeypatch, reads, total):
+    from mps.costs.connectors.turso import TursoConnector
+
+    monkeypatch.setenv("TURSO_PLAN", "developer")
+    monkeypatch.delenv("TURSO_PLAN_USD", raising=False)
+    monkeypatch.setenv("TURSO_MONTHLY_READS", str(reads))
+    items = asyncio.run(TursoConnector().collect(Period.trailing_month()))
+    assert sum(item.amount for item in items) == total
 
 
 def test_turso_price_override_and_unknown_plan(monkeypatch):
     from mps.costs.connectors.turso import TursoConnector
 
+    monkeypatch.setenv("TURSO_PLAN", "scaler")
     monkeypatch.setenv("TURSO_PLAN_USD", "24.92")
     assert asyncio.run(TursoConnector().collect(Period.trailing_month()))[0].amount == 2492
 

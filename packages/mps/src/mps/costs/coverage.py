@@ -12,7 +12,7 @@ LIMITS = {
     "hetzner": "Inventory at list prices; excludes traffic, discounts and taxes.",
     "cloudflare": "R2 storage estimates and configured fixed charges; fixed charges need invoice reconciliation; operations and other usage are excluded.",
     "neon": "Usage-based billing not reconciled; no plan minimum is assumed.",
-    "turso": "Configured plan list price, not live billing; annual discounts and overage are excluded.",
+    "turso": "Monthly plan and Developer read forecast. Live billing, discounts and other overages are excluded.",
     "anthropic": "Coral process-lifetime meter extrapolated to 30 days; other applications are excluded.",
     "typesafe": "Coral process-lifetime meter extrapolated to 30 days; account-wide billing is not measured.",
     "openrouter": "Configured key only; other keys, upstream BYOK charges and credit-purchase fees are excluded.",
