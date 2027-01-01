@@ -18,10 +18,15 @@ sed -i 's|https://plc.directory/|http://127.0.0.1:24972/|;s|base.starts_with("ht
 sed -i 's/http.ClientFetchConfig {}/http.ClientFetchConfig { allow_http: true, allow_private_ips: true }/' pilot/pulls.blood
 grep -q '127.0.0.1:24972/' pilot/pulls.blood
 ! grep -q 'plc.directory' pilot/pulls.blood || exit 1
+sed -i 's|https://plc.directory/|http://127.0.0.1:24973/doc/|;s|https://relay.waow.tech|http://127.0.0.1:24973/first|;s|https://relay1.us-east.bsky.network|http://127.0.0.1:24973/second|' pilot/atlas_discovery.blood
+sed -i 's|https://mcp.waow.tech/api/atlas.json|http://127.0.0.1:24973/ingest|;s/allow_http: true }/allow_http: true, allow_private_ips: true }/;s/delays: \[10,20\]/delays: [0,0]/g;s/delays: \[15\]/delays: [0]/' pilot/atlas.blood
+grep -q '127.0.0.1:24973/ingest' pilot/atlas.blood
+! grep -Eq 'https://(plc.directory|relay[.1]|mcp.waow.tech/api)' pilot/atlas*.blood || exit 1
 blood build pilot -o fake
 container=$(docker run --pull=never --rm -d -p 127.0.0.1:24970:4200 --memory 512m --cpus 1 "$image")
 curl -fsS --noproxy '*' --retry-all-errors --retry 6 --retry-delay 1 http://127.0.0.1:24970/api/health >/dev/null
 export NO_PROXY=127.0.0.1,localhost
-uv run --offline --no-project python "$base/checks/phi/verify.py"
-uv run --offline --no-project python "$base/checks/phi/home.py"
-uv run --offline --no-project python "$base/checks/phi/pulls.py"
+uv run --offline --no-project python "$base/checks/native/verify.py"
+uv run --offline --no-project python "$base/checks/native/home.py"
+uv run --offline --no-project python "$base/checks/native/pulls.py"
+uv run --offline --no-project python "$base/checks/native/atlas.py"

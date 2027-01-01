@@ -1,0 +1,111 @@
+namespace pilot
+
+priv const ATLAS_COLLECTION: str = "tech.waow.mcp.server"
+priv const ATLAS_USER_AGENT: str = "mcp-atlas/0.1 (+https://mcp.waow.tech; @zzstoatzz.io)"
+
+@derive(http.Query)
+struct AtlasQuery {
+    collection: str
+    limit: u64
+    repo: Option<str> = .None
+    cursor: Option<str> = .None
+}
+
+fn atlas_get(url: str, timeout: u64) -> std.json.Value needs { http.Client } fails { prefect.Problem } {
+    let req = http.ClientRequest.new(.Get,url)
+        .with_timeout(http.ClientTimeout { connect_ms: timeout, headers_ms: timeout, idle_ms: timeout, total_ms: timeout })
+        .with_max_response_bytes(8_388_608)
+        .with_header("User-Agent",ATLAS_USER_AGENT) catch { _ => fail prefect.problem("invalid atlas request") }
+    let res = http.Client.execute(req) catch { _ => fail prefect.problem("atlas lookup failed") }
+    if res.status < 200 || res.status >= 300 { fail prefect.problem("atlas lookup HTTP ${res.status}") }
+    prefect.parse(std.text.from_utf8(res.body) catch { _ => fail prefect.problem("invalid JSON encoding") })?
+}
+
+fn atlas_cursor(page: std.json.Value, mut seen: Set<str>) -> Option<str> fails { prefect.Problem } {
+    let cursor = txt(page,"cursor")
+    if cursor.is_empty() { return .None }
+    if !seen.insert(cursor.clone()) { fail prefect.problem("repeated pagination cursor") }
+    .Some(cursor)
+}
+
+fn atlas_relay(base: str, mut dids: Set<str>) needs { http.Client } fails { prefect.Problem } {
+    let seen = Set.new<str>()
+    let cursor: Option<str> = .None
+    loop {
+        let query = http.format_query(AtlasQuery { collection: ATLAS_COLLECTION, limit: 500, cursor: cursor.clone() })
+        let page = atlas_get("$base/xrpc/com.atproto.sync.listReposByCollection?$query",30000)?
+        if page.get_view("repos") is .Some(rows) {
+            for repo in items(rows)? { let _ = dids.insert(prefect.field(repo,"did")?) }
+        }
+        cursor = atlas_cursor(page,mut seen)?
+        if cursor is .None { break }
+    }
+}
+
+fn atlas_dids() -> Vec<str> needs { http.Client, prefect.Report, std.sys.Clock } fails { prefect.Problem } {
+    let dids = Set.new<str>()
+    let ok = false
+    for base in ["https://relay.waow.tech","https://relay1.us-east.bsky.network"] {
+        match (try atlas_relay(base,mut dids)) {
+            .Ok(_) => { ok = true }
+            .Err(e) => prefect.log(.None,30,"$base failed: ${e.message}")?,
+        }
+    }
+    if !ok { fail prefect.problem("every relay failed enumerating $ATLAS_COLLECTION") }
+    let sorted: Vec<str> = []
+    for did in dids.items_view() { sorted.push(did.clone()) }
+    sorted.sort()
+    sorted
+}
+
+fn atlas_identity(doc: std.json.Value) -> (Option<str>,Option<str>) fails { prefect.Problem } {
+    let handle: Option<str> = .None
+    if doc.get_view("alsoKnownAs") is .Some(aliases) {
+        for alias in items(aliases)? {
+            let s = alias.as_str() ?? continue
+            if s.starts_with("at://") { handle = .Some(s[5..].clone()); break }
+        }
+    }
+    if doc.get_view("service") is .Some(services) {
+        for service in items(services)? {
+            if txt(service,"id").ends_with("#atproto_pds") {
+                return (handle,atlas_url(txt(service,"serviceEndpoint")))
+            }
+        }
+    }
+    (handle,.None)
+}
+
+fn atlas_records(did: str) -> Vec<AtlasRecord> needs { http.Client } fails { prefect.Problem } {
+    let doc = if did.starts_with("did:plc:") { atlas_get("https://plc.directory/$did",15000)? }
+        else if did.starts_with("did:web:") { atlas_get("https://${did[8..]}/.well-known/did.json",15000)? }
+        else { return [] }
+    let (handle,pds) = atlas_identity(doc)?
+    let base = pds ?? return []
+    let entries: Vec<AtlasRecord> = []
+    let seen = Set.new<str>()
+    let cursor: Option<str> = .None
+    loop {
+        let query = http.format_query(AtlasQuery { collection: ATLAS_COLLECTION, limit: 100, repo: .Some(did.clone()), cursor: cursor.clone() })
+        let page = atlas_get("$base/xrpc/com.atproto.repo.listRecords?$query",15000)?
+        let .Some(records) = page.get_view("records") else { break }
+        if records.len() == 0 { break }
+        for row in items(records)? {
+            if atlas_record(did,handle,txt(row,"uri"),val(row,"value")) is .Some(entry) {
+                entries.push(entry.clone())
+            }
+        }
+        cursor = atlas_cursor(page,mut seen)?
+        if cursor is .None { break }
+    }
+    entries
+}
+
+test "atlas cursors are escaped and cycles stop the crawl" {
+    let q = http.format_query(AtlasQuery { collection: ATLAS_COLLECTION, limit: 100, cursor: .Some("a&b") })
+    assert !q.contains("a&b") && q.contains("a%26b")
+    let seen = Set.new<str>()
+    let page = prefect.parse(r#"{"cursor":"a&b"}"#)?
+    assert atlas_cursor(page,mut seen)? == .Some("a&b")
+    assert (try atlas_cursor(page,mut seen)) is .Err
+}

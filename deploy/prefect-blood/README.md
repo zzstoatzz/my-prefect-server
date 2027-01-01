@@ -25,8 +25,10 @@ See [ecosystem monitoring](ECOSYSTEM.md) for the private project watcher and its
 
 ## Phi and migration checks
 
-[Phi](pilot/phi.blood) runs one definition for seven slots. Six use their original UTC clocks. Pull review is trigger-only. Use `bash checks/phi/run.sh` with cached packages and the local Zig image to exercise actual retry decisions and a loopback control endpoint. Never probe a real slot by sending a regular trigger. The live validation parameter checks health and a reserved nonexistent slot, returning Validated without starting a pass.
+[Phi](pilot/phi.blood) runs one definition for seven slots. Six use their original UTC clocks. Pull review is trigger-only. Use `bash checks/native/run.sh` with cached packages and the local Zig image to exercise actual retry decisions and a loopback control endpoint. Never probe a real slot by sending a regular trigger. The live validation parameter checks health and a reserved nonexistent slot, returning Validated without starting a pass.
 
 The same check runs the [manual home canary](pilot/home_canary.blood) and [Tangled reconciliation](pilot/pulls.blood). It inspects the saved table, feeds comments from two loopback PDSes and runs reconciliation twice. The first run recovers missed comments. The second should emit nothing. Production shares a 300-entry history with the [stream bridge](../pull-comment-bridge/README.md) and leaves comments younger than ten minutes to it.
+
+[MCP Atlas](pilot/atlas.blood) unions two relays, fetches up to twelve publishers concurrently, and probes the resulting servers before one authenticated upload. An exhausted repository retry stops publication. The [local suite](checks/native/atlas.py) covers partial and total outages, authentication challenges, pagination and upload retries. It never uses the live token. The [layout](pilot/atlas_layout.blood) uses stable vocabulary order. The Python reference can mirror an axis between processes because it builds the vocabulary from sets.
 
 The [migration order and safety checks](MIGRATIONS.md) cover the remaining pools. The older Python Phi function remains available to offline reference tests and direct callers including the drift audit.

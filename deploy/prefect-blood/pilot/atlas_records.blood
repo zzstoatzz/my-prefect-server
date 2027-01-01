@@ -1,0 +1,113 @@
+namespace pilot
+
+// Match mcp-atlas.records at 238d50fc. Publishers control every field.
+@derive(std.Json)
+struct AtlasTool { name: str, description: Option<str> }
+
+@derive(std.Json)
+struct AtlasEnv { name: str, required: bool, description: Option<str> }
+
+@derive(std.Json)
+struct AtlasRecord {
+    did: str
+    handle: Option<str>
+    uri: str
+    name: str
+    description: str
+    repo: Option<str>
+    url: Option<str>
+    manifest: Option<str>
+    framework: Option<str>
+    language: Option<str>
+    transport: Option<str>
+    tools: Vec<AtlasTool>
+    environment: Vec<AtlasEnv>
+    packages: Vec<std.json.Value>
+    createdAt: Option<str>
+}
+
+// Limits in the lexicon count Unicode scalars, not UTF-8 bytes.
+fn atlas_text(raw: str, limit: u64) -> str {
+    let text = raw.trim()
+    if text.len() <= limit { return text.clone() }
+    let out = ""
+    let count = 0u64
+    for c in text.chars() {
+        if count == limit { break }
+        std.text.push_scalar(mut out, c)
+        count += 1
+    }
+    out
+}
+
+fn atlas_optional(text: str, limit: u64) -> Option<str> {
+    let value = atlas_text(text,limit)
+    if value.is_empty() { .None } else { .Some(value) }
+}
+
+fn atlas_url(text: str) -> Option<str> {
+    if text.starts_with("https://") || text.starts_with("http://") { .Some(text.clone()) } else { .None }
+}
+
+fn atlas_record(did: str, handle: Option<str>, uri: str, value: std.json.Value) -> Option<AtlasRecord> {
+    let name = atlas_optional(txt(value,"name"),64) ?? return .None
+    let description = atlas_optional(txt(value,"description"),500) ?? return .None
+    let tools: Vec<AtlasTool> = []
+    if value.get_view("tools") is .Some(raw) && raw.is_array() {
+        for i in 0..raw.len() {
+            let t = raw.at(i) ?? continue
+            let label = t.as_str() ?? txt(t,"name")
+            let title = atlas_optional(label,128) ?? continue
+            tools.push(AtlasTool { name: title, description: atlas_optional(txt(t,"description"),300) })
+            if tools.len() == 128 { break }
+        }
+    }
+    let environment: Vec<AtlasEnv> = []
+    if value.get_view("environment") is .Some(raw) && raw.is_array() {
+        for i in 0..std.num.min(raw.len(),32) {
+            let item = raw.at(i) ?? continue
+            let key = prefect.field(item,"name") ?? continue
+            environment.push(AtlasEnv { name: atlas_text(key,64), required: flag(item,"required"),
+                description: atlas_optional(txt(item,"description"),300) })
+        }
+    }
+    let packages: Vec<std.json.Value> = []
+    if value.get_view("packages") is .Some(raw) && raw.is_array() {
+        for i in 0..std.num.min(raw.len(),8) {
+            let item = raw.at(i) ?? continue
+            let registry = prefect.field(item,"registry") ?? continue
+            let identifier = prefect.field(item,"identifier") ?? continue
+            let pkg = std.json.object()
+            pkg.push("registry",.Str(atlas_text(registry,32)))
+            pkg.push("identifier",.Str(atlas_text(identifier,128)))
+            if atlas_optional(txt(item,"version"),64) is .Some(version) {
+                pkg.push("version",.Str(version.clone()))
+            }
+            packages.push(pkg.finish())
+        }
+    }
+    let transport = txt(value,"transport")
+    let framework = prefect.field(value,"framework") catch { _ => "" }
+    .Some(AtlasRecord {
+        did: did.clone(), handle: handle.clone(), uri: uri.clone(), name, description,
+        repo: atlas_url(txt(value,"repo")), url: atlas_url(txt(value,"url")),
+        manifest: atlas_url(txt(value,"manifest")),
+        framework: if val(value,"framework") is .Str { .Some(framework.trim().clone()) } else { .None },
+        language: if val(value,"language") is .Str { .Some(atlas_text(txt(value,"language"),32)) } else { .None },
+        transport: if transport == "http" || transport == "stdio" { .Some(transport) } else { .None },
+        tools, environment, packages, createdAt: (try prefect.field(value,"createdAt")).ok(),
+    })
+}
+
+test "atlas accepts legacy tools and enforces scalar limits" {
+    assert atlas_text("  é🎹x  ",2) == "é🎹"
+    assert atlas_record("did",.None,"uri",prefect.parse(r#"{"name":"  ","description":"valid"}"#)?) is .None
+    let raw = prefect.parse(r#"{"name":" a ","description":"b","url":"ftp://bad","tools":[42,"a",{"name":"x","description":5}],"environment":[{"name":" PATH ","required":1}],"packages":[{"identifier":"app","registry":"npm"}]}"#)?
+    let entry = atlas_record("did",.None,"uri",raw) ?? fail prefect.problem("missing entry")
+    assert entry.name == "a" && entry.url is .None
+    assert entry.tools.len() == 2 && entry.tools[1].description is .None
+    assert entry.environment[0].name == "PATH" && !entry.environment[0].required
+    assert entry.packages[0].get_view("version") is .None
+    let saved = prefect.parse(prefect.json(entry))?
+    assert prefect.member(saved,"handle")?.is_null()
+}

@@ -1,0 +1,175 @@
+namespace pilot
+
+// Same TF-IDF and two deflated power iterations as mcp-atlas.records.
+// Use first appearance for column order so a new process cannot reorder the
+// vocabulary via a randomized set. Only store nonzero document terms.
+struct AtlasWeight { column: u64, weight: f64 }
+struct AtlasMatrix { rows: Vec<Vec<AtlasWeight>>, means: Vec<f64> }
+struct AtlasPoint { x: f64, y: f64 }
+
+fn atlas_words(s: str) -> Vec<str> {
+    let words: Vec<str> = []
+    let word = ""
+    let size = 0u64
+    for c in std.text.lower(s).chars() {
+        if std.text.is_alphanumeric(c) {
+            std.text.push_scalar(mut word,c)
+            size += 1
+        } else {
+            if size > 2 { words.push(word.clone()) }
+            word = ""
+            size = 0
+        }
+    }
+    if size > 2 { words.push(word.clone()) }
+    words
+}
+
+fn atlas_terms(record: AtlasRecord) -> Vec<str> {
+    let text = "${record.name} ${record.description} ${record.framework.clone() ?? ""}"
+    for t in record.tools { text.push(" ${t.name}") }
+    for t in record.tools { text.push(" ${t.description.clone() ?? ""}") }
+    atlas_words(text)
+}
+
+fn atlas_unit(mut values: Vec<f64>) {
+    let square = 0.0
+    for v in values { square += v*v }
+    if square > 0.0 {
+        let norm = std.f64.sqrt(square)
+        for i in 0..values.len() { values[i] = values[i]/norm }
+    }
+}
+
+fn atlas_matrix(entries: Vec<AtlasRecord>) -> AtlasMatrix {
+    let vocab = Map.new<str,u64>()
+    let freq: Vec<f64> = []
+    let docs: Vec<Vec<AtlasWeight>> = []
+    for e in entries {
+        let counts = Map.new<u64,f64>()
+        for word in atlas_terms(e) {
+            let col = vocab.lookup(word) ?? vocab.len()
+            if col == freq.len() {
+                vocab.insert(word.clone(),col)
+                freq.push(0.0)
+            }
+            let prev = counts.lookup(col) ?? 0.0
+            counts.insert(col,prev+1.0)
+        }
+        let row: Vec<AtlasWeight> = []
+        for col in counts.keys_view() {
+            freq[col] = freq[col]+1.0
+            row.push(AtlasWeight { column: col, weight: counts.lookup(col) ?? 0.0 })
+        }
+        docs.push(row)
+    }
+    let means: Vec<f64> = []
+    let n = entries.len().to_f64()
+    let idf: Vec<f64> = []
+    for df in freq {
+        means.push(0.0)
+        idf.push(std.f64.ln((1.0+n)/(1.0+df)))
+    }
+    let rows: Vec<Vec<AtlasWeight>> = []
+    for doc in docs {
+        let values: Vec<f64> = []
+        for term in doc { values.push(term.weight*idf[term.column]) }
+        // Normalization cancels the common 1 / document length factor.
+        atlas_unit(mut values)
+        let row: Vec<AtlasWeight> = []
+        for i in 0..doc.len() {
+            let col = doc[i].column
+            means[col] = means[col]+values[i]/n
+            row.push(AtlasWeight { column: col, weight: values[i] })
+        }
+        rows.push(row)
+    }
+    AtlasMatrix { rows, means }
+}
+
+fn atlas_dot(a: Vec<f64>, b: Vec<f64>) -> f64 {
+    let sum = 0.0
+    for i in 0..a.len() { sum += a[i]*b[i] }
+    sum
+}
+
+fn atlas_project(m: AtlasMatrix, axis: Vec<f64>) -> Vec<f64> {
+    let center = atlas_dot(m.means,axis)
+    let scores: Vec<f64> = []
+    for row in m.rows {
+        let score = -center
+        for t in row { score += t.weight*axis[t.column] }
+        scores.push(score)
+    }
+    scores
+}
+
+fn atlas_axis(m: AtlasMatrix, first: Vec<f64>) -> Vec<f64> {
+    let axis: Vec<f64> = []
+    for j in 0..m.means.len() { axis.push(std.f64.sin(j.to_f64()+1.0)) }
+    for _ in 0..60 {
+        if !first.is_empty() {
+            let dot = atlas_dot(axis,first)
+            for j in 0..axis.len() { axis[j] = axis[j]-dot*first[j] }
+        }
+        let scores = atlas_project(m,axis)
+        let sum = 0.0
+        for score in scores { sum += score }
+        for j in 0..axis.len() { axis[j] = -sum*m.means[j] }
+        for i in 0..scores.len() {
+            for t in m.rows[i] { axis[t.column] = axis[t.column]+scores[i]*t.weight }
+        }
+        atlas_unit(mut axis)
+    }
+    axis
+}
+
+fn atlas_scale(scores: Vec<f64>) -> Vec<f64> {
+    let low = scores[0]
+    let high = scores[0]
+    for v in scores { low = std.num.min(low,v); high = std.num.max(high,v) }
+    let scaled: Vec<f64> = []
+    for v in scores {
+        let x = if high-low < 1.0e-12 { 0.5 } else { 0.1+0.8*(v-low)/(high-low) }
+        scaled.push(std.f64.round_ties_even(x*10000.0)/10000.0)
+    }
+    scaled
+}
+
+fn atlas_positions(entries: Vec<AtlasRecord>) -> Vec<AtlasPoint> {
+    if entries.is_empty() { return [] }
+    let matrix = atlas_matrix(entries)
+    let first = atlas_axis(matrix,[])
+    let xs = atlas_scale(atlas_project(matrix,first))
+    let ys = atlas_scale(atlas_project(matrix,atlas_axis(matrix,first)))
+    let points: Vec<AtlasPoint> = []
+    for i in 0..entries.len() { points.push(AtlasPoint { x: xs[i], y: ys[i] }) }
+    points
+}
+
+test "atlas terms and degenerate projections" {
+    assert atlas_words("a Pi work-Café 123") == ["work","café","123"]
+    assert atlas_positions([]).is_empty()
+    let record = atlas_record("did",.None,"u",prefect.parse(r#"{"name":"demo","description":"test"}"#)?) ?? fail prefect.problem("bad fixture")
+    let points = atlas_positions([record.clone(),record.clone()])
+    for p in points { assert p.x == 0.5 && p.y == 0.5 }
+}
+
+test "atlas layout agrees with pinned Python projection up to axis orientation" {
+    // mcp-atlas 238d50fc, PYTHONHASHSEED=0. Seed 42 flips X.
+    let docs: Vec<AtlasRecord> = []
+    for text in ["search local music lyrics", "search local music labels", "remote code developer tools", "search developer tools", "outdoor gear prices"] {
+        let raw = prefect.parse("{\"name\":\"service\",\"description\":${prefect.json(text)}}")?
+        docs.push(atlas_record("did",.None,"u",raw) ?? fail prefect.problem("bad record"))
+    }
+    let points = atlas_positions(docs)
+    let xs: Vec<f64> = [0.1,0.1,0.9,0.8132,0.479]
+    let ys: Vec<f64> = [0.8712,0.8712,0.8494,0.9,0.1]
+    assert points.len() == 5
+    for i in 0..5u64 {
+        let x = if points[0].x > 0.5 { 1.0-points[i].x } else { points[i].x }
+        let y = if points[4].y > 0.5 { 1.0-points[i].y } else { points[i].y }
+        assert std.f64.abs(x-xs[i]) < 0.0003
+        assert std.f64.abs(y-ys[i]) < 0.0003
+    }
+}

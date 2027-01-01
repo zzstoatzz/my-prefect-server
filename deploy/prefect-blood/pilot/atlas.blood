@@ -1,0 +1,118 @@
+namespace pilot
+
+priv const ATLAS_ENDPOINT: str = "https://mcp.waow.tech/api/atlas.json"
+priv const ATLAS_INIT: str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"mcp-atlas-crawler","version":"0.1"}}}"#
+
+struct Probed { entry: AtlasRecord, alive: Option<bool>, auth: Option<bool> }
+
+fn atlas_status(url: str) -> u64 needs { http.Client } {
+    let timeout = http.ClientTimeout { connect_ms: 5000, headers_ms: 5000, idle_ms: 5000, total_ms: 5000 }
+    let req = http.ClientRequest.new(.Post,url).with_timeout(timeout)
+        .with_max_response_bytes(4_194_304)
+        .with_bytes_body(std.bytes.of_str(ATLAS_INIT))
+        .with_header("User-Agent",ATLAS_USER_AGENT) ?? return 0
+    let accept = (move req).with_header("Accept","application/json, text/event-stream") ?? return 0
+    let json = (move accept).with_header("Content-Type","application/json") ?? return 0
+    let res = http.execute_with_redirects(json,http.RedirectConfig {}) ?? return 0
+    res.status.to_u64()
+}
+
+fn atlas_probe(rows: Vec<Vec<AtlasRecord>>) -> Vec<Probed> needs { http.Client } fails { prefect.Problem } {
+    let out: Vec<Probed> = []
+    for group in rows {
+        for entry in group {
+            let alive: Option<bool> = .None
+            let auth: Option<bool> = .None
+            if entry.url is .Some(url) {
+                let code = atlas_status(url)
+                let protected = code == 401 || code == 403
+                alive = .Some(protected || (code >= 200 && code < 300))
+                auth = .Some(protected)
+            }
+            out.push(Probed { entry: entry.clone(), alive, auth })
+        }
+    }
+    out
+}
+
+@derive(std.Json)
+struct AtlasSnapshot { generatedAt: str, collection: str, servers: Vec<std.json.Value> }
+
+fn atlas_payload(found: Vec<Probed>, at: str) -> str fails { prefect.Problem } {
+    let results = found.clone()
+    results.sort_by(|a: Probed,b: Probed| -> std.Ordering {
+        let x = a.entry.createdAt.clone() ?? ""
+        let y = b.entry.createdAt.clone() ?? ""
+        let order = std.slice.cmp(std.bytes.of_str(y),std.bytes.of_str(x))
+        if order is .Equal { return std.slice.cmp(std.bytes.of_str(b.entry.uri),std.bytes.of_str(a.entry.uri)) }
+        order
+    })
+    let entries: Vec<AtlasRecord> = []
+    for r in results { entries.push(r.entry.clone()) }
+    let points = atlas_positions(entries)
+    let servers: Vec<std.json.Value> = []
+    for i in 0..results.len() {
+        let r = results[i]
+        let row = std.json.object()
+        let .Object { keys, values } = prefect.parse(prefect.json(r.entry))? else { fail prefect.problem("invalid atlas entry") }
+        for j in 0..keys.len() { row.push(keys[j],values[j].clone()) }
+        row.push("alive", prefect.parse(prefect.json(r.alive))?)
+        row.push("authRequired", prefect.parse(prefect.json(r.auth))?)
+        row.push("x",numeric(points[i].x)?)
+        row.push("y",numeric(points[i].y)?)
+        servers.push(row.finish())
+    }
+    prefect.json(AtlasSnapshot { generatedAt: at.clone(), collection: ATLAS_COLLECTION, servers })
+}
+
+fn atlas_publish(body: str) -> bool needs { prefect.Api, prefect.Settings, http.Client } fails { prefect.Problem } {
+    let token = prefect.Settings.var_non_empty("MCP_ATLAS_INGEST_TOKEN") ?? block_token("mcp-atlas-ingest-token")?
+    if token.is_empty() { fail prefect.problem("atlas token missing") }
+    // Keep the bearer token on the fixed ingest endpoint. Never follow a redirect.
+    let req = http.ClientRequest.new(.Post,ATLAS_ENDPOINT)
+        .with_timeout(http.ClientTimeout { connect_ms: 30000, headers_ms: 30000, idle_ms: 30000, total_ms: 30000 })
+        .with_bytes_body(std.bytes.of_str(body))
+        .with_header("User-Agent",ATLAS_USER_AGENT) catch { _ => fail prefect.problem("invalid atlas request") }
+    let json = (move req).with_header("Content-Type","application/json") catch { _ => fail prefect.problem("invalid media type") }
+    let ingest = (move json).with_header("Authorization","Bearer $token") catch { _ => fail prefect.problem("invalid atlas credential") }
+    let response = http.Client.execute(ingest) catch { _ => fail prefect.problem("atlas publication failed") }
+    if response.status < 200 || response.status >= 300 { fail prefect.problem("atlas publication HTTP ${response.status}") }
+    true
+}
+
+fn atlas_sweep() -> (u64,prefect.Output<Vec<Probed>>)
+    needs { http.Client, prefect.Report, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { prefect.Problem } {
+    let relay = prefect.Retry { delays: [10,20], jitter: true }
+    let dids = relay.step("enumerate_dids",{ => try atlas_dids() })?
+    let retry = prefect.Retry { delays: [15] }
+    let replies: Vec<Result<prefect.Output<Vec<AtlasRecord>>,prefect.Problem>> = []
+    let offset = 0u64
+    while offset < dids.value.len() {
+        let end = std.num.min(offset+12,dids.value.len())
+        let group = std.tasks.par_map(dids.value[offset..end], { did =>
+            try retry.child(dids,"fetch_repo_records",{ => try atlas_records(did) })
+        })
+        for reply in move group { replies.push(move reply) }
+        offset = end
+    }
+    let batch = prefect.collect(move replies)
+    if !batch.errors.is_empty() { fail batch.errors[0].error.clone() }
+    let probes = batch.join("probe_liveness",{ rows => try atlas_probe(rows) })?
+    (dids.value.len(),probes)
+}
+
+fn crawl_atlas() -> prefect.Finish
+    needs { prefect.Settings, prefect.Api, prefect.Report, http.Client, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { prefect.Problem } {
+    // Discovery and probes consume untrusted addresses. Use a public-only
+    // transport distinct from the private Prefect API.
+    let (count,probes) = provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true }) } {
+        atlas_sweep()?
+    }
+    let body = atlas_payload(probes.value,prefect.now())?
+    let retry = prefect.Retry { delays: [10,20], jitter: true }
+    let _ = retry.child(probes,"publish_atlas",{ => try atlas_publish(body) })?
+    let alive = 0u64
+    for r in probes.value { if r.alive == .Some(true) { alive += 1 } }
+    prefect.log(.None,20,"atlas published: ${probes.value.len()} servers from $count DIDs ($alive live remotes)")?
+    prefect.Finish {}
+}

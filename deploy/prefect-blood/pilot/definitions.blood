@@ -39,7 +39,7 @@ fn backup_form() -> prefect.Form<BackupFreshness> { prefect.Form { defaults: Bac
     prefect.Field { name: "dr_config", kind: .PinnedText },
 ] } }
 
-fn workflow(name: str, params: std.json.Value, host: HostInputs) -> prefect.Finish needs { std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, prefect.Api, prefect.Report, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, http.HostLookup, http.Client, std.tasks.Tasks } fails { prefect.Problem } {
+fn workflow(name: str, params: std.json.Value, host: HostInputs) -> prefect.Finish needs { prefect.Settings, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, prefect.Api, prefect.Report, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, http.HostLookup, http.Client, std.tasks.Tasks } fails { prefect.Problem } {
     if phi_deployment(name) {
         let options = phi_params(params)?
         let result = with_timeout(std.time.seconds(120)) { try trigger_phi(options) } catch { _ =>
@@ -48,6 +48,7 @@ fn workflow(name: str, params: std.json.Value, host: HostInputs) -> prefect.Fini
         return result?
     }
     match name {
+        "mcp-atlas" => { let _ = prefect.bind(fleet_form(), params)?; crawl_atlas()? }
         "watch-tangled-pulls" => {
             let _ = prefect.bind(fleet_form(), params)?
             let result = with_timeout(std.time.seconds(300)) { try reconcile_pulls() } catch { _ =>
@@ -82,7 +83,7 @@ fn form_schema(name: str) -> str fails { prefect.Problem } {
         "archive-key-watch" => prefect.schema(archive_form())?,
         "mcp-fleet-health" => prefect.schema(mcp_form())?,
         "status-page-bluesky" => prefect.schema(status_form())?,
-        "watch-tangled-pulls" | "canary" | "spindle-ci-watch" | "ecosystem-watch" | "watch-stream" | "relay-health" | "fleet-health" => prefect.schema(fleet_form())?,
+        "mcp-atlas" | "watch-tangled-pulls" | "canary" | "spindle-ci-watch" | "ecosystem-watch" | "watch-stream" | "relay-health" | "fleet-health" => prefect.schema(fleet_form())?,
         "diagnostics" => prefect.schema(diagnostics_form())?,
         "backup-freshness" => prefect.schema(backup_form())?,
         _ => fail prefect.problem("unknown workflow"),
