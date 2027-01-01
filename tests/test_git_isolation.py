@@ -22,7 +22,7 @@ def test_inherited_git_dir_leaves_the_caller_repository_alone(tmp_path):
             "-p",
             "no:cacheprovider",
             "tests/test_deployment_steps.py::test_checkout_preserves_git_history_tags_and_export_ignored_files",
-            "tests/test_presence_deployment.py::test_presence_pull_uses_requested_revision",
+            "tests/test_deployment_steps.py::test_fallback_still_requires_exact_commit",
         ],
         cwd=ROOT,
         env=env,
