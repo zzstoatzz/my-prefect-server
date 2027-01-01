@@ -20,7 +20,7 @@ Each row groups implementations that can share evidence or infrastructure. Revie
 | 10 | home, phone-presence | Shared presence queue, lease and overrides. Fake bridge before actuation |
 | 11 | albedo-alert-check, pi-agent | Sandboxing, scoped credentials, default read-only behavior and human approval |
 | 12 | evergreen-timeline | Coordinate with Evergreen’s own release. Preserve git pins, browser rendering and upload recovery |
-| 13 | pub-search-atlas, atevals-daily, merge-approved | Keep both paused builds paused. Keep merge automation dormant per [retirement policy](../../docs/autofix.md). Verify in isolation without production writes |
+| 13 | pub-search-atlas, merge-approved | Keep the paused build paused. Keep merge automation dormant per [retirement policy](../../docs/autofix.md). Verify in isolation without production writes |
 
 ## Release evidence
 

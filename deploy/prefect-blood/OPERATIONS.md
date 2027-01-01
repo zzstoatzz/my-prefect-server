@@ -143,7 +143,7 @@ and a manual Blood canary. These are the main capabilities to add by workload.
   motivate concurrent submission, fan-out, joins and partial failure handling.
 * analytics-maintenance, transform, costs, bufo-traffic, brief, docket and the email
   jobs need data access, leases, snapshots and external clients. Dagster retains dbt.
-* atproto-docs, atevals-daily, pub-search-atlas, pub-search-snapshot and bisk-snapshot
+* atproto-docs, pub-search-atlas, pub-search-snapshot and bisk-snapshot
   need pinned builds or artifact delivery. Retain paused schedules.
 * Keep the independent diagnostics canary separate from the manual home flow. Coordinate timeline changes with Evergreen.
 
