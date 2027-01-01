@@ -8,11 +8,28 @@ import asyncio
 import json
 import os
 import sys
+from dataclasses import replace
+from pathlib import PurePosixPath
 
 from atproto_docs_ingest.chunking import chunk_page
 from atproto_docs_ingest.manifest import write_manifest
-from atproto_docs_ingest.sources import SOURCES
+from atproto_docs_ingest.sources import SOURCES as PINNED_SOURCES
 from turbopuffer import AsyncTurbopuffer, NotFoundError
+
+
+# The pinned source predates the move out of did-method-plc/website.
+def plc_url(path: PurePosixPath) -> str | None:
+    if path == PurePosixPath("plc.md"):
+        return "https://github.com/did-method-plc/plc-spec/blob/main/plc.md"
+    return None
+
+
+SOURCES = tuple(
+    replace(source, repo="https://github.com/did-method-plc/plc-spec.git", url_for=plc_url)
+    if source.name == "did:plc"
+    else source
+    for source in PINNED_SOURCES
+)
 
 
 def schema():
@@ -71,6 +88,8 @@ class Documents:
             return await current(self.index)
         if op == "load":
             pages, commit = SOURCES[offset].load()
+            if not pages:
+                raise ValueError("empty source")
             self.loaded = (offset, pages, commit)
             return len(pages)
         if op == "chunk":
@@ -125,7 +144,15 @@ async def serve():
                     value = await docs.call(request["op"], request["offset"])
                     reply = {"ok": True, "value": value}
                 except Exception as exc:
-                    reply = {"ok": False, "error": type(exc).__name__}
+                    offset = request.get("offset")
+                    label = (
+                        SOURCES[offset].name
+                        if request.get("op") in ("load", "chunk")
+                        and isinstance(offset, int)
+                        and 0 <= offset < len(SOURCES)
+                        else request.get("op")
+                    )
+                    reply = {"ok": False, "error": f"{label}: {type(exc).__name__}"}
                 print(json.dumps(reply), file=output)
 
 

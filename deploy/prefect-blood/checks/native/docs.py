@@ -25,12 +25,20 @@ mode = (home / 'mode').read_text()
 def log(s):
     with (home / 'ops').open('a') as f: print(s,file=f)
 
+from dataclasses import dataclass
+@dataclass
 class Source:
-    def __init__(self,i): self.name = str(i)
+    name: str
+    repo: str = ""
+    url_for: object = None
     def head(self): return 'version'
     def load(self):
+        if self.name=='did:plc':
+            assert self.repo=='https://github.com/did-method-plc/plc-spec.git'
+            assert self.url_for(pathlib.PurePosixPath("plc.md")).endswith("/plc-spec/blob/main/plc.md")
+            assert self.url_for(pathlib.PurePosixPath("README.md")) is None
         log('load')
-        return ([] if mode=='empty' else [self.name]), 'version'
+        return ([] if mode=='empty' and self.name=='did:plc' else [self.name]), 'version'
 
 class Client:
     def __init__(self,api_key,region):
@@ -67,7 +75,7 @@ async def manifest(client, name, sources):
     return sources
 
 sys.modules['atproto_docs_ingest.chunking']=types.SimpleNamespace(chunk_page=lambda *a,**k:[{}]*720)
-sys.modules['atproto_docs_ingest.sources']=types.SimpleNamespace(SOURCES=[Source(i) for i in range(9)])
+sys.modules['atproto_docs_ingest.sources']=types.SimpleNamespace(SOURCES=[Source("did:plc" if i==5 else str(i)) for i in range(9)])
 sys.modules['atproto_docs_ingest.manifest']=types.SimpleNamespace(write_manifest=manifest)
 sys.modules['turbopuffer']=types.SimpleNamespace(AsyncTurbopuffer=Client,NotFoundError=LookupError)
 runpy.run_path(sys.argv[1],run_name='__main__')
