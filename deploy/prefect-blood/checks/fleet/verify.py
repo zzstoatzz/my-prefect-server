@@ -18,8 +18,63 @@ def api(path, data=None):
         return json.loads(response.read() or "null")
 
 
+def check_mcp():
+    name = "mcp-fleet-health"
+    flow = api("flows/", {"name": name})
+    dep = api(
+        "deployments/",
+        {
+            "flow_id": flow["id"],
+            "name": name,
+            "work_pool_name": "blood-home",
+            "entrypoint": "blood:" + name,
+            "parameters": {},
+        },
+    )["id"]
+    rid = api(f"deployments/{dep}/create_flow_run", {"parameters": {"quiet": ["offline"]}})["id"]
+    path = "flow_runs/" + rid
+    api(path + "/set_state", {"state": {"type": "PENDING", "name": "Pending"}})
+    child = subprocess.run(
+        ["./worker", "run", rid],
+        env={
+            "HOME": os.environ["HOME"],
+            "PREFECT_API_AUTH_STRING": "offline",
+            "BLOOD_NATIVE_ROUTES": json.dumps({dep: name}),
+            "BLOOD_API_PORT": "24848",
+        },
+        timeout=60,
+        check=True,
+        text=True,
+        capture_output=True,
+    )
+    assert child.stderr.splitlines() == ["closed first", "closed last"], child.stderr
+    assert api(path)["state_type"] == "COMPLETED"
+    for _ in range(50):
+        tasks = api("task_runs/filter", {"flow_runs": {"id": {"any_": [rid]}}})
+        if len(tasks) == 5 and all(t["state_type"] in ("COMPLETED", "FAILED") for t in tasks):
+            break
+        time.sleep(0.1)
+    assert len(tasks) == 5, tasks
+    root = next(t for t in tasks if t["name"] == "fetch_fleet")
+    mapped = [t for t in tasks if t["name"] == "connect_server"]
+    joined = next(t for t in tasks if t["name"] == "discover")
+    assert len(mapped) == 3 and joined["state_type"] == root["state_type"] == "COMPLETED"
+    for task in mapped:
+        assert [edge["id"] for edge in task["task_inputs"]["input"]] == [root["id"]]
+    good = {t["id"] for t in mapped if t["state_type"] == "COMPLETED"}
+    assert len(good) == 2
+    assert {edge["id"] for edge in joined["task_inputs"]["input"]} == good
+    failed = next(t for t in mapped if t["state_type"] == "FAILED")
+    states = [x["name"] for x in api("task_run_states/?task_run_id=" + failed["id"])]
+    assert states == ["Pending", "Running", "AwaitingRetry", "Retrying", "Failed"], states
+    rows = next(x["data"] for x in api("artifacts/filter", {}) if x["flow_run_id"] == rid)
+    assert "down (quiet)" in rows and rows.count("reachable") == 2, rows
+    print("MCP partial success, retry, join, cleanup and artifact passed", flush=True)
+
+
 def run():
     api("work_pools/", {"name": "blood-home", "type": "blood", "base_job_template": {}})
+    check_mcp()
     flow = api("flows/", {"name": "fleet-health"})
     dep = api(
         "deployments/",

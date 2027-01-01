@@ -95,7 +95,7 @@ fn relay_changes(input: std.json.Value, verdicts: Vec<Verdict>, now: f64) -> Cha
 }
 fn relay_watch() -> Changes needs { prefect.Api, prefect.Report, http.Client, std.sys.Clock, std.sys.Random } fails { prefect.Problem } {
     let input = load_state("relay-health")?
-    let result = prefect.retry_task("read_status",.None,[2,5,10],true,{ _ => try relay_status() })?
+    let result = network_retry().step("read_status",{ => try relay_status() })?
     let now=epoch()
     let hosts: Vec<str> = ["bsky.network"]
     for relay in items(val(result.value,"relays"))? {
@@ -103,7 +103,7 @@ fn relay_watch() -> Changes needs { prefect.Api, prefect.Report, http.Client, st
         if watched(host) { hosts.push(host) }
     }
     let data = if hosts.len()>1 {
-        prefect.retry_task("read_history",.Some(result.producer.clone()),[2,5,10],true,{ _ => try history(hosts) })?.value
+        network_retry().child(result,"read_history",{ => try history(hosts) })?.value
     } else { prefect.parse("{}")? }
     relay_changes(input,assess(result.value,data,now)?,now)?
 }

@@ -5,41 +5,37 @@ fn start(args: Vec<str>, token: str) needs { std.sys.Host, prefect.Settings, pre
     if args.len() == 3 && (args[0] == "register" || args[0] == "plan") { return register(args[2], args[1], args[0] == "register")? }
     let home = std.sys.Env.var_non_empty("HOME") ?? fail prefect.problem("missing home")
     if args.len()==1 && args[0]=="preview-mcp" {
-        provide { prefect.Reporter("00000000-0000-4000-8000-000000000000",1) } {
-            provide { http.ClientFetch(http.ClientFetchConfig {}) } {
+        provide { prefect.Preview } {
+            provide { http.ClientFetch(http.ClientFetchConfig {}), RemoteFleet } {
                 for f in sweep_mcp(FleetOptions {})? { prefect.output("${f.name}: ${f.detail}")? }
             }
-            prefect.Report.close()
         }
         return
     }
     if args.len()==1 && args[0]=="preview-status" {
-        provide { prefect.Reporter("00000000-0000-4000-8000-000000000000",1) } {
+        provide { prefect.Preview } {
             let result=status_watch(StatusPage {page:"bluesky",feed:"https://status.bsky.app/history.atom"})?
             prefect.output("incidents: ${result.state.len()}, events: ${result.events.len()}, unchanged: ${prefect.same_checkpoint(result.state,load_state("status-page-bluesky")?)}")?
-            prefect.Report.close()
         }
         return
     }
     if args.len()==1 && args[0]=="preview-spindle" {
-        provide { prefect.Reporter("00000000-0000-4000-8000-000000000000",1) } {
+        provide { prefect.Preview } {
             let result=spindle_watch()?
             let _=log_times()?
             prefect.output(result.report)?
             prefect.output(prefect.json(result.events))?
-            prefect.Report.close()
         }
         return
     }
     if args.len() == 1 && args[0] == "preview-ecosystem" {
-        provide { prefect.Reporter("00000000-0000-4000-8000-000000000000", 1) } {
+        provide { prefect.Preview } {
             let _=watch_project(music_project(),true,home,false)?
-            prefect.Report.close()
         }
         return
     }
     if args.len() == 1 && args[0] == "preview-watches" {
-        provide { prefect.Reporter("00000000-0000-4000-8000-000000000000", 1) } {
+        provide { prefect.Preview } {
             let relay = relay_watch()?
             prefect.output(relay.state.encode())?
             prefect.output(prefect.json(relay.events))?
@@ -47,7 +43,6 @@ fn start(args: Vec<str>, token: str) needs { std.sys.Host, prefect.Settings, pre
             prefect.output(archive.state.encode())?
             prefect.output(prefect.json(archive.events))?
             let _ = stream_watch(true)?
-            prefect.Report.close()
         }
         return
     }
@@ -56,7 +51,7 @@ fn start(args: Vec<str>, token: str) needs { std.sys.Host, prefect.Settings, pre
     if args.len() == 2 && args[0] == "run" {
         let host = host_inputs(home)
         let run = prefect.begin(args[1])?
-        provide { prefect.Reporter(run.id, run.attempt) } {
+        provide { prefect.Buffered, prefect.Reporter(run.id, run.attempt) } {
             return prefect.execute(run, token, { => try workflow(run.name, run.params, host) })?
         }
     }

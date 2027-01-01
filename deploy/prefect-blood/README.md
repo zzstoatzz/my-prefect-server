@@ -1,6 +1,6 @@
 # HeavyPad flows in Blood
 
-The [deployment manifest](../../prefect.heavypad.yaml) schedules diagnostics, backup freshness and [fleet health](FLEET.md). The same service launches the Python MCP fleet check through [uv](ops/routes.json).
+The [deployment manifest](../../prefect.heavypad.yaml) schedules diagnostics, backup freshness and [fleet health](FLEET.md). [MCP fleet health](pilot/mcp.blood) uses a native parallel connection sweep. It joins successful connections for discovery and closes them on scope exit. A failed connection stays visible in the report even when muted.
 
 The client and process worker live in [prefect-blood](https://knotless.dev/zzstoatzz.io/prefect-blood). Its README has a runnable hello world. This application [imports the package](pilot/package.blood) and supplies [flow definitions](pilot/definitions.blood), [routing policy](ops/prefect-blood.service) and [registration](pilot/register.blood).
 

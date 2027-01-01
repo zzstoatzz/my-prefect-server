@@ -20,7 +20,7 @@ fn fleet_check(name: str) -> std.json.Value needs { prefect.Report, std.sys.Cloc
         "evergreen" | "fly" | "zds" => [2, 5, 10],
         _ => [],
     }
-    let result = try prefect.retry_task(name, .None, delays, delays.len() > 1, { _ => try probe(name) })
+    let result = try prefect.Retry { delays: delays.clone(), jitter: delays.len() > 1 }.step(name, { => try probe(name) })
     match result {
         .Ok(item) => item.value,
         .Err(e) => {
@@ -60,9 +60,8 @@ fn fleet_health() -> prefect.Finish needs { prefect.Report, std.sys.Clock, std.s
 }
 
 fn preview_fleet() needs { std.sys.Clock, std.sys.Random, http.Client, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, prefect.Api } fails { prefect.Problem } {
-    provide { prefect.Reporter("00000000-0000-4000-8000-000000000000", 1) } {
+    provide { prefect.Preview } {
         let sample = sweep()?
-        prefect.Report.close()
         prefect.output(prefect.json(sample))?
     }
 }

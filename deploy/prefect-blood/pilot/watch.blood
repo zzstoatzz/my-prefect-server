@@ -26,7 +26,7 @@ fn alert(resource: str, label: str, kind: str, seed: str, at: f64, payload: std.
 }
 fn publish_changes(key: str, result: Changes) -> prefect.Finish needs { prefect.Report, prefect.Api, std.sys.Clock, std.sys.Random } fails { prefect.Problem } {
     if !result.events.is_empty() {
-        let _ = prefect.retry_task("deliver",.None,[2,5,10],true,{ _ => try verified_delivery(result.events) })?
+        let _ = network_retry().step("deliver",{ => try verified_delivery(result.events) })?
     }
     prefect.Api.set_json_variable(key,result.state)?
     let summaries: Vec<str> = []
@@ -83,15 +83,23 @@ fn archive_step(input: std.json.Value, metrics: str, keys: Vec<str>, at: f64) ->
     }
     Changes { state,events }
 }
+@derive(std.Json)
+struct ArchiveOptions { keys: Option<Vec<str>> = .None }
+
+fn archive_form() -> prefect.Form<ArchiveOptions> {
+    prefect.Form { defaults: ArchiveOptions {}, fields: [
+        prefect.Field { name: "keys", title: "Keys", kind: .NullableStrings },
+    ] }
+}
+
 fn archive_keys(params: std.json.Value) -> Vec<str> fails { prefect.Problem } {
-    if !params.is_object() || params.len()>1 || params.len()==1 && params.get_view("keys") is .None { fail prefect.problem("expected only keys") }
-    let list = val(params,"keys")
-    if list.is_null() || list.is_array() && list.len()==0 { return ["makeworld"] }
-    std.json.decode<Vec<str>>(list.encode()) catch { _ => fail prefect.problem("expected key names") }
+    let options = prefect.bind(archive_form(), params)?
+    if options.keys is .Some(keys) && !keys.is_empty() { return keys.clone() }
+    ["makeworld"]
 }
 fn archive_watch(keys: Vec<str>) -> Changes needs { prefect.Report, prefect.Api, http.Client, std.sys.Clock, std.sys.Random } fails { prefect.Problem } {
     let state = load_state("archive-key-watch")?
-    let metrics = prefect.retry_task("read_metrics",.None,[2,5,10],true,{ _ => try metrics_text() })?.value
+    let metrics = network_retry().step("read_metrics",{ => try metrics_text() })?.value
     for k in keys {
         if !metrics.contains("stream_archive_key_requests_total{key=\"$k\"}") { prefect.log(.None, 30, "no counters on stream for $k")? }
     }
@@ -130,4 +138,12 @@ fn verified_delivery(events: Vec<std.json.Value>) -> bool needs { prefect.Api,st
         if !saved { fail prefect.problem("event $id not confirmed") }
     }
     true
+}
+
+test "archive form preserves null, empty and explicit key choices" {
+    for raw in ["{}", r#"{"keys":null}"#, r#"{"keys":[]}"#] {
+        assert archive_keys(prefect.parse(raw)?)? == ["makeworld"]
+    }
+    assert archive_keys(prefect.parse(r#"{"keys":["other"]}"#)?)? == ["other"]
+    assert (try archive_keys(prefect.parse(r#"{"keys":[3]}"#)?)) is .Err
 }

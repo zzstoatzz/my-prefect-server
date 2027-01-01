@@ -97,7 +97,7 @@ fn stream_watch(preview:bool) -> prefect.Finish needs { prefect.Api,prefect.Repo
     let key="stream-activity-watch"
     let state=load_state(key)?
     if val(state,"pending").is_null() {
-        let result=prefect.retry_task("read_public_stats",.None,[2,5,10],true,{ _ => try read_stats() })?
+        let result=network_retry().step("read_public_stats",{ => try read_stats() })?
         let changes=observe_activity(state,result.value)?
         state=changes.state.clone()
         if preview { prefect.output(changes.report)? }
@@ -109,7 +109,7 @@ fn stream_watch(preview:bool) -> prefect.Finish needs { prefect.Api,prefect.Repo
     let pending=val(state,"pending")
     if !pending.is_null() && !preview {
         let id=prefect.field(pending,"event_id")?
-        let _=prefect.retry_task("deliver",.None,[2,5,10],true,{ _ => try phi_delivery(pending) })?
+        let _=network_retry().step("deliver",{ => try phi_delivery(pending) })?
         state=put(put(state,"pending",.Null)?,"active",.Str(id.clone()))?
         prefect.Api.set_json_variable(key,state)?
         prefect.log(.None,20,"delivered $id")?

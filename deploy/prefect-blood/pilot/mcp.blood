@@ -8,9 +8,10 @@ struct FleetOptions {
 }
 fn mcp_form() -> prefect.Form<FleetOptions> {
     prefect.Form { defaults:FleetOptions {}, fields:[
-        prefect.Field {name:"connect_timeout_s",kind:.Seconds},
+        prefect.Field {name:"atlas_url",kind:.PinnedText},
+        prefect.Field {name:"connect_timeout_s",kind:.Seconds(60)},
         prefect.Field {name:"quiet",kind:.NullableStrings},
-    ], seconds_limit:60 }
+    ] }
 }
 struct Peer { name:str, url:str }
 struct Session { peer:Peer, version:str, token:str, latency:f64 }
@@ -123,37 +124,50 @@ fn tools_for(s:Session) -> Finding needs { http.Client } fails { prefect.Problem
     }
     fail prefect.problem("MCP pagination limit")
 }
-fn discover_mcp(sessions:Vec<Session>) -> Vec<Finding> needs { http.Client,std.tasks.Tasks } fails { prefect.Problem } {
-    let results=std.tasks.par_map(sessions,{ s => try tools_for(s) })
+shareable service Fleet {
+    fn list(url: str) -> Vec<Peer> fails { prefect.Problem }
+    fn open(peer: Peer, seconds: f64) -> Session fails { prefect.Problem }
+    fn inspect(session: Session) -> Finding fails { prefect.Problem }
+    fn close(session: Session)
+}
+
+layer RemoteFleet: Fleet needs { http.Client, std.sys.Clock } {
+    fn list(url: str) -> Vec<Peer> fails { prefect.Problem } { atlas(url)? }
+    fn open(peer: Peer, seconds: f64) -> Session fails { prefect.Problem } { connect(peer, seconds)? }
+    fn inspect(session: Session) -> Finding fails { prefect.Problem } { tools_for(session)? }
+    fn close(session: Session) { end_session(session.peer, session.token, session.version) }
+}
+
+fn discover_mcp(sessions:Vec<Session>) -> Vec<Finding> needs { Fleet,std.tasks.Tasks } fails { prefect.Problem } {
+    let results=std.tasks.par_map(sessions,{ s => try Fleet.inspect(s) })
     let findings:Vec<Finding>=[]
-    for result in results {
-        match result {
-            .Ok(f) => findings.push(f.clone()),
-            .Err(e) => fail e.clone(),
+    for result in move results {
+        match move result {
+            .Ok(f) => findings.push(move f),
+            .Err(e) => fail e,
         }
     }
     findings
 }
-fn cleanup(sessions:Vec<prefect.Output<Session>>) needs { http.Client } {
-    for item in sessions { end_session(item.value.peer,item.value.token,item.value.version) }
+fn cleanup(sessions:Vec<Session>) needs { Fleet } {
+    for item in sessions { Fleet.close(item) }
 }
-fn sweep_mcp(options:FleetOptions) -> Vec<Finding> needs { http.Client,std.tasks.Tasks,std.sys.Clock,std.sys.Random,prefect.Report } fails { prefect.Problem } {
-    let fleet=prefect.retry_task("fetch_fleet",.None,[2,5,10],true,{ _ => try atlas(options.atlas_url) })?
-    let results=std.tasks.par_map(fleet.value,{ peer =>
-        try prefect.retry_task("connect_server",.Some(fleet.producer.clone()),[10],false,{ _ => try connect(peer,options.connect_timeout_s) })
+fn sweep_mcp(options:FleetOptions) -> Vec<Finding> needs { Fleet,std.tasks.Tasks,std.sys.Clock,std.sys.Random,prefect.Report } fails { prefect.Problem } {
+    let fleet=network_retry().step("fetch_fleet",{ => try Fleet.list(options.atlas_url) })?
+    let retry = prefect.Retry { delays: [10] }
+    let results = std.tasks.par_map(fleet.value, { peer =>
+        try retry.child(fleet, "connect_server", { => try Fleet.open(peer, options.connect_timeout_s) })
     })
-    let sessions:Vec<prefect.Output<Session>>=[]
-    let findings:Vec<Finding>=[]
-    for i in 0..results.len() {
-        match results[i] {
-            .Ok(s) => sessions.push(s.clone()),
-            .Err(e) => findings.push(Finding {name:fleet.value[i].name.clone(),healthy:false,detail:e.message.clone()}),
-        }
+    let sessions = prefect.collect(move results)
+    defer cleanup(sessions.values)
+    let findings: Vec<Finding> = []
+    for rejection in sessions.errors {
+        let peer = fleet.value[rejection.index]
+        findings.push(Finding { name: peer.name.clone(), healthy: false, detail: rejection.error.message.clone() })
     }
-    defer cleanup(sessions)
-    if !sessions.is_empty() {
-        let out=prefect.join(sessions,"discover",{ active,_ => try discover_mcp(active) })?
-        for f in out.value { findings.push(f.clone()) }
+    if !sessions.values.is_empty() {
+        let out = sessions.join("discover", { active => try discover_mcp(active) })?
+        for f in move out.value { findings.push(move f) }
     }
     findings
 }
@@ -187,7 +201,7 @@ fn mcp_report(findings:Vec<Finding>, quiet:Vec<str>,old:std.json.Value,at:f64,li
 }
 fn mcp_health(options:FleetOptions) -> prefect.Finish needs { std.sys.Net,std.sys.Poll,std.sys.TlsRoots,http.HostLookup,std.tasks.Tasks,std.sys.Clock,std.sys.Random,prefect.Report,prefect.Api } fails { prefect.Problem } {
     // Atlas controls destinations. Allow only public HTTPS inside the sweep.
-    let findings=provide { http.ClientFetch(http.ClientFetchConfig {}) } {
+    let findings=provide { http.ClientFetch(http.ClientFetchConfig {}), RemoteFleet } {
         sweep_mcp(options)?
     }
     let old=load_state("mcp-fleet-health")?

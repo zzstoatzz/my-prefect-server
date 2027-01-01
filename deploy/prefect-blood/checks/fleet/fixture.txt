@@ -17,3 +17,19 @@ fn fixture_probe(name:str) -> std.json.Value needs { prefect.Api } fails { prefe
 fn fixture_metrics() -> str needs { prefect.Api } fails { prefect.Problem } {
     prefect.field(prefect.Api.get("/variables/name/fixture-metrics")?, "value")?
 }
+
+// The fixture runs the real sweep, retries, join, cleanup and artifact path.
+// Only these four remote operations are replaced.
+layer FixtureFleet: Fleet needs { std.sys.Stdio } {
+    fn list(url: str) -> Vec<Peer> fails { prefect.Problem } {
+        [Peer { name: "first", url: "" }, Peer { name: "offline", url: "" }, Peer { name: "last", url: "" }]
+    }
+    fn open(peer: Peer, seconds: f64) -> Session fails { prefect.Problem } {
+        if peer.name == "offline" { fail prefect.problem("offline") }
+        Session { peer: peer.clone(), version: "fixture", token: peer.name.clone(), latency: 0.01 }
+    }
+    fn inspect(session: Session) -> Finding fails { prefect.Problem } {
+        Finding { name: session.peer.name.clone(), healthy: true, detail: "reachable" }
+    }
+    fn close(session: Session) { std.sys.Stdio.eprintln("closed ${session.token}") }
+}

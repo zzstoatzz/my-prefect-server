@@ -179,7 +179,7 @@ service Sources {
 layer PublicSources(preview: bool): Sources needs { prefect.Report, prefect.Api, http.Client, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     fn checkpoint(key: str) -> str fails { prefect.Problem } { load_state(key)?.encode() }
     fn reading(p: WatchProject, source: str) -> Option<Reading> fails { prefect.Problem } {
-        let result = try prefect.retry_task(source.replace("%20","-"),.None,[3],false,{ _ => try scan(p,source) })
+        let result = try prefect.Retry { delays: [3] }.step(source.replace("%20","-"),{ => try scan(p,source) })
         if result is .Err(e) && preview { prefect.output(e.message)? }
         let .Ok(done) = result else { return .None }
         .Some(done.value)
@@ -271,7 +271,7 @@ fn publish_watch(plan: WatchPlan, recovering: bool) -> str
         for i in 0..keys.len() {
             let item=values[i]
             if !item.is_object() { continue }
-            let receipt=prefect.retry_task("private-report",.None,[5],false,{ _ => try deliver_signal(item) })?.value
+            let receipt=prefect.Retry { delays: [5] }.step("private-report",{ => try deliver_signal(item) })?.value
             prefect.Api.set_json_variable(key,put(state,keys[i],.Bool(true))?)?
             prefect.log(.None,20,"Phi $receipt ${txt(item,"link")}")?
             return receipt

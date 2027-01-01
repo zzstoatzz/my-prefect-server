@@ -69,7 +69,7 @@ fn block_token(name: str) -> str needs { prefect.Api } fails { prefect.Problem }
 }
 fn variable(name: str) -> std.json.Value needs { prefect.Api } fails { prefect.Problem } {
     let result = prefect.Api.get("/variables/name/$name") catch { e => {
-        if e.missing { return .Null }
+        if e.cause is .Missing { return .Null }
         fail e
     } }
     prefect.member(result,"value")?
@@ -79,3 +79,5 @@ fn plain_headers(key: str, value: str) -> std.json.Value {
     h.push(key,.Str(value.clone()))
     h.finish()
 }
+
+fn network_retry() -> prefect.Retry { prefect.Retry { delays: [2, 5, 10], jitter: true } }

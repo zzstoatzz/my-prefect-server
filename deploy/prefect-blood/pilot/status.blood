@@ -64,7 +64,7 @@ fn status_step(page:str, old:std.json.Value, feed:str, at:f64) -> Changes fails 
 }
 fn status_watch(o:StatusPage) -> Changes needs { http.Client,prefect.Api,prefect.Report,std.sys.Clock,std.sys.Random } fails { prefect.Problem } {
     let old=load_state("status-page-${o.page}")?
-    prefect.retry_task("read_feed",.None,[2,5,10],true,{ _ => try {
+    network_retry().step("read_feed",{ => try {
         let r=request_web(.Get,o.feed,.Null,"",15000,false)?
         if r.status!=200 { fail prefect.problem("status HTTP ${r.status}") }
         let feed=std.text.from_utf8(r.body) catch { _ => fail prefect.problem("invalid Atom encoding") }

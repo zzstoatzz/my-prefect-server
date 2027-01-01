@@ -17,6 +17,9 @@ sed -i '/let _ = prefect.Api.post("\/events",/i\    if variable("block-events")?
 grep -q 'try fixture_probe(name)' pilot/fleet.blood
 grep -q 'try fixture_metrics()' pilot/watch.blood
 grep -q 'fixture delivery blocked' pilot/watch.blood
+sed -i "/^fn mcp_health/s/needs { /needs { std.sys.Stdio,/" pilot/mcp.blood
+sed -i 's/, RemoteFleet }/, FixtureFleet }/' pilot/mcp.blood
+grep -q ', FixtureFleet }' pilot/mcp.blood
 blood build pilot -o worker
 container=$(docker run --pull=never --rm -d -p 127.0.0.1:24848:4200 --memory 512m --cpus 1 "$image")
 curl -fsS --noproxy '*' --retry-all-errors --retry 6 --retry-delay 1 http://127.0.0.1:24848/api/health >/dev/null
