@@ -245,6 +245,4 @@ def test_trio_keeps_one_native_route_and_schedule(config):
         assert dep["concurrency_limit"] == 1
         assert dep["concurrency_options"] == {"collision_strategy": "CANCEL_NEW"}
         cron = "12 * * * *" if mcp else "*/5 * * * *"
-        assert dep["schedules"] == [
-            {"schedule": {"cron": cron, "timezone": "UTC"}, "active": True}
-        ]
+        assert dep["schedules"] == [{"schedule": {"cron": cron, "timezone": "UTC"}, "active": True}]
