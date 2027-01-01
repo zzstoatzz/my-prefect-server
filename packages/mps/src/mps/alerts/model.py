@@ -15,16 +15,7 @@ from typing import Any
 
 # Automations that notify without reporting a fault. Everything else that sends
 # a notification is an alert, so a new automation shows up here by default.
-NOTIFICATIONS = frozenset(
-    {
-        "alert update -> discord",
-        "email shortlist -> discord",
-        "email triage done -> discord",
-        "merge awaiting approval -> discord",
-        "merge tests failed -> discord",
-        "merge merged -> discord",
-    }
-)
+NOTIFICATIONS = frozenset({"alert update -> discord"})
 
 ACTIONS = {
     "claim": "alert.claimed",

@@ -160,7 +160,7 @@ class Server:
                 + [
                     {
                         "id": "digest",
-                        "name": "email shortlist -> discord",
+                        "name": "alert update -> discord",
                         "actions": [{"type": "send-notification"}],
                     },
                     {
