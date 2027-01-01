@@ -1,0 +1,73 @@
+namespace pilot
+
+fn fade_skip(override: bool, owner: std.json.Value, run: str, age: f64) -> str {
+    if (override && owner.as_str() != .Some(run.clone())) || (!override && !owner.is_null()) {
+        return "Skipped wind-down because a different run owns this night's schedule"
+    }
+    if age < 0.0 || age > 300.0 { return "Skipped wind-down outside its scheduled start window" }
+    ""
+}
+
+fn lights_result(result: std.json.Value) -> prefect.Finish fails { prefect.Problem } {
+    let notice = prefect.field(result,"notice")?
+    if !notice.is_empty() { return prefect.Finish { name:"LightsUnreachable",message:notice } }
+    prefect.Finish {}
+}
+
+fn apply_hue(params: std.json.Value, run: str, start: str, plan: std.json.Value) -> prefect.Finish
+    needs { Adapter,prefect.Api,prefect.Report,std.sys.Clock,std.sys.Random } fails { prefect.Problem } {
+    if !val(params,"changes").is_null() {
+        let result = network_retry().step("apply_changes",{ =>
+            try Adapter.call("{\"op\":\"changes\",\"params\":${params.encode()}}")
+        })?.value
+        prefect.log(.None,20,"verified ${whole(num(result,"verified")?)} lights; unreachable: ${val(result,"unreachable").encode()}")?
+        return lights_result(result)?
+    }
+    let at = stamp(start)?
+    let owner = variable(prefect.field(plan,"variable")?)?
+    let reason = fade_skip(flag(plan,"override"),owner,run,epoch()-at)
+    if !reason.is_empty() {
+        prefect.log(.None,20,reason)?
+        return prefect.Finish {}
+    }
+    let end = iso(at+num(plan,"minutes")?*60.0)
+    // A fade is a one-shot write. Never retry an ambiguous acknowledgement.
+    let result = Adapter.call("{\"op\":\"fade\",\"params\":${params.encode()},\"end\":${prefect.json(end)}}")?
+    prefect.log(.None,20,"Hue accepted fades ending at ${txt(result,"end")}: ${val(result,"accepted").encode()}")?
+    prefect.log(.None,20,"Skipped unreachable lights: ${val(result,"unreachable").encode()}; unconfirmed: ${val(result,"unconfirmed").encode()}")?
+    prefect.Finish {}
+}
+
+fn hue_child() -> std.sys.IoChild needs { prefect.Settings,std.sys.Process,std.sys.Fs } fails { prefect.Problem } {
+    open_adapter("hue",["fastmcp==4.2.6","smart-home @ git+https://github.com/PrefectHQ/fastmcp.git@e3fb4af36892e6477399df2597f0dd5abd469799#subdirectory=examples/smart_home"],true)?
+}
+
+fn light_plan(params: std.json.Value) -> prefect.Finish
+    needs { prefect.Api,prefect.Settings,prefect.Report,std.sys.Process,std.sys.Fs,std.sys.Clock,std.sys.Random } fails { prefect.Problem } {
+    let run = prefect.Report.flow_id()
+    let start = prefect.field(prefect.Api.get("/flow_runs/$run")?,"expected_start_time")?
+    let child = hue_child()?
+    provide { LocalAdapter(move child) } {
+        let plan = Adapter.call("{\"op\":\"validate\",\"start\":${prefect.json(start)},\"params\":${params.encode()}}")?
+        prefect.exclusive("home-presence-writer",360,{ _ => try apply_hue(params,run,start,plan) })?
+    }
+}
+
+fn lighting(params: std.json.Value) -> prefect.Finish
+    needs { prefect.Api,prefect.Settings,prefect.Report,std.sys.Process,std.sys.Fs,std.sys.Clock,std.sys.Random,std.tasks.Tasks } fails { prefect.Problem } {
+    let result = with_timeout(std.time.seconds(300)) { try light_plan(params) } catch { _ =>
+        fail prefect.Problem { cause: .TimedOut, message: "Flow run exceeded timeout of 300 seconds" }
+    }
+    result?
+}
+
+test "scheduled fades obey override ownership and the exact five minute window" {
+    let owner = std.json.Value.Str("mine")
+    assert fade_skip(false,.Null,"mine",60.0).is_empty()
+    assert !fade_skip(false,owner,"mine",60.0).is_empty()
+    assert !fade_skip(true,.Null,"mine",60.0).is_empty()
+    assert !fade_skip(true,owner,"other",60.0).is_empty()
+    assert fade_skip(true,owner,"mine",300.0).is_empty()
+    assert !fade_skip(true,owner,"mine",301.0).is_empty()
+    assert !fade_skip(false,.Null,"mine",-1.0).is_empty()
+}

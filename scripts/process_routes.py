@@ -144,6 +144,10 @@ def contracts(pin, kind="default"):
     }
 
 
+def native_queue(name):
+    return "presence" if name == "home" else "default"
+
+
 def check_live(expected, rows, kind="default"):
     native = native_routes(kind)
     live = {d["id"]: d for d in rows if d["work_pool_name"] == pool_name(kind)}
@@ -154,7 +158,7 @@ def check_live(expected, rows, kind="default"):
         if (
             d["name"] != name
             or d["entrypoint"] != "blood:" + name
-            or d["work_queue_name"] != "default"
+            or d["work_queue_name"] != native_queue(name)
             or d["job_variables"] != {}
             or d["pull_steps"] != []
         ):
@@ -231,7 +235,7 @@ def overlapping(expected, previous, rows, kind="default"):
     result = {}
     for key, name in native.items():
         d = live[key]
-        if d["name"] != name or d["work_queue_name"] != "default":
+        if d["name"] != name or d["work_queue_name"] != native_queue(name):
             raise ValueError(f"unexpected native deployment for {name}")
         if d["entrypoint"] != "blood:" + name:
             old = previous.get(key, [])

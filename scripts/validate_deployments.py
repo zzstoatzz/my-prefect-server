@@ -106,8 +106,11 @@ def validate_deployments(config: dict, *, root: Path, release_pin: str | None = 
             "description",
             "paused",
             "triggers",
+            "work_queue_name",
         }:
             errors.append(f"{name}: unexpected Blood policy field")
+        if dep.get("work_queue_name") != ("presence" if name == "home" else None):
+            errors.append(f"{name}: unexpected queue for native deployment")
         if name == "pub-search-atlas":
             if dep.get("paused") is not True:
                 errors.append("pub-search-atlas: preserve the operator pause")

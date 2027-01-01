@@ -35,7 +35,7 @@ def fixture(pin):
             "name": name,
             "entrypoint": "blood:" + name,
             "work_pool_name": "heavypad-pool",
-            "work_queue_name": "default",
+            "work_queue_name": "presence" if name == "home" else "default",
             "job_variables": {},
             "pull_steps": [],
         }
@@ -64,7 +64,7 @@ def test_approved_argv_and_identity(tmp_path):
     )
     assert prefixed["program"] == "/usr/bin/env"
     assert UV in prefixed["args"]
-    assert routes["home"]["program"] == UV
+    assert "home" in NATIVE.values() and "home" not in routes
     assert "phi-curation" in NATIVE.values() and "phi-curation" not in routes
     dest = tmp_path / "routes.json"
     publish(dest, routes)

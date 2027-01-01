@@ -4,9 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 from mps import lighting as hue
-from mps.wind_down import WindDown
 
-from flows import lighting
 from scripts import lighting_override
 
 
@@ -55,44 +53,24 @@ async def test_fade_sends_once_only_to_lights_it_can_dim(monkeypatch):
         assert 1190 < state["transition_seconds"] <= 1200
 
 
-@pytest.mark.parametrize(
-    ("is_override", "stored_run", "delay_minutes", "expected"),
-    [
-        (False, None, 1, "applied"),
-        (False, "this-run", 1, "SUPERSEDED"),
-        (True, None, 1, "SUPERSEDED"),
-        (True, "older-run", 1, "SUPERSEDED"),
-        (True, "this-run", 1, "applied"),
-        (True, "this-run", 6, "STALE"),
-        (False, None, -1, "STALE"),
-    ],
-)
-def test_fade_runs_only_for_the_current_night_owner(
-    monkeypatch, is_override, stored_run, delay_minutes, expected
-):
-    start = datetime(2026, 11, 25, 8, tzinfo=UTC)
-    now = start + timedelta(minutes=delay_minutes)
-    variables = []
+def test_hue_form_and_local_override_date():
+    import json
+    from pathlib import Path
+    from runpy import run_path
 
-    def get_variable(name):
-        variables.append(name)
-        return stored_run
-
-    async def apply(end, brightness):
-        assert end == start + timedelta(minutes=20)
-        assert brightness == 5
-        return hue.WindDownResult(accepted=["lamp"])
-
-    monkeypatch.setattr(lighting, "datetime", SimpleNamespace(now=lambda tz: now))
-    monkeypatch.setattr(
-        lighting, "flow_run", SimpleNamespace(scheduled_start_time=start, id="this-run")
+    root = Path(__file__).parents[1] / "deploy/prefect-blood"
+    adapter = run_path(str(root / "adapters/hue.py"))
+    compiled = (root / "pilot/hue_schema.blood").read_text().split('r##"')[1].split('"##')[0]
+    assert json.loads(compiled) == adapter["schema"]()
+    plan = adapter["call"](
+        {"op": "validate", "start": "2026-11-26T02:00:00Z", "params": {"wind_down": {}}}
     )
-    monkeypatch.setattr(lighting, "concurrency", lambda *args, **kwargs: nullcontext())
-    monkeypatch.setattr(lighting.Variable, "get", get_variable)
-    monkeypatch.setattr(lighting, "apply_wind_down", apply)
-    result = lighting.lighting.fn(wind_down=WindDown(override=is_override))
-    assert variables == ["lighting-wind-down-2026-11-25"]
-    assert result == (hue.WindDownResult(accepted=["lamp"]) if expected == "applied" else expected)
+    assert plan == {
+        "variable": "lighting-wind-down-2026-11-25",
+        "minutes": 20,
+        "brightness": 5,
+        "override": False,
+    }
 
 
 def test_override_enqueues_before_replacing_default_and_uses_local_date(monkeypatch):

@@ -11,6 +11,19 @@ pull:
 # The Blood CLI supplies entrypoints and OpenAPI schemas from its typed flows.
 # Only the Python list below is consumed by prefect deploy --all.
 blood_deployments:
+  - name: home
+    description: Apply requested changes or hand off a gradual wind-down to Hue.
+    tags: [home, heavypad]
+    parameters: {}
+    work_queue_name: presence
+    schedules:
+      - schedule: {cron: "40 0 * * 1-5", timezone: America/Chicago}
+        active: true
+        slug: wind-down
+        parameters:
+          wind_down: {minutes: 20, brightness: 5}
+    concurrency_limit: 1
+    concurrency_options: {collision_strategy: ENQUEUE}
   - name: analytics-maintenance
     tags: [pipeline, heavypad]
     description: "None"
@@ -312,32 +325,6 @@ deployments:
           PRESENCE_OAUTH_DIR: /home/stoat/.config/presence/oauth
           PRESENCE_HUE_ENV_FILE: /home/stoat/.config/presence/hue-env.json
           PRESENCE_LIGHTING_STATE_FILE: /home/stoat/.config/presence/lighting-state
-
-  - name: home
-    tags: [home, heavypad]
-    entrypoint: flows/lighting.py:lighting
-    schedules:
-      - cron: "40 0 * * 1-5"
-        timezone: America/Chicago
-        slug: wind-down
-        parameters:
-          wind_down:
-            minutes: 20
-            brightness: 5
-    concurrency_limit:
-      limit: 1
-      collision_strategy: ENQUEUE
-    work_pool:
-      name: heavypad-pool
-      work_queue_name: presence
-      job_variables:
-        command: >-
-          uv run --no-project --with prefect==3.9.3
-          --with 'my-prefect-server[lighting] @ git+https://github.com/zzstoatzz/my-prefect-server.git{{ $MPS_PIN }}'
-          prefect flow-run execute
-        env:
-          MPS_PIN: "{{ $MPS_PIN }}"
-          PRESENCE_HUE_ENV_FILE: /home/stoat/.config/presence/hue-env.json
 
   - name: strata-hourly
     tags:

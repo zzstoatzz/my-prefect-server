@@ -395,35 +395,21 @@ def test_a_change_needs_exactly_one_known_action(fields):
         change(**fields)
 
 
-def test_lighting_flow_hands_validated_changes_to_the_executor(monkeypatch):
-    from flows.lighting import apply_changes
+@pytest.mark.parametrize("unreachable", [[], ["lamp (office)"]])
+def test_adapter_hands_validated_changes_to_the_executor(monkeypatch, unreachable):
+    from pathlib import Path
+    from runpy import run_path
 
+    adapter = run_path(str(Path(__file__).parents[1] / "deploy/prefect-blood/adapters/hue.py"))
     seen = []
 
     async def run(changes):
         seen.extend(changes)
-        return PlanResult(verified=13)
+        return PlanResult(verified=12, unreachable=unreachable)
 
+    monkeypatch.setenv("PRESENCE_HUE_ENV_FILE", "unused")
     monkeypatch.setattr("mps.lighting.apply_changes", run)
-    assert apply_changes.fn([change(state={"on": False})]) == PlanResult(verified=13)
+    result = adapter["call"]({"op": "changes", "params": {"changes": [{"state": {"on": False}}]}})
     assert seen == [change(state={"on": False})]
-
-
-@pytest.mark.parametrize("unreachable", [[], ["lamp (office)"]])
-def test_lighting_flow_reports_unreachable_lights_by_state_name(monkeypatch, unreachable):
-    from contextlib import nullcontext
-
-    from mps.lighting import UNREACHABLE_STATE
-
-    from flows import lighting
-
-    monkeypatch.setattr(lighting, "concurrency", lambda *a, **k: nullcontext())
-    monkeypatch.setattr(
-        lighting, "apply_changes", lambda changes: PlanResult(verified=12, unreachable=unreachable)
-    )
-    result = lighting.lighting.fn(changes=[change(state={"on": False})])
-    if unreachable:
-        assert result.name == UNREACHABLE_STATE
-        assert "lamp (office)" in result.message
-    else:
-        assert result == 12
+    assert result["verified"] == 12
+    assert ("lamp (office)" in result["notice"]) == bool(unreachable)

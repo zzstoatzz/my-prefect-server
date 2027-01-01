@@ -199,3 +199,17 @@ expire it. A failed release response triggers a lookup by lease ID. If the relea
 cannot be confirmed, inspect the slot and database before retrying. A rewrite
 can have succeeded even if its artifact failed. Exercise this flow only through
 the scratch database in checks/native/run.sh or its regular nightly schedule.
+
+## Lighting
+
+The home deployment stays on the presence queue under home-presence-writer.
+Blood checks the schedule, the override for the Chicago calendar day and the
+five-minute window after the lease is acquired. Only ad hoc changes use task
+retries. Never retry a fade after a missing acknowledgement.
+
+The adapter uses the offline FastMCP and smart-home pins in pilot/hue.blood.
+Keep the domain models and the nested form in sync. From the repository root,
+`uv run python deploy/prefect-blood/adapters/hue.py schema` emits the JSON for
+pilot/hue_schema.blood. The local schema test compares it to the compiled form
+source. The native integration suite replaces the entire bridge module and
+removes the real configuration path before starting a run.

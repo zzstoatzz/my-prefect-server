@@ -44,10 +44,13 @@ sed -i 's/block_token("turbopuffer-api-key")?/"fixture"/;s/delays:\[5,5\]/delays
 ! grep -Eq 'block_token|git\+https' pilot/docs.blood || exit 1
 cp -R "$base/adapters" .
 mkdir adapters/mps
-cp "$base"/../../packages/mps/src/mps/{analytics,lock}.py adapters/mps/
+cp "$base"/../../packages/mps/src/mps/{analytics,lock,lighting,home_lighting,wind_down}.py adapters/mps/
 sed -i "s|/home/stoat/prefect-analytics/analytics.duckdb|$dir/analytics.duckdb|g" pilot/maintenance.blood
 grep -Fq "$dir/analytics.duckdb" pilot/maintenance.blood
 ! grep -Fq '/home/stoat/' pilot/maintenance.blood || exit 1
+cp "$base/checks/native/hue_fixture.py" adapters/mps/lighting.py
+sed -i "s|/home/stoat/.config/presence/hue-env.json|$dir/absent|g" adapters/hue.py
+! grep -E 'smart_home|/home/stoat/' adapters/{hue,mps/lighting}.py || exit 1
 blood build pilot -o fake
 container=$(docker run --pull=never --rm -d -p 127.0.0.1:24970:4200 --memory 512m --cpus 1 "$image")
 curl -fsS --noproxy '*' --retry-all-errors --retry 6 --retry-delay 1 http://127.0.0.1:24970/api/health >/dev/null
@@ -65,3 +68,4 @@ uv run --offline --no-project python "$base/checks/native/snapshot.py"
 uv run --offline --no-project python "$base/checks/native/pub_atlas.py"
 uv run --offline --no-project python "$base/checks/native/docs.py"
 uv run --offline --no-project --with duckdb==2.0.1 python "$base/checks/native/maintenance.py"
+uv run --offline --no-project python "$base/checks/native/hue.py"
