@@ -17,10 +17,10 @@ serializer = {
 
 
 def save_json(path, data, ttl):
-    expiry = dt.datetime.now(dt.UTC) + ttl
+    expiry = dt.datetime.now(dt.UTC) + ttl if ttl is not None else None
     meta = {
         "storage_key": str(path),
-        "expiration": expiry.isoformat().replace("+00:00", "Z"),
+        "expiration": expiry.isoformat().replace("+00:00", "Z") if expiry else None,
         "serializer": serializer,
         "prefect_version": "3.9.3",
         "storage_block_id": None,

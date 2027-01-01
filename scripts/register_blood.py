@@ -43,6 +43,8 @@ def main():
             "packages/mps/src/mps/ingest.py",
             "packages/mps/src/mps/email_sweep.py",
             "packages/mps/src/mps/strata.py",
+            "packages/mps/src/mps/docket.py",
+            "packages/mps/src/mps/observability.py",
             "packages/mps/src/mps/strata_snapshot.py",
             "packages/mps/src/mps/home_lighting.py",
             "packages/mps/src/mps/lighting.py",

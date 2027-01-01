@@ -28,27 +28,21 @@ Event-triggered on phi-atlas completion (prefect.heavypad.yaml). No separate cro
 docket exactly tracks the atlas it was derived from.
 """
 
-import asyncio
 import hashlib
 import json
-import os
+import logging
 from datetime import UTC, datetime
 from typing import Any
 
 import duckdb
 import httpx
-from mps.atproto import create_session, resolve_pds
-from mps.blocks import secret
-from mps.lock import analytics_write_slot
-from mps.observability import configure_logfire
-from mps.spend import record_pydantic_ai_result
-from prefect import flow, get_run_logger, task
-from prefect.cache_policies import CachePolicy
-from prefect.context import TaskRunContext
 from pydantic import BaseModel, Field, model_validator
 from pydantic_ai import Agent
 from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
 from pydantic_ai.providers.anthropic import AnthropicProvider
+
+from mps.atproto import create_session, resolve_pds
+from mps.lock import analytics_write_slot
 
 # ---------------------------------------------------------------------------
 # constants
@@ -213,12 +207,11 @@ def _get_blob(did: str, cid: str) -> bytes:
 # ---------------------------------------------------------------------------
 
 
-@task
 def fetch_atlas() -> dict[str, Any]:
     """Read the latest atlas off phi's PDS. Returns the parsed atlas dict
     plus the upstream record CID (used for cache invalidation downstream).
     """
-    logger = get_run_logger()
+    logger = logging.getLogger(__name__)
     record = _get_record(PHI_DID, ATLAS_COLLECTION, ATLAS_RKEY)
     if record is None:
         raise RuntimeError("no atlas record on PDS yet — phi-atlas flow must run first")
@@ -394,7 +387,6 @@ def _extract_pressure_pool_impl(atlas: dict[str, Any]) -> list[dict[str, Any]]:
     return clusters_out[:MAX_CLUSTERS_TO_SYNTH]
 
 
-@task
 def extract_pressure_pool(atlas: dict[str, Any]) -> list[dict[str, Any]]:
     """Group raw private-working points by fine cluster, drop noise + low
     density. Returns a list of cluster-context dicts ready for synthesis.
@@ -407,7 +399,7 @@ def extract_pressure_pool(atlas: dict[str, Any]) -> list[dict[str, Any]]:
       tags: list[str]       (union of tags across points, deduped)
       anchors: list[AnchorRef]  (existing public records in the same coarse cluster)
     """
-    logger = get_run_logger()
+    logger = logging.getLogger(__name__)
     clusters_out = _extract_pressure_pool_impl(atlas)
     logger.info(
         f"pressure pool: {len(clusters_out)} qualifying clusters "
@@ -498,37 +490,22 @@ class ClusterContext(BaseModel):
     tags: list[str]
 
 
-class ByClusterContentHash(CachePolicy):
-    """Cache one synthesis call per (rubric, cluster-content) pair. If the
-    cluster's evidence + anchors don't change AND the rubric hasn't changed,
-    the candidate doesn't need to be regenerated. Including RUBRIC_HASH in
-    the key means any rubric edit naturally invalidates all cached results
-    — no manual cache clear needed. Mirrors flows/compact.py:BySummaryInputs.
-    """
-
-    def compute_key(
-        self,
-        task_ctx: TaskRunContext,
-        inputs: dict[str, Any],
-        flow_parameters: dict[str, Any],
-        **kwargs: Any,
-    ) -> str | None:
-        ctx: ClusterContext | None = inputs.get("ctx")
-        if ctx is None:
-            return None
-        signature = "|".join(
-            [
-                RUBRIC_HASH,
-                str(ctx.cluster_fine),
-                str(ctx.cluster_coarse),
-                ctx.cluster_label,
-                ";".join(sorted(e.atlas_point_id for e in ctx.evidence)),
-                ";".join(sorted(a.at_uri for a in ctx.anchors)),
-                ";".join(sorted(ctx.tags)),
-            ]
-        )
-        h = hashlib.md5(signature.encode()).hexdigest()[:12]
-        return f"docket-synth/{h}"
+def cluster_key(ctx: ClusterContext | None) -> str | None:
+    if ctx is None:
+        return None
+    signature = "|".join(
+        [
+            RUBRIC_HASH,
+            str(ctx.cluster_fine),
+            str(ctx.cluster_coarse),
+            ctx.cluster_label,
+            ";".join(sorted(e.atlas_point_id for e in ctx.evidence)),
+            ";".join(sorted(a.at_uri for a in ctx.anchors)),
+            ";".join(sorted(ctx.tags)),
+        ]
+    )
+    h = hashlib.md5(signature.encode()).hexdigest()[:12]
+    return f"docket-synth/{h}"
 
 
 def _candidate_id(ctx: ClusterContext) -> str:
@@ -539,15 +516,16 @@ def _candidate_id(ctx: ClusterContext) -> str:
     return f"cand-{hashlib.md5(sig.encode()).hexdigest()[:12]}"
 
 
-@task(cache_policy=ByClusterContentHash())
-async def synthesize_cluster(ctx: ClusterContext, anthropic_key: str) -> DocketCandidate | None:
+async def synthesize_cluster(
+    ctx: ClusterContext, anthropic_key: str, report
+) -> DocketCandidate | None:
     """One LLM call → either a DocketCandidate or a structured rejection.
 
     Returns None when the synth rejected the cluster (logged with reason)
     or when the call failed (logged as a warning). Callers should drop
     None and continue.
     """
-    logger = get_run_logger()
+    logger = logging.getLogger(__name__)
     model = AnthropicModel(SYNTHESIS_MODEL, provider=AnthropicProvider(api_key=anthropic_key))
     agent = Agent[None, DocketSynthesisResult](
         model,
@@ -566,7 +544,7 @@ async def synthesize_cluster(ctx: ClusterContext, anthropic_key: str) -> DocketC
     prompt = _format_cluster_for_prompt(ctx)
     try:
         result = await agent.run(prompt)
-        record_pydantic_ai_result(
+        report(
             task_name="synthesize_cluster",
             model=SYNTHESIS_MODEL,
             result=result,
@@ -637,7 +615,6 @@ def _docket_to_bytes(docket: Docket) -> bytes:
     return json.dumps(docket.model_dump(), separators=(",", ":")).encode("utf-8")
 
 
-@task
 def upload_docket_to_pds(docket: Docket, handle: str, password: str) -> dict[str, Any]:
     """Blob upload + putRecord. Same pattern as phi_atlas.upload_atlas_to_pds.
 
@@ -645,7 +622,7 @@ def upload_docket_to_pds(docket: Docket, handle: str, password: str) -> dict[str
     serializes ReadStream objects when the stored mime is application/json.
     Consumers parse as JSON regardless.
     """
-    logger = get_run_logger()
+    logger = logging.getLogger(__name__)
     session = create_session(PHI_DID, password)
     headers = {"Authorization": f"Bearer {session['accessJwt']}"}
     docket_bytes = _docket_to_bytes(docket)
@@ -684,18 +661,10 @@ def upload_docket_to_pds(docket: Docket, handle: str, password: str) -> dict[str
     return result
 
 
-def _db_path() -> str:
-    return os.environ.get(
-        "ANALYTICS_DB_PATH",
-        os.environ.get("PREFECT_LOCAL_STORAGE_PATH", "/tmp") + "/analytics.duckdb",
-    )
-
-
-@task
-def archive_to_duckdb(docket: Docket) -> None:
+def archive_to_duckdb(docket: Docket, path: str) -> None:
     """Append-only history projection; queues on the single analytics writer slot."""
     with analytics_write_slot():
-        db = duckdb.connect(_db_path())
+        db = duckdb.connect(path)
         try:
             db.execute(
                 """
@@ -723,80 +692,12 @@ def archive_to_duckdb(docket: Docket) -> None:
             db.close()
 
 
-# ---------------------------------------------------------------------------
-# main flow
-# ---------------------------------------------------------------------------
-
-
-@flow(name="docket", log_prints=True, timeout_seconds=1800)
-async def docket(dry_run: bool = False) -> dict[str, int]:
-    """Establish today's promotion object.
-
-    dry_run=True skips PDS write + DuckDB archive — useful for local
-    validation against the live atlas.
-    """
-    configure_logfire("prefect-flow-docket")
-    logger = get_run_logger()
-
-    anthropic_key = await secret("anthropic-api-key")
-    phi_handle = await secret("atproto-handle")
-    phi_password = await secret("atproto-password")
-
-    atlas = fetch_atlas()
-    clusters = extract_pressure_pool(atlas)
-
-    candidates: list[DocketCandidate] = []
-    rejected = 0
-    for c in clusters:
-        ctx = ClusterContext(
-            cluster_fine=c["cluster_fine"],
-            cluster_coarse=c["cluster_coarse"],
-            cluster_label=c["cluster_label"],
-            evidence=_evidence_from_cluster(c["points"], MAX_EVIDENCE_PER_CLUSTER),
-            anchors=c["anchors"],
-            tags=c["tags"],
-        )
-        cand = await synthesize_cluster(ctx, anthropic_key)
-        if cand:
-            candidates.append(cand)
-        else:
-            rejected += 1
-
-    # final cap after rejection — quality bar beats daily quota
-    candidates = candidates[:MAX_CANDIDATES]
-
-    docket_obj = Docket(
-        generated_at=datetime.now(UTC).isoformat(),
-        atlas_record_cid=atlas.get("_record_cid", ""),
-        atlas_point_count=len(atlas.get("points") or []),
-        candidates=candidates,
+def context_for(c: dict) -> ClusterContext:
+    return ClusterContext(
+        cluster_fine=c["cluster_fine"],
+        cluster_coarse=c["cluster_coarse"],
+        cluster_label=c["cluster_label"],
+        evidence=_evidence_from_cluster(c["points"], MAX_EVIDENCE_PER_CLUSTER),
+        anchors=c["anchors"],
+        tags=c["tags"],
     )
-
-    # at-a-glance distribution for the log
-    shape_counts: dict[str, int] = {}
-    for c in candidates:
-        shape_counts[c.suggested_shape] = shape_counts.get(c.suggested_shape, 0) + 1
-    logger.info(
-        f"docket: {len(clusters)} clusters synth'd → "
-        f"{len(candidates)} emitted, {rejected} rejected. "
-        f"shapes={shape_counts}, atlas_cid={atlas.get('_record_cid', '?')[:12]}..."
-    )
-
-    if dry_run:
-        logger.info("dry-run: skipping PDS upload + DuckDB archive")
-        print(json.dumps(docket_obj.model_dump(), indent=2))
-        return {"candidate_count": len(candidates), "dry_run": 1}
-
-    upload_docket_to_pds(docket_obj, phi_handle, phi_password)
-    archive_to_duckdb(docket_obj)
-
-    return {"candidate_count": len(candidates), "dry_run": 0}
-
-
-if __name__ == "__main__":
-    import argparse
-
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--dry-run", action="store_true")
-    args = parser.parse_args()
-    asyncio.run(docket(dry_run=args.dry_run))

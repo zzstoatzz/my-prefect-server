@@ -1,0 +1,62 @@
+namespace pilot
+
+@derive(std.Json)
+struct DocketOptions { dry_run:bool = false }
+fn docket_form() -> prefect.Form<DocketOptions> { prefect.Form { defaults:DocketOptions {} } }
+
+fn promotion_call(request:str) -> std.json.Value needs { Adapter,prefect.Report,std.sys.Clock } fails { prefect.Problem } {
+    let row=Adapter.call(request)?
+    for line in items(val(row,"messages"))? {
+        prefect.log(.None,num(line,"level")?.to_i64(),prefect.field(line,"message")?)?
+    }
+    row
+}
+
+fn judge_cluster(key:str,index:u64,task:str) -> prefect.Completion<bool>
+    needs { Adapter,prefect.Report,std.sys.Clock } fails { prefect.Problem } {
+    let run=prefect.Report.flow_id()
+    let row=promotion_call("{\"op\":\"synth\",\"index\":$index,\"key\":${prefect.json(key)},\"run\":\"$run\"}")?
+    for event in items(val(row,"usage"))? { prefect.log(.Some(task.clone()),20,"llm_usage ${event.encode()}")? }
+    prefect.Completion { value:flag(row,"emitted"), cached:flag(row,"cached"), metadata:.Some(prefect.member(row,"metadata")?) }
+}
+
+fn promote(options:DocketOptions) -> prefect.Finish
+    needs { Adapter,prefect.Api,prefect.Report,std.sys.Clock,std.sys.Random } fails { prefect.Problem } {
+    let key=block_token("anthropic-api-key")?
+    let handle=block_token("atproto-handle")?
+    let pass=block_token("atproto-password")?
+    let atlas=prefect.step("fetch_atlas",{ => try promotion_call("{\"op\":\"atlas\"}") })?
+    let pool=prefect.Retry {}.join(atlas.input("atlas"),"extract_pressure_pool",{ => try promotion_call("{\"op\":\"pool\"}") })?
+    let n=count_field(pool.value,"n")?
+    let cap=count_field(pool.value,"cap")?
+    let sources=atlas.input("docket")
+    let emitted=0u64
+    let rejected=0u64
+    for i in 0..n {
+        let result=prefect.Retry {}.persisted(prefect.Sources {name:"",parents:[]},"synthesize_cluster",["ctx","anthropic_key"],{ id => try judge_cluster(key,i,id) })?
+        if !result.value { rejected+=1 }
+        else if emitted<cap {
+            emitted+=1
+            sources=(move sources).also(result)
+        }
+    }
+    let sealed=promotion_call("{\"op\":\"seal\",\"count\":$emitted}")?
+    if count_field(sealed,"count")?!=emitted { fail prefect.problem("unexpected docket size") }
+    prefect.log(.None,20,"docket: $n clusters, $emitted emitted, $rejected rejected. shapes=${val(sealed,"shapes").encode()}")?
+    if options.dry_run { return prefect.Finish { message:"dry-run: skipping PDS upload and DuckDB archive" } }
+    let publish=sources.clone().literal("handle").literal("password")
+    let _=prefect.Retry {}.join(publish,"upload_docket_to_pds",{ => try promotion_call("{\"op\":\"upload\",\"handle\":${prefect.json(handle)},\"password\":${prefect.json(pass)}}") })?
+    let _=prefect.Retry {}.join(sources,"archive_to_duckdb",{ =>
+        try prefect.exclusive(WRITER,1860,{ id => try promotion_call("{\"op\":\"archive\",\"grant\":{\"lease_id\":\"$id\",\"name\":\"$WRITER\"}}") })
+    })?
+    prefect.Finish {}
+}
+
+fn docket(options:DocketOptions) -> prefect.Finish
+    needs { prefect.Settings,std.sys.Process,std.sys.Fs,prefect.Api,prefect.Report,std.sys.Clock,std.sys.Random,std.tasks.Tasks } fails { prefect.Problem } {
+    let result=with_timeout(std.time.seconds(1800)) { try {
+        let child=open_adapter("promotion",["duckdb==2.0.1","genai-prices==0.4.2","pydantic-ai-slim[anthropic]==2.32.2","anthropic==0.125.0","atproto>=0.0.67"],true)?
+        provide { LocalAdapter(move child) } { promote(options)? }
+    } } catch { _ => fail prefect.Problem {cause:.TimedOut,message:"Flow run exceeded timeout of 1800 seconds"} }
+    result?
+}

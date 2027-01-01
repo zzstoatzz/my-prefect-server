@@ -13,7 +13,7 @@ dry-run against the live atlas). What we DO test:
   - cluster ranking by density
   - DocketSynthesisResult enforces (should_emit, candidate, reject_reason)
     invariants so the synth can't silently produce filler
-  - ByClusterContentHash includes the rubric hash — rubric edits naturally
+  - cluster_key includes the rubric hash — rubric edits naturally
     invalidate cached results without a manual cache clear
 
 These guarantees keep the docket "evidence-first work items" rather than
@@ -25,20 +25,19 @@ needing a prefect run context.
 """
 
 import pytest
-from pydantic import ValidationError
-
-from flows.docket import (
+from mps.docket import (
     MAX_CANDIDATES,
     MAX_CLUSTERS_TO_SYNTH,
     MIN_CLUSTER_DENSITY,
-    ByClusterContentHash,
     ClusterContext,
     DocketCandidate,
     DocketSynthesisResult,
     EvidenceRef,
     _extract_pressure_pool_impl,
     _public_anchors_in_coarse,
+    cluster_key,
 )
+from pydantic import ValidationError
 
 
 def _point(
@@ -330,7 +329,7 @@ def test_synthesis_result_valid_reject():
 
 
 # ---------------------------------------------------------------------------
-# ByClusterContentHash — rubric hash must participate in the key
+# cluster_key — rubric hash must participate in the key
 # ---------------------------------------------------------------------------
 
 
@@ -351,10 +350,9 @@ def _make_ctx() -> ClusterContext:
 def test_cache_key_stable_for_same_content_and_rubric():
     """Same cluster content + same rubric → same cache key. This is what
     makes the cache useful day-to-day."""
-    policy = ByClusterContentHash()
     ctx = _make_ctx()
-    key1 = policy.compute_key(None, {"ctx": ctx}, {})
-    key2 = policy.compute_key(None, {"ctx": ctx}, {})
+    key1 = cluster_key(ctx)
+    key2 = cluster_key(ctx)
     assert key1 == key2
     assert key1 is not None
     assert key1.startswith("docket-synth/")
@@ -363,15 +361,14 @@ def test_cache_key_stable_for_same_content_and_rubric():
 def test_cache_key_changes_when_rubric_changes(monkeypatch):
     """Edit the rubric → all cached results invalidate naturally, no
     manual cache clear needed. The cache key must include the rubric hash."""
-    from flows import docket as docket_mod
+    from mps import docket as docket_mod
 
-    policy = ByClusterContentHash()
     ctx = _make_ctx()
-    key_v1 = policy.compute_key(None, {"ctx": ctx}, {})
+    key_v1 = cluster_key(ctx)
 
     # Simulate a rubric edit by swapping the module-level RUBRIC_HASH.
     monkeypatch.setattr(docket_mod, "RUBRIC_HASH", "different")
-    key_v2 = policy.compute_key(None, {"ctx": ctx}, {})
+    key_v2 = cluster_key(ctx)
 
     assert key_v1 != key_v2, (
         "rubric edit must invalidate the cache; the cache key needs to "
@@ -382,20 +379,18 @@ def test_cache_key_changes_when_rubric_changes(monkeypatch):
 
 def test_cache_key_changes_when_cluster_content_changes():
     """Same rubric, different cluster content → different keys."""
-    policy = ByClusterContentHash()
     ctx_a = _make_ctx()
     ctx_b = _make_ctx()
     ctx_b.evidence.append(EvidenceRef(atlas_point_id="p-3", kind="observation", snippet="c"))
-    key_a = policy.compute_key(None, {"ctx": ctx_a}, {})
-    key_b = policy.compute_key(None, {"ctx": ctx_b}, {})
+    key_a = cluster_key(ctx_a)
+    key_b = cluster_key(ctx_b)
     assert key_a != key_b
 
 
 def test_cache_key_none_when_no_ctx():
     """Defensive: if the task is somehow called without a ctx kwarg, the
     cache policy returns None (Prefect interprets that as no cache)."""
-    policy = ByClusterContentHash()
-    assert policy.compute_key(None, {}, {}) is None
+    assert cluster_key(None) is None
 
 
 def test_replaced_evidence_cannot_supply_candidate_density():

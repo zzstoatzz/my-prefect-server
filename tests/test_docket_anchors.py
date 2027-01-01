@@ -1,8 +1,7 @@
 from __future__ import annotations
 
 import pytest
-
-from flows.docket import _public_anchors_in_coarse
+from mps.docket import _public_anchors_in_coarse
 
 
 def _pt(pid, x, y, fine, coarse, layer="public-output", uri=None, label=""):

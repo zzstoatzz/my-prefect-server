@@ -119,8 +119,13 @@ def validate_deployments(config: dict, *, root: Path, release_pin: str | None = 
         elif "paused" in dep:
             errors.append(f"{name}: unreviewed native pause policy")
         schedules = dep.get("schedules")
-        if name in {"transform", "classify-emails"}:
-            source = "ingest" if name == "classify-emails" else "classify-emails"
+        sources = {
+            "transform": "classify-emails",
+            "classify-emails": "ingest",
+            "docket": "phi-atlas",
+        }
+        if name in sources:
+            source = sources[name]
             events = ["prefect.flow-run.Completed"]
             if source == "ingest":
                 events.append("prefect.flow-run.Degraded")
@@ -146,6 +151,7 @@ def validate_deployments(config: dict, *, root: Path, release_pin: str | None = 
             errors.append("stream-admission: expected a serialized debug gate without an image")
         if name in {
             "phi-pull-review",
+            "docket",
             "canary",
             "transform",
             "classify-emails",

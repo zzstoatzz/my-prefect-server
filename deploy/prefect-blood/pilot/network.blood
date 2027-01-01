@@ -81,3 +81,7 @@ fn plain_headers(key: str, value: str) -> std.json.Value {
 }
 
 fn network_retry() -> prefect.Retry { prefect.Retry { delays: [2, 5, 10], jitter: true } }
+
+fn count_field(row:std.json.Value,key:str) -> u64 fails { prefect.Problem } {
+    val(row,key).as_u64() ?? fail prefect.problem("invalid count for $key")
+}

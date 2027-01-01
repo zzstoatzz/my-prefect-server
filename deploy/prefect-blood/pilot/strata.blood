@@ -7,10 +7,6 @@ fn strata_form() -> prefect.Form<StrataOptions> {
     prefect.Form {defaults:StrataOptions {},fields:[prefect.Field {name:"max_segments",kind:.SignedInteger}]}
 }
 
-fn segment_count(row:std.json.Value,key:str) -> u64 fails { prefect.Problem } {
-    val(row,key).as_u64() ?? fail prefect.problem("invalid segment count")
-}
-
 fn reconcile_strata(options:StrataOptions)
     needs { Adapter,prefect.Api,prefect.Report,std.sys.Clock,std.sys.Random } fails { prefect.Problem } {
     let args=prefect.Sources { name:"",parents:[] }
@@ -19,10 +15,10 @@ fn reconcile_strata(options:StrataOptions)
         let _=retry.join(prefect.Sources {name:"",parents:[]}.literal("path"),"restore_snapshot_checkpoint",{ => try Adapter.call("{\"op\":\"restore\"}") })?
     }
     let stats=Adapter.call("{\"op\":\"list\"}")?
-    let needed=segment_count(stats,"needed")?
-    let held=segment_count(stats,"held")?
-    let sealed=segment_count(stats,"sealed")?
-    let bad=segment_count(stats,"bad")?
+    let needed=count_field(stats,"needed")?
+    let held=count_field(stats,"held")?
+    let sealed=count_field(stats,"sealed")?
+    let bad=count_field(stats,"bad")?
     if bad>0 { prefect.log(.None,30,"re-reading $bad quarantined segments")? }
     prefect.log(.None,20,"archive lists $sealed sealed segments, worker holds $held, $needed to read")?
     let done=0u64
@@ -31,10 +27,10 @@ fn reconcile_strata(options:StrataOptions)
     while done+skipped<needed && (done+skipped).to_i64()<options.max_segments {
         let start=done+skipped
         let row=retry.join(batch,"ingest_batch",{ => try Adapter.call("{\"op\":\"batch\",\"start\":$start,\"size\":50}") })?.value
-        done+=segment_count(row,"done")?
-        skipped+=segment_count(row,"skipped")?
+        done+=count_field(row,"done")?
+        skipped+=count_field(row,"skipped")?
         if done+skipped-start!=std.num.min(50u64,needed-start) { fail prefect.problem("incomplete segment batch") }
-        let idx=segment_count(row,"through")?
+        let idx=count_field(row,"through")?
         prefect.log(.None,20,"ingested $done through idx $idx, $skipped skipped")?
     }
     let _=Adapter.call("{\"op\":\"checkpoint\"}")?

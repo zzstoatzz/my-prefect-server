@@ -15,6 +15,7 @@ fn deployment(policy: std.json.Value, current: std.json.Value, version: str) -> 
         "phone-presence" => {
             if params.len() != 1 || !flag(params,"apply_lighting") { fail prefect.problem("unexpected presence defaults") }
         }
+        "docket" => { let _ = prefect.bind(docket_form(),params)? }
         "strata-hourly" => { let _ = prefect.bind(strata_form(),params)? }
         "email-sweep" => { let _ = prefect.bind(sweep_form(),params)? }
         "ingest" => { let _ = prefect.bind(ingest_form(),params)? }
@@ -34,7 +35,7 @@ fn deployment(policy: std.json.Value, current: std.json.Value, version: str) -> 
     }
     let owner = match name {
         "pub-search-atlas" | "pub-search-snapshot" | "stream-admission" => "heavypad-build-pool",
-        "strata-hourly" | "email-sweep" | "ingest" | "classify-emails" | "analytics-maintenance" | "atproto-docs" | "transform" => "heavypad-background-pool",
+        "docket" | "strata-hourly" | "email-sweep" | "ingest" | "classify-emails" | "analytics-maintenance" | "atproto-docs" | "transform" => "heavypad-background-pool",
         "evergreen-timeline" | "phone-presence" | "home" | "bisk-snapshot" | "costs" | "bufo-traffic" | "energy-report" | "mcp-atlas" | "watch-tangled-pulls" | "canary" | "status-page-bluesky" | "spindle-ci-watch" | "archive-key-watch" | "relay-health" | "watch-stream" => "heavypad-pool",
         _ => "blood-home",
     }

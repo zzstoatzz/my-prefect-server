@@ -91,7 +91,7 @@ def test_prebuilt_image_file_is_unverified_not_invalid():
 def test_missing_package_and_unshipped_module(wheel_config):
     config = wheel_config
     dep = deployment(config, "wheel-example")
-    dep["entrypoint"] = "flows.docket.docket"  # exists locally, absent from mps wheel
+    dep["entrypoint"] = "flows.phi_trigger.phi_trigger"  # exists locally, absent from mps wheel
     assert any("not declared" in e for e in check(config)[0])
     dep["work_pool"]["job_variables"]["command"] = ""
     dep["work_pool"]["job_variables"]["local_packages"] = ["/releases/other-1.whl"]
@@ -122,9 +122,10 @@ def test_image_mode_rejects_mutable_or_runtime_installed_code(wheel_config, fiel
 
 @pytest.mark.parametrize("pin", [None, "@main", "@" + "a" * 40])
 def test_checkout_must_match_installed_package(config, pin):
-    env = deployment(config, "docket")["work_pool"]["job_variables"]["env"]
+    config = checkout_config(GIT_LIGHT)
+    env = deployment(config, "light")["work_pool"]["job_variables"]["env"]
     env["MPS_PIN"] = pin
-    assert any("docket: job env.MPS_PIN" in e for e in check(config)[0])
+    assert any("light: job env.MPS_PIN" in e for e in check(config)[0])
 
 
 def test_explicit_legacy_pins_remain_valid(config):
@@ -137,9 +138,10 @@ def test_release_requires_full_pin(config, pin):
 
 
 def test_anchors_do_not_supply_implicit_job_environment(config):
-    dep = deployment(config, "docket")
+    config = checkout_config(GIT_LIGHT)
+    dep = deployment(config, "light")
     del dep["work_pool"]["job_variables"]["env"]
-    assert any("docket:" in e for e in check(config)[0])
+    assert any("light:" in e for e in check(config)[0])
 
 
 def test_validation_never_rewrites(config):
@@ -186,6 +188,7 @@ def write_flows(root, **modules):
 
 
 LIGHT = "uv run --no-project --with prefect==3.9.3 prefect flow-run execute"
+GIT_LIGHT = "uv run --with 'my-prefect-server @ git+https://github.com/zzstoatzz/my-prefect-server.git{{ $MPS_PIN }}' prefect flow-run execute"
 
 
 def test_light_deployment_rejects_transitive_mps_import(tmp_path):
@@ -241,7 +244,7 @@ def test_blood_is_the_only_owner_of_home_monitors(config):
     assert native["backup-freshness"]["concurrency_limit"] == 1
     assert native["backup-freshness"]["concurrency_options"]["collision_strategy"] == "CANCEL_NEW"
     assert not check(config)[0]
-    config["deployments"].append({**config["deployments"][0], "name": "diagnostics"})
+    config["deployments"].append({**checkout_config(LIGHT)["deployments"][0], "name": "diagnostics"})
     assert any("duplicate" in e for e in check(config)[0])
 
 
