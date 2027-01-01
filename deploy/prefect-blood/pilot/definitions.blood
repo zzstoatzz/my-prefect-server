@@ -48,6 +48,13 @@ fn workflow(name: str, params: std.json.Value, host: HostInputs) -> prefect.Fini
         return result?
     }
     match name {
+        "watch-tangled-pulls" => {
+            let _ = prefect.bind(fleet_form(), params)?
+            let result = with_timeout(std.time.seconds(300)) { try reconcile_pulls() } catch { _ =>
+                fail prefect.Problem { cause: .TimedOut, message: "Flow run exceeded timeout of 300 seconds" }
+            }
+            result?
+        }
         "mcp-fleet-health" => mcp_health(prefect.bind(mcp_form(),params)?)?,
         "status-page-bluesky" => publish_changes(name,status_watch(status_options(params)?)?)?,
         "spindle-ci-watch" => { let _=prefect.bind(fleet_form(),params)?; publish_changes(name,spindle_watch()?)? }
@@ -75,7 +82,7 @@ fn form_schema(name: str) -> str fails { prefect.Problem } {
         "archive-key-watch" => prefect.schema(archive_form())?,
         "mcp-fleet-health" => prefect.schema(mcp_form())?,
         "status-page-bluesky" => prefect.schema(status_form())?,
-        "canary" | "spindle-ci-watch" | "ecosystem-watch" | "watch-stream" | "relay-health" | "fleet-health" => prefect.schema(fleet_form())?,
+        "watch-tangled-pulls" | "canary" | "spindle-ci-watch" | "ecosystem-watch" | "watch-stream" | "relay-health" | "fleet-health" => prefect.schema(fleet_form())?,
         "diagnostics" => prefect.schema(diagnostics_form())?,
         "backup-freshness" => prefect.schema(backup_form())?,
         _ => fail prefect.problem("unknown workflow"),

@@ -33,7 +33,9 @@ subprocess.run(
     timeout=15,
     check=True,
 )
-assert api(f"flow_runs/{rid}")["state_type"] == "COMPLETED"
+saved = api(f"flow_runs/{rid}")
+assert saved["state_type"] == "COMPLETED"
+assert saved["empirical_policy"] == {"retries": 0, "retry_delay": 0}
 (task,) = api("task_runs/filter", {"flow_runs": {"id": {"any_": [rid]}}})
 assert task["state_type"] == "COMPLETED" and task["name"].startswith("sample_host")
 (artifact,) = api("artifacts/filter", {"artifacts": {"key": {"any_": ["prefect-home-canary"]}}})

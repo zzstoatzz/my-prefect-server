@@ -20,7 +20,7 @@ fn deployment(policy: std.json.Value, current: std.json.Value, version: str) -> 
         _ => { let _ = prefect.bind(fleet_form(), params)? }
     }
     let owner = match name {
-        "canary" | "status-page-bluesky" | "spindle-ci-watch" | "archive-key-watch" | "relay-health" | "watch-stream" => "heavypad-pool",
+        "watch-tangled-pulls" | "canary" | "status-page-bluesky" | "spindle-ci-watch" | "archive-key-watch" | "relay-health" | "watch-stream" => "heavypad-pool",
         _ => "blood-home",
     }
     prefect.deployment(policy, current, version, owner, form)?

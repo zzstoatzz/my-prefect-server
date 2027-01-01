@@ -35,8 +35,11 @@ job overrides before spawning. Changes after that read can still race spawn.
 The worker sends launch logs asynchronously and records the PID on the run.
 
 The service uses one slot. BLOOD_SLOTS accepts 1–8, subject to pool capacity.
-A local lock serializes claims. Native jobs have a 300-second budget and
-process routes configure their own limit. The worker checks cancellation
+A local lock serializes claims. Native children default to a 300-second process
+deadline. The local unit can set BLOOD_NATIVE_TIMEOUT_SECONDS by flow name.
+For example, watch-tangled-pulls has a 300-second flow timeout and a
+330-second process deadline so it can finish reporting after cancellation.
+Process routes configure their own limit. The worker checks cancellation
 every three seconds and stops the process group. Python hooks, ad hoc bundles,
 arbitrary templates and multi-host pool admission remain outside this scope.
 
@@ -131,7 +134,7 @@ The December inventory comprised 45 managed deployments, external evergreen-time
 and a manual Blood canary. These are the main capabilities to add by workload.
 
 * phone-presence and home need serialized effects, concurrency and event triggers.
-* The phi jobs, stream-admission, watch-tangled-pulls, merge-approved and pi-agent
+* Stream-admission, merge-approved and pi-agent
   need secrets, remote execution, idempotency and trigger payloads.
 * archive-key-watch, relay-health, watch-stream, spindle-ci-watch, albedo-alert-check,
   status-page-bluesky and energy-report need durable checkpoints, HTTP retries,
@@ -142,7 +145,7 @@ and a manual Blood canary. These are the main capabilities to add by workload.
   jobs need data access, leases, snapshots and external clients. Dagster retains dbt.
 * atproto-docs, atevals-daily, pub-search-atlas, pub-search-snapshot and bisk-snapshot
   need pinned builds or artifact delivery. Retain paused schedules.
-* Leave the original canary and externally managed timeline with their owners.
+* Keep the independent diagnostics canary separate from the manual home flow. Coordinate timeline changes with Evergreen.
 
 The worker parity and Hegel recovery suites live in the standalone prefect-blood repository. Test HeavyPad behavior with the [isolated sweep](FLEET.md).
 

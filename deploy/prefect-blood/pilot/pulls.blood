@@ -1,0 +1,186 @@
+namespace pilot
+
+priv const OPERATOR: str = "did:plc:xbtmt2zjwlrfegqvch7fboei"
+priv const REVIEWER: str = "did:plc:65sucjiel52gefhcdcypynsr"
+priv const PULL_PREFIX: str = "at://did:plc:7vx7exykq2zfxjxxejovrymi/sh.tangled.repo.pull/"
+priv const HANDLED_COMMENTS: str = "autofix_handled_comments"
+
+@derive(std.Json)
+struct PullComment { uri: str, pull: str, text: str, created_at: str }
+
+// Match the bridge's first recognized verdict, including prose before it.
+fn revision_requested(text: str) -> bool {
+    let parts = std.text.ascii_lower_str(text).split("verdict:")
+    for i in 1..parts.len() {
+        let verdict = parts[i].trim()
+        if verdict.starts_with("request-changes") { return true }
+        if verdict.starts_with("approve") || verdict.starts_with("escalate") { return false }
+    }
+    false
+}
+
+fn pull_comment(did: str, record: std.json.Value) -> Option<PullComment> fails { prefect.Problem } {
+    if did != OPERATOR && did != REVIEWER { return .None }
+    let value = val(record,"value")
+    let subject = val(value,"subject")
+    let pull = if subject.is_object() { txt(subject,"uri") }
+        else if subject is .Str { txt(value,"subject") }
+        else if !txt(value,"pull").is_empty() { txt(value,"pull") }
+        else { txt(value,"issue") }
+    if !pull.starts_with(PULL_PREFIX) { return .None }
+    let body = val(value,"body")
+    let text = if body.is_object() { txt(body,"text") } else { txt(value,"body") }
+    if did == REVIEWER && !revision_requested(text) { return .None }
+    .Some(PullComment { uri: prefect.field(record,"uri")?, pull, text, created_at: txt(value,"createdAt") })
+}
+
+fn missed_comments(comments: Vec<PullComment>, handled: Vec<str>, cutoff: f64) -> Vec<PullComment> {
+    let missed: Vec<PullComment> = []
+    for c in comments {
+        if handled.contains(c.uri) { continue }
+        if (stamp(c.created_at) ?? (cutoff - 1.0)) < cutoff { missed.push(c.clone()) }
+    }
+    missed
+}
+
+fn append_comments(prior: Vec<str>, delivered: Vec<str>) -> Vec<str> {
+    let merged = prior.clone()
+    for uri in delivered {
+        if !merged.contains(uri) { merged.push(uri.clone()) }
+    }
+    if merged.len() > 300 {
+        let tail: Vec<str> = []
+        for uri in merged[merged.len()-300..] { tail.push(uri.clone()) }
+        return tail
+    }
+    merged
+}
+
+test "bridge reviews use the first verdict and restrict the reviewer and subject" {
+    assert !revision_requested("VERDICT: approve VERDICT: request-changes")
+    assert revision_requested("verdict: unknown\nVerdict:\tREQUEST-CHANGES")
+    let r = prefect.parse(r#"{"uri":"a","value":{"subject":{"uri":"at://did:plc:7vx7exykq2zfxjxxejovrymi/sh.tangled.repo.pull/p"},"body":{"text":"fix it"}}}"#)?
+    assert pull_comment(OPERATOR,r)? is .Some
+    assert pull_comment(REVIEWER,r)? is .None
+    assert pull_comment("untrusted",r)? is .None
+    let other = prefect.parse(r#"{"uri":"b","value":{"subject":"at://other/p","body":"VERDICT: request-changes"}}"#)?
+    assert pull_comment(OPERATOR,other)? is .None
+}
+
+test "bridge owns the boundary and reconciliation retains the newest 300 URIs" {
+    let ts = "2026-11-01T12:00:00Z"
+    let c = PullComment { uri: "c", pull: "p", text: "", created_at: ts.clone() }
+    let at = stamp(ts)?
+    assert missed_comments([c.clone()],[],at).is_empty()
+    assert missed_comments([c.clone()],[],at+1.0).len() == 1
+    assert missed_comments([c.clone()],["c"],at+1.0).is_empty()
+    let prior: Vec<str> = []
+    for i in 0..300 { prior.push("$i") }
+    let merged = append_comments(prior,["299","300"])
+    assert merged.len() == 300 && merged[0] == "1" && merged[299] == "300"
+}
+
+fn comment_history() -> Vec<str> needs { prefect.Api } fails { prefect.Problem } {
+    let value = variable(HANDLED_COMMENTS)?
+    let history: Vec<str> = []
+    if value.is_array() {
+        for v in items(value)? {
+            history.push(v.as_str() ?? fail prefect.problem("invalid handled comment URI"))
+        }
+    }
+    history
+}
+
+fn reviewer_pds(doc: std.json.Value) -> str fails { prefect.Problem } {
+    for service in items(val(doc,"service"))? {
+        if txt(service,"type") == "AtprotoPersonalDataServer" {
+            let base = prefect.field(service,"serviceEndpoint")?
+            if !base.starts_with("https://") { fail prefect.problem("invalid reviewer PDS") }
+            return base
+        }
+    }
+    fail prefect.problem("no reviewer PDS")
+}
+
+fn reviewer_comments(did: str) -> Vec<PullComment> needs { http.Client } fails { prefect.Problem } {
+    let base = reviewer_pds(read_json("https://plc.directory/$did")?)?
+    let page = read_json("$base/xrpc/com.atproto.repo.listRecords?repo=$did&collection=sh.tangled.feed.comment&limit=25")?
+    let comments: Vec<PullComment> = []
+    if page.get_view("records") is .Some(records) {
+        for record in items(records)? {
+            if pull_comment(did,record)? is .Some(c) { comments.push(c.clone()) }
+        }
+    }
+    comments
+}
+
+fn comment_event(c: PullComment, at: str) -> std.json.Value fails { prefect.Problem } {
+    let comment = c.uri.split("/")
+    let pull = c.pull.split("/")
+    let resource = std.json.object()
+    resource.push("prefect.resource.id", .Str("autofix.comment.${comment[comment.len()-1]}"))
+    resource.push("prefect.resource.name", .Str(pull[pull.len()-1].clone()))
+    let event = std.json.object()
+    event.push("id", .Str(event_id("autofix.revise-requested:${c.uri}")))
+    event.push("occurred", .Str(at.clone()))
+    event.push("event", .Str("autofix.revise-requested"))
+    event.push("resource", resource.finish())
+    event.push("related", prefect.parse("[]")?)
+    event.push("payload", prefect.parse(prefect.json(c))?)
+    event.finish()
+}
+
+fn reconcile_pulls() -> prefect.Finish
+    needs { prefect.Api, prefect.Report, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks } fails { prefect.Problem } {
+    let history = comment_history()?
+    let cutoff = epoch() - 600.0
+    let comments: Vec<PullComment> = []
+    for did in [OPERATOR,REVIEWER] {
+        // A DID document can point at an arbitrary URL. Keep the worker's
+        // loopback Prefect transport out of public discovery.
+        let records = provide { http.ClientFetch(http.ClientFetchConfig {}) } {
+            reviewer_comments(did)?
+        }
+        for c in records {
+            let found = false
+            for i in 0..comments.len() {
+                if comments[i].uri == c.uri { comments[i] = c.clone(); found = true; break }
+            }
+            if !found { comments.push(c.clone()) }
+        }
+    }
+    let missed = missed_comments(comments,history,cutoff)
+    prefect.log(.None,20,"reconciled ${comments.len()} comment(s), ${missed.len()} missed by the bridge")?
+    if missed.is_empty() { return prefect.Finish {} }
+    let events: Vec<std.json.Value> = []
+    let delivered: Vec<str> = []
+    for c in missed {
+        events.push(comment_event(c,prefect.now())?)
+        delivered.push(c.uri.clone())
+    }
+    let _ = verified_delivery(events)?
+    for c in missed { prefect.log(.None,20,"revise requested for ${c.pull} by ${c.uri}")? }
+    // The stream bridge may have recorded other deliveries during the fetch.
+    let merged = append_comments(comment_history()?,delivered)
+    prefect.Api.set_json_variable(HANDLED_COMMENTS,prefect.parse(prefect.json(merged))?)?
+    prefect.Finish { name: "Recovered", message: "${missed.len()} comment(s) the bridge missed: ${std.text.join(delivered,", ")}" }
+}
+
+test "recovering a review emits a stable audit event with the bridge payload" {
+    let c = PullComment { uri: "at://reviewer/sh.tangled.feed.comment/a", pull: "${PULL_PREFIX}b", text: "request", created_at: "" }
+    let a = comment_event(c,"2026-10-10T00:00:00Z")?
+    let b = comment_event(c,"2026-10-10T01:00:00Z")?
+    assert txt(a,"id") == txt(b,"id")
+    assert txt(a,"event") == "autofix.revise-requested"
+    assert txt(val(a,"resource"),"prefect.resource.id") == "autofix.comment.a"
+    assert txt(val(a,"resource"),"prefect.resource.name") == "b"
+    assert val(a,"payload").encode() == prefect.json(c)
+    assert missed_comments([c.clone()],[],0.0).len() == 1
+}
+
+test "reviewer discovery selects the PDS entry, and refuses an insecure endpoint" {
+    let doc = prefect.parse(r#"{"service":[{"type":"Other"},{"type":"AtprotoPersonalDataServer","serviceEndpoint":"https://pds.test"}]}"#)?
+    assert reviewer_pds(doc)? == "https://pds.test"
+    let invalid = prefect.parse(r#"{"service":[{"type":"AtprotoPersonalDataServer","serviceEndpoint":"http://example.test"}]}"#)?
+    assert (try reviewer_pds(invalid)) is .Err
+}

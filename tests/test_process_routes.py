@@ -2,7 +2,15 @@ import json
 
 import pytest
 
-from scripts.process_routes import NATIVE, UV, check_live, contracts, overlapping, publish
+from scripts.process_routes import (
+    NATIVE,
+    UV,
+    check_live,
+    compile_route,
+    contracts,
+    overlapping,
+    publish,
+)
 
 
 def fixture(pin):
@@ -40,7 +48,12 @@ def test_approved_argv_and_identity(tmp_path):
     expected, rows = fixture("a")
     check_live(expected, rows)
     routes = {d["name"]: r for d, r in expected.values()}
-    assert routes["watch-tangled-pulls"]["args"][-4:] == ["python", "-I", "-m", "prefect.engine"]
+    assert "watch-tangled-pulls" in NATIVE.values() and "watch-tangled-pulls" not in routes
+    legacy = compile_route(
+        {"command": "uv run --with example.whl python -I -m prefect.engine", "env": {}},
+        "@" + "a" * 40,
+    )
+    assert legacy["args"][-4:] == ["python", "-I", "-m", "prefect.engine"]
     assert routes["bisk-snapshot"]["program"] == "/usr/bin/env"
     assert UV in routes["bisk-snapshot"]["args"]
     assert routes["home"]["program"] == UV

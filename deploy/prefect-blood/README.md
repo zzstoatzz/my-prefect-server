@@ -27,4 +27,6 @@ See [ecosystem monitoring](ECOSYSTEM.md) for the private project watcher and its
 
 [Phi](pilot/phi.blood) runs one definition for seven slots. Six use their original UTC clocks. Pull review is trigger-only. Use `bash checks/phi/run.sh` with cached packages and the local Zig image to exercise actual retry decisions and a loopback control endpoint. Never probe a real slot by sending a regular trigger. The live validation parameter checks health and a reserved nonexistent slot, returning Validated without starting a pass.
 
+The same check runs the [manual home canary](pilot/home_canary.blood) and [Tangled reconciliation](pilot/pulls.blood). It inspects the saved table, feeds comments from two loopback PDSes and runs reconciliation twice. The first run recovers missed comments. The second should emit nothing. Production shares a 300-entry history with the [stream bridge](../pull-comment-bridge/README.md) and leaves comments younger than ten minutes to it.
+
 The [migration order and safety checks](MIGRATIONS.md) cover the remaining pools. The older Python Phi function remains available to offline reference tests and direct callers including the drift audit.

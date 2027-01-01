@@ -32,8 +32,27 @@ def test_no_exe_deployments(config):
     assert all(d["work_pool"]["name"] != "gardener-exe" for d in config["deployments"])
 
 
-@pytest.mark.parametrize("name", ["watch-tangled-pulls", "merge-approved"])
-def test_reconciliation_regression(config, name):
+@pytest.fixture
+def wheel_config(config):
+    # Keep the wheel regression independent of which flows currently use Python.
+    config["deployments"].append(
+        {
+            "name": "wheel-example",
+            "entrypoint": "flows.watch_tangled_pulls.watch_tangled_pulls",
+            "pull": [],
+            "work_pool": {
+                "job_variables": {
+                    "command": "uv run --with /releases/mps-0.1.0-py3-none-any.whl python -I -m prefect.engine"
+                }
+            },
+        }
+    )
+    return config
+
+
+@pytest.mark.parametrize("name", ["wheel-example", "merge-approved"])
+def test_reconciliation_regression(wheel_config, name):
+    config = wheel_config
     dep = deployment(config, name)
     module, function = dep["entrypoint"].rsplit(".", 1)
     dep["entrypoint"] = module.replace(".", "/") + ".py:" + function
@@ -43,8 +62,9 @@ def test_reconciliation_regression(config, name):
     )
 
 
-def test_explicit_empty_pull_overrides_global(config):
-    dep = deployment(config, "watch-tangled-pulls")
+def test_explicit_empty_pull_overrides_global(wheel_config):
+    config = wheel_config
+    dep = deployment(config, "wheel-example")
     dep["entrypoint"] = "flows/watch_tangled_pulls.py:watch_tangled_pulls"
     assert check(config)[0]
     del dep["pull"]
@@ -68,8 +88,9 @@ def test_prebuilt_image_file_is_unverified_not_invalid():
     assert any("worker path or image" in warning for warning in unverified)
 
 
-def test_missing_package_and_unshipped_module(config):
-    dep = deployment(config, "watch-tangled-pulls")
+def test_missing_package_and_unshipped_module(wheel_config):
+    config = wheel_config
+    dep = deployment(config, "wheel-example")
     dep["entrypoint"] = "flows.ingest.ingest"  # exists locally, absent from mps wheel
     assert any("not declared" in e for e in check(config)[0])
     dep["work_pool"]["job_variables"]["command"] = ""
@@ -85,8 +106,9 @@ def test_missing_package_and_unshipped_module(config):
         ("local_packages", ["mps.whl"]),
     ],
 )
-def test_image_mode_rejects_mutable_or_runtime_installed_code(config, field, value):
-    dep = deployment(config, "watch-tangled-pulls")
+def test_image_mode_rejects_mutable_or_runtime_installed_code(wheel_config, field, value):
+    config = wheel_config
+    dep = deployment(config, "wheel-example")
     job = dep["work_pool"]["job_variables"] = {
         "environment_mode": "image",
         "image": "registry/app@sha256:" + "a" * 64,
@@ -95,7 +117,7 @@ def test_image_mode_rejects_mutable_or_runtime_installed_code(config, field, val
     }
     assert not check(config)[0]
     job[field] = value
-    assert any("watch-tangled-pulls: image mode" in error for error in check(config)[0])
+    assert any("wheel-example: image mode" in error for error in check(config)[0])
 
 
 @pytest.mark.parametrize("pin", [None, "@main", "@" + "a" * 40])
@@ -131,8 +153,9 @@ def test_malformed_config(bad):
     assert check(bad)[0]
 
 
-def test_explicit_worker_path_with_wheel_is_unverified(config):
-    dep = deployment(config, "watch-tangled-pulls")
+def test_explicit_worker_path_with_wheel_is_unverified(wheel_config):
+    config = wheel_config
+    dep = deployment(config, "wheel-example")
     dep["entrypoint"] = "flows/watch_tangled_pulls.py:watch_tangled_pulls"
     dep["work_pool"]["job_variables"]["working_dir"] = "/opt/flows"
     errors, unverified = check(config)

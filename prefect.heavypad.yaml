@@ -11,6 +11,15 @@ pull:
 # The Blood CLI supplies entrypoints and OpenAPI schemas from its typed flows.
 # Only the Python list below is consumed by prefect deploy --all.
 blood_deployments:
+  - name: watch-tangled-pulls
+    tags: [gardener, heavypad]
+    description: "None"
+    parameters: {}
+    concurrency_limit: 1
+    concurrency_options: {collision_strategy: ENQUEUE}
+    schedules:
+      - schedule: {cron: '17 * * * *'}
+        active: true
   - name: canary
     tags: [heavypad]
     description: "None"
@@ -824,27 +833,6 @@ deployments:
           ANTHROPIC_API_KEY: prefect-block://anthropic-api-key
           PREFECT_UI_URL: https://prefect-server.waow.tech
     schedules: []
-    concurrency_limit:
-      limit: 1
-      collision_strategy: ENQUEUE
-  - name: watch-tangled-pulls
-    tags:
-    - gardener
-    - heavypad
-    entrypoint: flows.watch_tangled_pulls.watch_tangled_pulls
-    pull: []
-    work_pool:
-      name: heavypad-pool
-      job_variables:
-        command: env PREFECT_PLUGINS_ENABLED=true PREFECT_PLUGINS_ALLOW=mps-secrets PREFECT_LOCAL_STORAGE_PATH=/home/stoat/prefect-analytics/storage
-          uv run --with /home/stoat/phi-spike-worker/releases/9bc32712d3dfea7736344dcb98b443523a1eb8459c022483d611519f2a4c9133/mps-0.1.0-py3-none-any.whl
-          python -I -m prefect.engine
-        env:
-          PREFECT_UI_URL: https://prefect-server.waow.tech
-          MPS_PIN: '{{ $MPS_PIN }}'
-    schedules:
-    - cron: 17 * * * *
-      active: true
     concurrency_limit:
       limit: 1
       collision_strategy: ENQUEUE
