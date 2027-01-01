@@ -2,7 +2,7 @@ Package {
     name: "pilot"
     entry: "pilot.main"
     deps: [
-        Dep { name: "prefect", source: .Git { url: "https://knotless.dev/zzstoatzz.io/prefect-blood", rev: "a772de5b36e0e5f78a38b9605f12eb9a0df13759", path: "prefect" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Env, .Stdio] }
+        Dep { name: "prefect", source: .Git { url: "https://knotless.dev/zzstoatzz.io/prefect-blood", rev: "5910715114f741224067fb7a8267a27e6f9165bb", path: "prefect" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Env, .Stdio] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
 }
