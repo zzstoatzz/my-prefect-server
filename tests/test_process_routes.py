@@ -48,6 +48,7 @@ def test_approved_argv_and_identity(tmp_path):
     expected, rows = fixture("a")
     check_live(expected, rows)
     routes = {d["name"]: r for d, r in expected.values()}
+    assert not routes and "evergreen-timeline" in NATIVE.values()
     assert "watch-tangled-pulls" in NATIVE.values() and "watch-tangled-pulls" not in routes
     legacy = compile_route(
         {"command": "uv run --with example.whl python -I -m prefect.engine", "env": {}},
@@ -77,9 +78,21 @@ def test_approved_argv_and_identity(tmp_path):
 
 
 def test_partial_release_keeps_only_known_active_and_next_commands():
-    first, rows = fixture("a")
-    second, next_rows = fixture("b")
-    third, _ = fixture("c")
+    # Keep exercising partial upgrades even after the default pool is native.
+    def mixed(pin):
+        expected, rows = fixture(pin)
+        for i in range(12):
+            key = f"legacy-{i}"
+            job = {"command": f"uv run --with pkg=={pin} prefect flow-run execute", "env": {}}
+            expected[key] = ({"name": key}, compile_route(job, "@" + pin * 40))
+            rows.insert(
+                0, {"id": key, "name": key, "work_pool_name": "heavypad-pool", "job_variables": job}
+            )
+        return expected, rows
+
+    first, rows = mixed("a")
+    second, next_rows = mixed("b")
+    third, _ = mixed("c")
     staged = overlapping(second, {k: v for k, (_, v) in first.items()}, rows)
     partial = rows[:10] + next_rows[10:]
     retry = overlapping(third, staged, partial)

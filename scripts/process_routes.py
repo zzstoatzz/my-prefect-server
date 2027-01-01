@@ -33,24 +33,6 @@ def native_routes(kind):
 
 NATIVE = native_routes("default")
 UV = "/home/stoat/.local/bin/uv"
-EXTERNAL = "evergreen-timeline"
-# Separately registered by evergreen. Only authorize its reviewed launch contract.
-EVERGREEN = {
-    "name": EXTERNAL,
-    "entrypoint": "flows/timeline.py:evergreen_timeline",
-    "work_pool": {
-        "name": POOL,
-        "job_variables": {
-            "command": (
-                "uv run --no-project --with prefect==3.8.2 --with atproto==0.0.73 "
-                "--with playwright==1.64.1 --with 'mps @ git+https://github.com/zzstoatzz/"
-                "my-prefect-server.git@759896319d07207d8d75133ab001a7cb9bb4a548"
-                "#subdirectory=packages/mps' prefect flow-run execute"
-            ),
-            "env": {"EVERGREEN_PIN": None, "PREFECT_LOCAL_STORAGE_PATH": None},
-        },
-    },
-}
 
 
 def validate_pin(pin):
@@ -123,8 +105,6 @@ def contracts(pin, kind="default"):
         if name not in policies or ids.pop(name, None) != key:
             raise ValueError("native route differs from approved deployment")
     rows = [d for d in config["deployments"] if d["work_pool"]["name"] == pool_name(kind)]
-    if kind == "default":
-        rows.append(EVERGREEN)
     if (
         len(ids) != len(rows)
         or len(set(ids.values())) != len(ids)

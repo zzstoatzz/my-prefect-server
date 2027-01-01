@@ -11,6 +11,15 @@ pull:
 # The Blood CLI supplies entrypoints and OpenAPI schemas from its typed flows.
 # Only the Python list below is consumed by prefect deploy --all.
 blood_deployments:
+  - name: evergreen-timeline
+    description: "None"
+    tags: [publish, heavypad, evergreen]
+    parameters: {}
+    schedules:
+      - schedule: {cron: '17 */3 * * *', timezone: UTC}
+        active: true
+    concurrency_limit: 1
+    concurrency_options: {collision_strategy: CANCEL_NEW}
   - name: phone-presence
     description: record the phone's home/away report and, when enabled, apply the lighting preset.
     tags: [home, heavypad]

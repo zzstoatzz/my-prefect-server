@@ -213,3 +213,24 @@ Keep the domain models and the nested form in sync. From the repository root,
 pilot/hue_schema.blood. The local schema test compares it to the compiled form
 source. The native integration suite replaces the entire bridge module and
 removes the real configuration path before starting a run.
+
+## Evergreen timeline
+
+HeavyPad's manifest now owns the existing evergreen-timeline deployment.
+Do not run the separate Python registration command from Evergreen while the
+native route is installed. The old manifest is a rollback reference only.
+The ID, self record keys and three-hour UTC schedule stay the same.
+
+The Blood flow reads the inventory, keeps partial mirror successes, runs the
+reviewed builder, then compares timeline and preview hashes independently.
+Only a changed record is written. It sends JPEG with an explicit content type.
+The flow extracts just scripts/build-streams.py and scripts/render-og.py from
+the local Evergreen mirror at EVERGREEN_PIN in pilot/timeline.blood. Keep the
+mirror, uv Python 3.14, Playwright 1.64.1 and Chromium headless shell 1248
+available when provisioning a new host. An absent browser fails the preview
+step. Do not install a browser from a scheduled run.
+
+For a smoke test, use a scratch repository and an offline HTML page with an
+element named og and documentElement.dataset.ready set to "1". The native
+suite intercepts the PDS and both tools locally. Avoid manually triggering a
+real publication as an installation check.

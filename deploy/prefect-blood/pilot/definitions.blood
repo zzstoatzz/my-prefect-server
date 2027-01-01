@@ -49,6 +49,7 @@ fn workflow(name: str, params: std.json.Value, host: HostInputs) -> prefect.Fini
     }
     match name {
         "phone-presence" => phone_presence(params)?,
+        "evergreen-timeline" => { let _ = prefect.bind(fleet_form(),params)?; evergreen_timeline()? }
         "home" => lighting(params)?,
         "costs" => costs_flow(costs_model().resolve(params)?)?,
         "bufo-traffic" => traffic_flow(traffic_model().resolve(params)?)?,
@@ -104,7 +105,7 @@ fn form_schema(name: str) -> str fails { prefect.Problem } {
         "pub-search-atlas" => prefect.schema(pub_atlas_form())?,
         "pub-search-snapshot" => prefect.schema(snapshot_form())?,
         "stream-admission" => prefect.schema(admission_form())?,
-        "analytics-maintenance" | "bisk-snapshot" | "transform" | "mcp-atlas" | "watch-tangled-pulls" | "canary" | "spindle-ci-watch" | "ecosystem-watch" | "watch-stream" | "relay-health" | "fleet-health" => prefect.schema(fleet_form())?,
+        "evergreen-timeline" | "analytics-maintenance" | "bisk-snapshot" | "transform" | "mcp-atlas" | "watch-tangled-pulls" | "canary" | "spindle-ci-watch" | "ecosystem-watch" | "watch-stream" | "relay-health" | "fleet-health" => prefect.schema(fleet_form())?,
         "diagnostics" => prefect.schema(diagnostics_form())?,
         "backup-freshness" => prefect.schema(backup_form())?,
         _ => fail prefect.problem("unknown workflow"),

@@ -61,6 +61,8 @@ cat proposed.py >>adapters/mps/presence.py
 echo 'REAUTHORIZE = "just presence-authorize"' >>adapters/mps/presence.py
 cat "$base/checks/native/phone_fixture.py" >>adapters/mps/presence.py
 ! grep -E '/home/stoat/|session.request|return httpx.Client' pilot/presence.blood adapters/{phone,mps/presence}.py || exit 1
+sed -i 's|https://plc.directory/|http://127.0.0.1:24974/doc/|;s|https://nate.tngl.io/|http://127.0.0.1:24974/|g;s/network_retry()/prefect.Retry { delays: [0,0,0] }/g;s/delays:\[10,30\]/delays:[0,0]/' pilot/timeline.blood
+! grep -E 'https://' pilot/timeline.blood || exit 1
 blood build pilot -o fake
 container=$(docker run --pull=never --rm -d -p 127.0.0.1:24970:4200 --memory 512m --cpus 1 "$image")
 curl -fsS --noproxy '*' --retry-all-errors --retry 6 --retry-delay 1 http://127.0.0.1:24970/api/health >/dev/null
@@ -80,3 +82,4 @@ uv run --offline --no-project python "$base/checks/native/docs.py"
 uv run --offline --no-project --with duckdb==2.0.1 python "$base/checks/native/maintenance.py"
 uv run --offline --no-project python "$base/checks/native/hue.py"
 uv run --offline --no-project python "$base/checks/native/phone.py"
+uv run --offline --no-project python "$base/checks/native/timeline.py"

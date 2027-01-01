@@ -1,0 +1,130 @@
+namespace pilot
+
+priv const HISTORY: str = "io.zzstoatzz.evergreen.timeline"
+priv const PREVIEW: str = "io.zzstoatzz.evergreen.preview"
+priv const TIMELINE_OWNER: str = "did:plc:xbtmt2zjwlrfegqvch7fboei"
+priv const EVERGREEN_PIN: str = "8c923dd50b618b8fad3b98a0eb2fd3435c2aae76"
+
+struct TimelineBuild { tools: Tools, dir: str, mirrors: str }
+
+fn TimelineBuild.inventory(p: TimelineBuild) -> str needs { http.Client,std.sys.Fs } fails { prefect.Problem } {
+    let body = fetch("https://nate.tngl.io/services.json",15000)?
+    if body.len() > 1048576 || !prefect.parse(body)?.is_array() { fail prefect.problem("invalid project inventory") }
+    let path = "${p.dir}/services.json"
+    std.sys.Fs.write_atomic(path,std.bytes.of_str(body)) catch { _ => fail prefect.problem("cannot stage inventory") }
+    path
+}
+
+fn TimelineBuild.mirror(p: TimelineBuild, inventory: str) -> bool
+    needs { std.sys.Process,prefect.Report,std.sys.Clock } fails { prefect.Problem } {
+    let code = r#"import json,runpy,sys,pathlib
+mirror = runpy.run_path('scripts/build-streams.py')['mirror']
+print(json.dumps(mirror(json.loads(pathlib.Path(sys.argv[1]).read_text()),pathlib.Path(sys.argv[2]))))"#
+    let raw = p.tools.run(p.dir,["uv","run","--offline","--no-project","--python","3.14","python","-I","-c",code,inventory.clone(),p.mirrors.clone()],1800)?
+    let stats = prefect.parse(raw)?
+    let failed = items(val(stats,"failed"))?
+    let repos = val(stats,"repos").as_u64() ?? fail prefect.problem("missing mirror count")
+    for reason in failed {
+        prefect.log(.None,30,"mirror failed, keeping the last copy: ${shorten(reason.as_str() ?? "unknown",512)}")?
+    }
+    failed.is_empty() || failed.len() < repos
+}
+
+fn TimelineBuild.build(p: TimelineBuild, inventory: str) -> std.json.Value
+    needs { std.sys.Process,std.sys.Fs,prefect.Report,std.sys.Clock } fails { prefect.Problem } {
+    let file = "${p.dir}/streams.json"
+    let summary = p.tools.run(p.dir,["uv","run","--offline","--no-project","--python","3.14","python","-I","scripts/build-streams.py","--inventory",inventory.clone(),"--root",p.mirrors.clone(),"--output",file.clone()],600)?
+    prefect.log(.None,20,summary)?
+    let data = prefect.parse(std.sys.Fs.read_text(file) ?? fail prefect.problem("missing project history"))?
+    let hash = prefect.field(data,"contentHash")?
+    if hash.len() != 64 || !val(data,"projects").is_array() { fail prefect.problem("invalid project history") }
+    data
+}
+
+fn unchanged(collection: str, hash: str) -> bool needs { http.Client } fails { prefect.Problem } {
+    let doc = read_json("https://plc.directory/$TIMELINE_OWNER")?
+    let base = account_pds(doc,TIMELINE_OWNER)?
+    let url = "$base/xrpc/com.atproto.repo.getRecord?repo=$TIMELINE_OWNER&collection=$collection&rkey=self"
+    let r = request_web(.Get,url,.Null,"",15000,false)?
+    let body = prefect.parse(std.text.from_utf8(r.body) ?? "")?
+    if r.status == 400 && txt(body,"error") == "RecordNotFound" { return false }
+    if r.status != 200 { fail prefect.problem("PDS read returned ${r.status}") }
+    txt(prefect.member(body,"value")?,"contentHash") == hash
+}
+
+fn publish_history(data: std.json.Value) -> bool needs { http.Client,prefect.Api } fails { prefect.Problem } {
+    if unchanged(HISTORY,prefect.field(data,"contentHash")?)? { return false }
+    let session = operator_session(operator_credentials()?)?
+    let _ = session.upsert(HISTORY,"self",put(data,"$$type",.Str(HISTORY))?)?
+    true
+}
+
+fn PdsSession.jpeg(session: PdsSession, move bytes: Vec<u8>) -> std.json.Value needs { http.Client } fails { prefect.Problem } {
+    let req = http.ClientRequest.new(.Post,"${session.base}/xrpc/com.atproto.repo.uploadBlob")
+        .with_timeout(http.ClientTimeout { connect_ms:15000,headers_ms:20000,idle_ms:20000,total_ms:30000 })
+        .with_bytes_body(move bytes)
+        .with_header("Content-Type","image/jpeg") catch { _ => fail prefect.problem("bad image type") }
+    req = (move req).with_header("Authorization",prefect.field(session.auth,"Authorization")?) catch { _ => fail prefect.problem("invalid session") }
+    let reply = http.Client.execute(req) catch { _ => fail prefect.problem("PDS upload failed") }
+    if reply.status < 200 || reply.status >= 300 { fail prefect.problem("PDS upload returned ${reply.status}") }
+    let blob = prefect.member(prefect.parse(std.text.from_utf8(reply.body) ?? "")?,"blob")?
+    if txt(blob,"mimeType") != "image/jpeg" || txt(val(blob,"ref"),"$$link").is_empty() {
+        fail prefect.problem("invalid JPEG reference")
+    }
+    blob
+}
+
+fn TimelineBuild.preview(p: TimelineBuild, data: std.json.Value) -> bool
+    needs { http.Client,prefect.Api,std.sys.Fs,std.sys.Process } fails { prefect.Problem } {
+    let hash = prefect.field(data,"contentHash")?
+    if unchanged(PREVIEW,hash)? { return false }
+    let page = "https://nate.tngl.io/og/?v=${shorten(hash,12)}"
+    let file = "${p.dir}/preview.jpg"
+    if std.sys.Fs.exists(file) ?? false { std.sys.Fs.remove(file) catch { _ => fail prefect.problem("cannot discard old preview") } }
+    let _ = p.tools.run(p.dir,["uv","run","--offline","--no-project","--with","playwright==1.64.1","python","-I","scripts/render-og.py","--url",page,"--output",file.clone()],180)?
+    let image = std.sys.Fs.read(file) catch { _ => fail prefect.problem("missing preview") }
+    let session = operator_session(operator_credentials()?)?
+    let blob = session.jpeg(move image)?
+    let record = std.json.object()
+    record.push("$$type",.Str(PREVIEW))
+    record.push("image",blob)
+    record.push("width",numeric(2400.0)?)
+    record.push("height",numeric(1260.0)?)
+    record.push("contentHash",.Str(hash))
+    record.push("generatedAt",prefect.member(data,"generatedAt")?)
+    let _ = session.upsert(PREVIEW,"self",record.finish())?
+    true
+}
+
+fn TimelineBuild.run(p: TimelineBuild)
+    needs { prefect.Report,prefect.Api,std.sys.Process,std.sys.Fs,std.sys.Clock,std.sys.Random,http.Client } fails { prefect.Problem } {
+    // Extract only the two reviewed programs from the existing mirror.
+    let repo = "${p.mirrors}/tangled.org/zzstoatzz.io/evergreen"
+    let _ = p.tools.run(p.dir,["git","-C",repo,"archive","--output=${p.dir}/scripts.tar",EVERGREEN_PIN,"scripts/build-streams.py","scripts/render-og.py"],60)?
+    let _ = p.tools.run(p.dir,["tar","xf","scripts.tar"])?
+    let inventory = network_retry().step("fetch_inventory",{ => try p.inventory() })?
+    let src = inventory.input("inventory")
+    let ok = prefect.Retry {}.join(src,"mirror",{ => try p.mirror(inventory.value) })?.value
+    if !ok { fail prefect.problem("no repository could be mirrored") }
+    let timeline = prefect.Retry {}.join(src,"build",{ => try p.build(inventory.value) })?
+    let input = timeline.input("timeline")
+    let saved = network_retry().join(input,"publish",{ => try publish_history(timeline.value) })?.value
+    let rendered = prefect.Retry { delays:[10,30] }.join(input,"publish_preview",{ => try p.preview(timeline.value) })?.value
+    prefect.log(.None,20,"Timeline projects ${val(timeline.value,"projects").len()}, published $saved, rendered $rendered")?
+}
+
+fn evergreen_timeline() -> prefect.Finish
+    needs { prefect.Settings,prefect.Api,prefect.Report,std.sys.Process,std.sys.Clock,std.sys.Fs,std.sys.Random,http.Client,std.tasks.Tasks } fails { prefect.Problem } {
+    let base = prefect.Settings.snapshot()
+    let home = base.get("HOME") ?? fail prefect.problem("missing home")
+    let tools = build_tools(base)?
+    let dir = tools.run("/",["mktemp","-d","/tmp/timeline-XXXXXXXX"])?
+    let p = TimelineBuild { tools,dir:dir.clone(),mirrors:"$home/.local/share/evergreen-timeline/repos" }
+    let result = with_timeout(std.time.seconds(1800)) { try p.run() } catch { _ => {
+        let _ = try std.sys.Fs.remove_tree(dir)
+        fail prefect.Problem { cause:.TimedOut,message:"Flow run exceeded timeout of 1800 seconds" }
+    } }
+    let _ = try std.sys.Fs.remove_tree(dir)
+    result?
+    prefect.Finish {}
+}
