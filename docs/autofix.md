@@ -9,6 +9,4 @@ Revision 7ac48f5 preserves the old flow, policy, deployment and automation
 definitions. The encrypted database backups preserve server configuration.
 Keep historical events and run records. The pull bridge, hourly watcher and
 pi-pr can still emit legacy event names, but no automation launches a
-diagnosis, revision, review or merge from them. Explicit Phi reviews and
-pi-agent are separate. Keep merge-approved dormant because its test
-deployment has been retired.
+diagnosis, revision, review or merge from them. Explicit Phi reviews remain available. The home pi-agent and merge-approved deployments have been removed.

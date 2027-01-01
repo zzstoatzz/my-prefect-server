@@ -50,8 +50,8 @@ def wheel_config(config):
     return config
 
 
-@pytest.mark.parametrize("name", ["wheel-example", "merge-approved"])
-def test_reconciliation_regression(wheel_config, name):
+def test_reconciliation_regression(wheel_config):
+    name = "wheel-example"
     config = wheel_config
     dep = deployment(config, name)
     module, function = dep["entrypoint"].rsplit(".", 1)

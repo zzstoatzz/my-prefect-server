@@ -41,7 +41,6 @@ def main():
             "packages/mps/src/mps/github.py",
             "packages/mps/src/mps/tangled.py",
             "packages/mps/src/mps/ingest.py",
-            "packages/mps/src/mps/briefing.py",
             "packages/mps/src/mps/email_sweep.py",
             "packages/mps/src/mps/strata.py",
             "packages/mps/src/mps/strata_snapshot.py",

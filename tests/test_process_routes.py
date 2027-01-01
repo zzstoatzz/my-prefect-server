@@ -167,9 +167,6 @@ def test_special_routes_isolated_and_overlap():
                     },
                 }
             )
-            if d["name"] == "merge-approved":
-                assert d["pull"] == []
-                assert route["args"][-4:] == ["python", "-I", "-m", "prefect.engine"]
     for kind in SPECIAL:
         current = contracts("@" + "a" * 40, kind)
         check_live(current, rows, kind)
@@ -177,7 +174,11 @@ def test_special_routes_isolated_and_overlap():
         staged = overlapping(new, {k: r for k, (_, r) in current.items()}, rows, kind)
         assert staged.keys() == current.keys()
         assert "redacted" not in json.dumps(staged)
-        wrong = [r for r in rows if r["id"] != next(iter(current or native_routes(kind)))]
+        if not SPECIAL[kind]:
+            assert not staged
+            wrong = [*rows, dict(rows[0], work_pool_name=pool_name(kind))]
+        else:
+            wrong = [r for r in rows if r["id"] != next(iter(current or native_routes(kind)))]
         with pytest.raises(ValueError):
             check_live(current, wrong, kind)
         with pytest.raises(ValueError):

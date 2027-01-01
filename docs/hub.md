@@ -1,7 +1,7 @@
 # hub
 
 Action item dashboard and intelligence pipeline at [hub.waow.tech](https://hub.waow.tech).
-It scores GitHub and Tangled issues, PRs and email, and generates a private briefing on request.
+It scores GitHub and Tangled issues, PRs and email.
 
 ## data sources
 
@@ -44,7 +44,6 @@ and its observed schema/column lineage.
                                                   │
                                                   ▼
                                          hub export and UI
-                                  manual brief reads scored items
 
                         phi identity flows
   ─────────────────────────────────────────────
@@ -88,23 +87,9 @@ scales above one without inflating low scores, then selects the top 200. The
 [SQL models](../analytics/models/) define the scoring formulas; the
 [analytics guide](analytics.md) records table ownership and consumers.
 
-## curation
+## Historical briefings
 
-Run `just prefect deployment run brief/brief` only for an explicit private
-briefing request. This sends ranked metadata including email subjects and
-senders to Anthropic on a cache miss. The last result remains available with
-its generation time. Reading Hub never starts inference. The flow
-
-1. snapshots DuckDB to `/tmp` (bypass exclusive flock)
-2. loads top 200 items from `hub_action_items`
-3. checks cache — the `generate_briefing` task uses a `ByItemsContent` cache policy that hashes the items text + system prompt. if the data hasn't changed since the last run, the cached briefing is returned without calling the LLM (4h expiration)
-4. on cache miss, sends items to the configured briefing model with a system prompt that groups by actionability
-5. writes a structured `Briefing` (headline, 4 themed sections with accent colors, icons, priority) to `briefing.json`
-
-The model and cache policy are in `flows/brief.py`; the output schema is in
-`packages/mps/src/mps/briefing.py`.
-
-Relationship synthesis was retired. See [analytics](analytics.md#memory-synthesis-retirement).
+The UI can read the last private briefing from disk. The workflow that refreshed it has been retired.
 
 ## phi-tag-maintenance and phi identity
 

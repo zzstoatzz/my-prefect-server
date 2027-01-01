@@ -47,8 +47,6 @@ The [migration order and safety checks](MIGRATIONS.md) cover the remaining pools
 
 [Ingest](pilot/ingest.blood) runs hourly. Blood starts the four sources concurrently, then serializes commits under the analytics lease. One local process holds the SDK objects and DuckDB bindings. Local completion checks use its private pipe. GitHub issue fetches stay batched to bound server writes. A failed recheck leaves its cache cold. Other GitHub authorization failures fail the flow. Exhausted optional sources yield Degraded so classification can continue.
 
-[Brief](pilot/brief.blood) only runs on request. Each model request has its own retry history. A four-hour cache hit avoids loading the model SDK. Both paths refresh the generated time, replace the dashboard file atomically and publish a Markdown artifact. The fixture runs against a scratch database and an in-memory model.
-
 [Email sweep](pilot/mail.blood) retains the daily 12:47 UTC Archive policy. The adapter uses the existing IMAP rules and returns only aggregates, matching the previous unpersisted task and flow state on HeavyPad. Use the disposable IMAP server in the native checks for write tests. A dry run selects the inbox read-only.
 
 [Strata](pilot/strata.blood) keeps the checkpoint and exclusive file lock in the existing location. Restoration is explicit and never overwrites a checkpoint. The archive reader fetches only headers and footers. The batch limit is evaluated at the start of each 50-segment group, as before. Publication backs up SQLite before sending objects and then the manifest. The isolated test uses a local Range server and a disposable checkpoint.

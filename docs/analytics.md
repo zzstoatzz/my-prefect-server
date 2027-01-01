@@ -13,12 +13,12 @@ that is actually read.
 |---|---|---|
 | `raw_github_issues` | `ingest` (notifications, authored, stored-open refresh) | hub, `ingest`'s open-item refresh |
 | `raw_tangled_items` | `ingest` | dbt `int_tangled_items_scored` |
-| `raw_emails`, `raw_email_classifications` | `ingest`, `classify-emails` | `classify-emails`, `email-triage`, dbt `int_emails_scored` |
-| `raw_email_triage` | `email-triage` | decision history (append per run) |
+| `raw_emails`, `raw_email_classifications` | `ingest`, `classify-emails` | `classify-emails`, dbt `int_emails_scored` |
+| `raw_email_triage` | retired | historical decisions |
 | `raw_liked_posts` | `ingest` (likes from the last 7 days, resolved once) | hub discovery pool (phi reads it) |
 | `raw_phi_dockets` | `docket` | docket history (append per run) |
 | `raw_llm_spend` | Dagster `llm_spend` (from `llm-spend.jsonl`) | ad hoc queries |
-| `hub_action_items` (from the `int_*_scored` models) | dbt | on-demand `brief`, hub export |
+| `hub_action_items` (from the `int_*_scored` models) | dbt | hub export |
 
 The hub (`hub.waow.tech`, served from HeavyPad through the Cloudflare tunnel)
 reads `hub.duckdb`, which Dagster's `hub_export` writes after dbt. Besides the

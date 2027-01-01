@@ -23,8 +23,8 @@ The [specialized deployment IDs](ops/special-deployments.json) bind each route t
 |---|---:|---|
 | background | 1 | Use the existing Dagster virtual environment for transform and preserve analytics leases |
 | build | 1 | Retain the mount check, private caches, device bandwidth limits and four CPU quota |
-| gardener | 2 | Keep the pinned pi-agent source and wheel-only merge-approved launcher |
-| interactive | 2 | Preserve the inbox and alert jobs and 2 GiB memory ceiling |
+| gardener | 2 | No deployments |
+| interactive | 2 | No deployments |
 
 For each instance, hold its default queue under the registration lock after checking for imminent runs. Preserve prior pauses. Drain pending, running and cancelling work, check the unit cgroup and both possible slot receipts under ~/.local/state/prefect-home, then check again after a poll interval. Leave resources.conf and the template intact. Install [special-worker.conf](ops/special-worker.conf) as special-worker.conf in the instance's service.d directory. For gardener and interactive install [two-slots.conf](ops/two-slots.conf) as two-slots.conf too. The lexical order matters. Reload the user manager and restart only that instance. Confirm its executable, worker name, channel, heartbeat, limits and queue state before releasing the hold. Verify normal triggers without repeating business effects.
 

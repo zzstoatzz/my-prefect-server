@@ -5,8 +5,7 @@ prioritizes possible account alerts and direct correspondence, and groups mailin
 lists and exact Message-ID duplicates. Rankings are transparent heuristics, not
 verified urgency or instructions to act.
 
-The existing daily email-triage flow continues unchanged. This service reuses its
-Proton parsing helpers and adds durable review state and mailbox operations.
+This service uses shared Proton parsing helpers and maintains its own review state and mailbox operations.
 
 ## Run
 

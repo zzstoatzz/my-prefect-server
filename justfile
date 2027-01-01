@@ -85,11 +85,6 @@ hooks:
 coding-jobs output=(env_var('HOME') / '.local/state/mps/coding-jobs') *args:
     uv run scripts/prefect_cli.py --script scripts/coding_jobs_audit.py "$@"
 
-# answer the paused email-triage run in your own words (resumes it with the text)
-[positional-arguments]
-triage-reply *text:
-    uv run scripts/prefect_cli.py --script scripts/triage_reply.py "$@"
-
 # Install the immutable stdlib-only source helper for legacy pinned deployments.
 install-source-cache:
     #!/usr/bin/env bash

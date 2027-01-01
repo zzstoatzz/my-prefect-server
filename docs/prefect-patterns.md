@@ -39,7 +39,7 @@ alerting, add its name to that automation's `expect` list.
 
 **The same naming cuts the other way for chained deployments.** A downstream
 trigger that expects only `prefect.flow-run.Completed` never fires after a
-`Degraded` upstream run. `classify-emails` (and so `transform` and `brief`)
+`Degraded` upstream run. `classify-emails` (and so `transform`)
 sat idle for three days in September 2026 while `ingest` was Degraded on a
 dead email source. Every trigger chained off a flow that can return a custom
 Completed name must list that name too:

@@ -76,42 +76,6 @@ automations:
         subject: "🟡 Fleet · checks need attention"
         body: "{{ payload.summary }}"
 
-  - name: email shortlist -> discord
-    description: >-
-      The daily email-triage run's shortlist, composed by luna, with the link
-      to the paused run. The flow emits hub.email.shortlist and holds no
-      webhook credentials; the reply comes back through the run's typed input.
-    enabled: true
-    trigger:
-      type: event
-      posture: Reactive
-      expect:
-        - hub.email.shortlist
-      threshold: 1
-      within: 60
-    actions:
-      - type: send-notification
-        block: colibri-alerts
-        subject: "email"
-        body: "{{ payload.body }}"
-
-  - name: email triage done -> discord
-    description: >-
-      Confirmation of what the owner decided, after the paused run resumes.
-    enabled: true
-    trigger:
-      type: event
-      posture: Reactive
-      expect:
-        - hub.email.triage.done
-      threshold: 1
-      within: 60
-    actions:
-      - type: send-notification
-        block: colibri-alerts
-        subject: "email"
-        body: "{{ payload.body }}"
-
   - name: sustained burn -> discord
     description: >-
       diagnostics found a process (outside the prefect workload) that has held

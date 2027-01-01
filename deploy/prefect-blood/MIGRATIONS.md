@@ -14,13 +14,12 @@ Each row groups implementations that can share evidence or infrastructure. Revie
 | 4 | transform, stream-admission | Remove the five-minute child ceiling safely. Preserve specialized pool isolation, Dagster reattachment, timeout and cancellation |
 | 5 | energy-report, bufo-traffic, costs | Checkpoints, deterministic records and partial provider failures. Shadow writes against fixtures |
 | 6 | bisk-snapshot, pub-search-snapshot, strata-hourly | Compare snapshots, restart and atomic publication, verify build bandwidth and disk limits |
-| 7 | brief, classify-emails, ingest, analytics-maintenance | Strict DuckDB leases, snapshot isolation, cost accounting, downstream-first triggers and recovery from interrupted writes |
+| 7 | classify-emails, ingest, analytics-maintenance | Strict DuckDB leases, snapshot isolation, cost accounting, downstream-first triggers and recovery from interrupted writes |
 | 8 | atproto-docs, phi-tag-maintenance, docket, phi-atlas | Include nested Prefect flows, model fixtures, index deletion safety, content equivalence and trigger counts |
-| 9 | email-backlog, email-triage, email-sweep | Synthetic mail, UID checks, durable human decisions and archive-only semantics |
+| 9 | email-sweep | Synthetic mail, UID checks and archive-only semantics |
 | 10 | home, phone-presence | Shared presence queue, lease and overrides. Fake bridge before actuation |
-| 11 | albedo-alert-check, pi-agent | Sandboxing, scoped credentials, default read-only behavior and human approval |
 | 12 | evergreen-timeline | Coordinate with Evergreen’s own release. Preserve git pins, browser rendering and upload recovery |
-| 13 | pub-search-atlas, merge-approved | Keep the paused build paused. Keep merge automation dormant per [retirement policy](../../docs/autofix.md). Verify in isolation without production writes |
+| 13 | pub-search-atlas | Keep the paused build paused. Verify in isolation without production writes |
 
 ## Release evidence
 

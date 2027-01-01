@@ -134,14 +134,13 @@ The December inventory comprised 45 managed deployments, external evergreen-time
 and a manual Blood canary. These are the main capabilities to add by workload.
 
 * phone-presence and home need serialized effects, concurrency and event triggers.
-* Stream-admission, merge-approved and pi-agent
-  need secrets, remote execution, idempotency and trigger payloads.
-* archive-key-watch, relay-health, watch-stream, spindle-ci-watch, albedo-alert-check,
+* Stream-admission needs secrets, remote execution, idempotency and trigger payloads.
+* archive-key-watch, relay-health, watch-stream, spindle-ci-watch,
   status-page-bluesky and energy-report need durable checkpoints, HTTP retries,
   variables and event publication.
 * mcp-atlas, strata-hourly, ingest, classify-emails and mcp-fleet-health
   motivate concurrent submission, fan-out, joins and partial failure handling.
-* analytics-maintenance, transform, costs, bufo-traffic, brief, docket and the email
+* analytics-maintenance, transform, costs, bufo-traffic, docket and the email
   jobs need data access, leases, snapshots and external clients. Dagster retains dbt.
 * atproto-docs, pub-search-atlas, pub-search-snapshot and bisk-snapshot
   need pinned builds or artifact delivery. Retain paused schedules.
