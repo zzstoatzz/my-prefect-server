@@ -1,0 +1,68 @@
+namespace pilot
+
+// A single child holds domain objects (e.g. parsed pages) across calls.
+// Only compact results cross the pipe. The flow owns decisions and retries.
+service Adapter {
+    fn call(request: str) -> std.json.Value fails { prefect.Problem }
+}
+
+fn release_adapter(move handle: std.sync.Mutex<std.sys.IoChild>) needs { std.sys.Process } {
+    let child = handle.into_inner()
+    child.close_stdin()
+    let _ = try child.close_exit()
+}
+
+layer LocalAdapter(move input: std.sys.IoChild): Adapter needs { std.sys.Process } {
+    let handle: std.sync.Mutex<std.sys.IoChild> = std.sync.Mutex.new(move input)
+    defer release_adapter(move handle)
+    fn call(request: str) -> std.json.Value fails { prefect.Problem } {
+        let answer: Result<std.json.Value,prefect.Problem> = handle.with({ mut child => try exchange(mut child,request) })
+        answer?
+    }
+}
+
+fn exchange(mut child: std.sys.IoChild, request: str) -> std.json.Value fails { prefect.Problem } {
+    child.write_all(std.bytes.of_str("$request\n")) catch { _ => fail prefect.problem("adapter input closed") }
+    let reply = std.bytes.Bytes.new()
+    let buffer = std.bytes.Bytes.with_capacity(8192)
+    while reply.len() < 65536 {
+        buffer.clear()
+        let n = child.read_stdout_some(mut buffer) catch { _ => fail prefect.problem("adapter output closed") }
+        if n == 0 { fail prefect.problem("adapter stopped without replying") }
+        for byte in buffer.view_range(0,n) {
+            if byte == 10 {
+                let text = reply.to_str() catch { _ => fail prefect.problem("invalid adapter reply") }
+                let result = prefect.parse(text)?
+                if !flag(result,"ok") { fail prefect.problem("adapter failed: ${txt(result,"error")}") }
+                return prefect.member(result,"value")?
+            }
+            reply.push_byte(byte)
+        }
+    }
+    fail prefect.problem("oversized adapter response")
+}
+
+fn open_adapter(script: str, packages: Vec<str>) -> std.sys.IoChild
+    needs { prefect.Settings,std.sys.Process,std.sys.Fs } fails { prefect.Problem } {
+    let executable = std.sys.Fs.read_link("/proc/self/exe") catch { _ => fail prefect.problem("cannot locate installed adapter") }
+    let path = std.path.parent(executable) catch { _ => fail prefect.problem("invalid executable path") }
+    let cmd = std.sys.command("uv")
+    for arg in ["run","--no-project"] { std.sys.arg(mut cmd,arg) }
+    for package in packages {
+        std.sys.arg(mut cmd,"--with")
+        std.sys.arg(mut cmd,package)
+    }
+    for arg in ["python","-I","$path/adapters/$script.py"] { std.sys.arg(mut cmd,arg) }
+    let t = build_tools(prefect.Settings.snapshot())?
+    let entries:Vec<str>=[]
+    for pair in t.env.entries_bytes() {
+        let k = pair.key.to_str() ?? fail prefect.problem("invalid key")
+        let v = pair.value.to_str() ?? fail prefect.problem("invalid value")
+        entries.push("$k=$v")
+    }
+    cmd.env = .Some(entries)
+    let opts = std.sys.SpawnOptions.piped()
+    opts.own_group = false
+    opts.stderr = .Inherit
+    std.sys.spawn_io(cmd,opts) catch { _ => fail prefect.problem("cannot start adapter") }
+}

@@ -40,6 +40,7 @@ test "$*" = "build -Doptimize=ReleaseSafe"
 mkdir -p zig-out/bin
 cp "$HOME/.local/bin/builder" zig-out/bin/pub-search
 echo built
+printf final-line
 """,
 )
 tool(
@@ -99,4 +100,8 @@ for mode, count in [("failed", 3), ("retry", 2), ("skip", 1), ("staging", 1), ("
     assert current.read_text().strip() == ("next" if mode in {"prod", "retry"} else "previous")
     tasks = api("task_runs/filter", {"flow_runs": {"id": {"any_": [rid]}}})
     assert {task["name"] for task in tasks} == {"clone_repo", "build_binary", "run_builder"}
+    logs = api("logs/filter", {"logs": {"flow_run_id": {"any_": [rid]}}})
+    messages = [log["message"] for log in logs]
+    assert "built" in messages and "final-line" in messages
+    assert messages.count("progress") == count
     print("snapshot", mode, rid)

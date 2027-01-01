@@ -15,6 +15,7 @@ fn deployment(policy: std.json.Value, current: std.json.Value, version: str) -> 
         "costs" => { let _ = costs_model().resolve(params)? }
         "bufo-traffic" => { let _ = traffic_model().resolve(params)? }
         "energy-report" => { let _ = prefect.bind(energy_form(),params)? }
+        "atproto-docs" => { let _ = prefect.bind(docs_form(),params)? }
         "pub-search-atlas" => { let _ = prefect.bind(pub_atlas_form(),params)? }
         "pub-search-snapshot" => { let _ = prefect.bind(snapshot_form(),params)? }
         "stream-admission" => { let _ = prefect.bind(admission_form(),params)? }
@@ -27,7 +28,7 @@ fn deployment(policy: std.json.Value, current: std.json.Value, version: str) -> 
     }
     let owner = match name {
         "pub-search-atlas" | "pub-search-snapshot" | "stream-admission" => "heavypad-build-pool",
-        "transform" => "heavypad-background-pool",
+        "atproto-docs" | "transform" => "heavypad-background-pool",
         "bisk-snapshot" | "costs" | "bufo-traffic" | "energy-report" | "mcp-atlas" | "watch-tangled-pulls" | "canary" | "status-page-bluesky" | "spindle-ci-watch" | "archive-key-watch" | "relay-health" | "watch-stream" => "heavypad-pool",
         _ => "blood-home",
     }

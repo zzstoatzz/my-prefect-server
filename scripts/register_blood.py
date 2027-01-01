@@ -27,6 +27,7 @@ def main():
             revision,
             "--",
             "deploy/prefect-blood/pilot",
+            "deploy/prefect-blood/adapters",
             "deploy/prefect-blood/package.lock",
             "deploy/prefect-blood/workspace.blood",
             "deploy/prefect-blood/ops/prefect-blood.service",

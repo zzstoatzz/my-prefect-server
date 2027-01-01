@@ -40,6 +40,9 @@ sed -i 's/block_token(name)?/name.clone()/;s/delays:\[60,60\]/delays:[0,0]/;s/de
 ! grep -Eq 'https://|block_token' pilot/snapshot.blood || exit 1
 sed -i 's|https://github.com/zzstoatzz/pub-search.git|/nonexistent/atlas|;s|https://pub-search.waow.tech|http://127.0.0.1:24976|;s/block_token("\([^"]*\)")?/"\1"/g;s/delays:\[[0-9,]*\]/delays:[0,0]/g' pilot/pub_atlas.blood
 ! grep -Eq 'https://github|pub-search.waow.tech|block_token' pilot/pub_atlas.blood || exit 1
+sed -i 's/block_token("turbopuffer-api-key")?/"fixture"/;s/delays:\[5,5\]/delays:[0,0]/g;s/delays:\[2,5\]/delays:[0,0]/g;s|git+https://tangled.org/zzstoatzz.io/atproto-docs-mcp.git|file:///not-a-real-package|' pilot/docs.blood
+! grep -Eq 'block_token|git\+https' pilot/docs.blood || exit 1
+cp -R "$base/adapters" .
 blood build pilot -o fake
 container=$(docker run --pull=never --rm -d -p 127.0.0.1:24970:4200 --memory 512m --cpus 1 "$image")
 curl -fsS --noproxy '*' --retry-all-errors --retry 6 --retry-delay 1 http://127.0.0.1:24970/api/health >/dev/null
@@ -55,3 +58,4 @@ uv run --offline --no-project python "$base/checks/native/costs.py"
 uv run --offline --no-project python "$base/checks/native/bisk.py"
 uv run --offline --no-project python "$base/checks/native/snapshot.py"
 uv run --offline --no-project python "$base/checks/native/pub_atlas.py"
+uv run --offline --no-project python "$base/checks/native/docs.py"

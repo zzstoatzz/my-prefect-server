@@ -367,3 +367,17 @@ def test_atlas_registration_must_retain_pause(config):
     assert contracts("@" + "a" * 40, "build") == {}
     atlas["paused"] = False
     assert any("operator pause" in error for error in check(config)[0])
+
+
+def test_docs_native_route_and_schedule(config):
+    from scripts.process_routes import SPECIAL, native_routes
+
+    name = "atproto-docs"
+    policy = next(d for d in config["blood_deployments"] if d["name"] == name)
+    assert native_routes("background")[SPECIAL["background"][name]] == name
+    assert policy["parameters"] == {"namespace": "atproto-docs-v1"}
+    assert policy["schedules"] == [
+        {"schedule": {"cron": "27 */2 * * *", "timezone": "UTC"}, "active": True}
+    ]
+    assert policy["concurrency_limit"] == 1
+    assert policy["concurrency_options"] == {"collision_strategy": "CANCEL_NEW"}

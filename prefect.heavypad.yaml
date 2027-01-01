@@ -11,6 +11,15 @@ pull:
 # The Blood CLI supplies entrypoints and OpenAPI schemas from its typed flows.
 # Only the Python list below is consumed by prefect deploy --all.
 blood_deployments:
+  - name: atproto-docs
+    tags: [publish, heavypad]
+    description: re-index the docs when any source (atproto.com, bsky.network, groups, spaces) has moved.
+    parameters: {namespace: atproto-docs-v1}
+    concurrency_limit: 1
+    concurrency_options: {collision_strategy: CANCEL_NEW}
+    schedules:
+      - schedule: {cron: '27 */2 * * *', timezone: UTC}
+        active: true
   - name: pub-search-atlas
     paused: true
     tags: [publish, heavypad]
@@ -320,29 +329,6 @@ deployments:
         env:
           MPS_PIN: "{{ $MPS_PIN }}"
           PRESENCE_HUE_ENV_FILE: /home/stoat/.config/presence/hue-env.json
-
-  - name: atproto-docs
-    entrypoint: flows/atproto_docs.py:atproto_docs
-    tags: [publish, heavypad]
-    parameters:
-      namespace: atproto-docs-v1
-    work_pool:
-      name: heavypad-background-pool
-      job_variables:
-        command: >-
-          uv run --no-project --with prefect==3.9.3 --with 'nodejs-wheel>=22'
-          --with 'atproto-docs-ingest @ git+https://tangled.org/zzstoatzz.io/atproto-docs-mcp.git@0b65df7605332b2cac3441501037cf3ea7f3392b#subdirectory=packages/ingestion_pipeline'
-          prefect flow-run execute
-        env:
-          MPS_PIN: "{{ $MPS_PIN }}"
-          PREFECT_LOCAL_STORAGE_PATH: /home/stoat/.local/share/prefect-home/results
-    concurrency_limit:
-      limit: 1
-      collision_strategy: CANCEL_NEW
-    schedules:
-      - cron: "27 */2 * * *"
-        timezone: UTC
-        active: true
 
   - name: strata-hourly
     tags:

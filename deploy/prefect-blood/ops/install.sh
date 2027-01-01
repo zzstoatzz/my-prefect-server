@@ -13,6 +13,8 @@ blood test pilot
 blood build pilot -o worker
 mkdir "$root/$1"
 install -m 755 worker "$root/$1/worker"
+install -d -m 755 "$root/$1/adapters"
+install -m 644 adapters/*.py "$root/$1/adapters/"
 install -m 644 ops/routes.json "$root/$1/routes.json"
 install -m 644 ops/prefect-blood.service "$root/$1/prefect-blood.service"
 sha256sum "$root/$1/worker"

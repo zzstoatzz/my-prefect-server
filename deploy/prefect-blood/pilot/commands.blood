@@ -43,9 +43,10 @@ fn Tools.stream(t: Tools, cwd: str, args: Vec<str>, seconds: u64, extra: Vec<(st
     opts.stderr = .MergeStdout
     let child = std.sys.spawn_io(cmd,opts) catch { _ => fail prefect.problem("could not launch build process") }
     child.close_stdin()
-    let buf = std.bytes.Bytes.zeroed(8192)
+    let buf = std.bytes.Bytes.with_capacity(8192)
     let pending = std.bytes.Bytes.new()
     loop {
+        buf.clear()
         let count = child.read_stdout_some(mut buf) catch { _ => {
             child.abort()
             fail prefect.problem("build log read failed")

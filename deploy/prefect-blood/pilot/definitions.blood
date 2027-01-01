@@ -39,7 +39,7 @@ fn backup_form() -> prefect.Form<BackupFreshness> { prefect.Form { defaults: Bac
     prefect.Field { name: "dr_config", kind: .PinnedText },
 ] } }
 
-fn workflow(name: str, params: std.json.Value, host: HostInputs) -> prefect.Finish needs { prefect.Settings, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, prefect.Api, prefect.Report, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, http.HostLookup, http.Client, std.tasks.Tasks } fails { prefect.Problem } {
+fn workflow(name: str, params: std.json.Value, host: HostInputs) -> prefect.Finish needs { prefect.Outbox, prefect.Settings, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, prefect.Api, prefect.Report, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, http.HostLookup, http.Client, std.tasks.Tasks } fails { prefect.Problem } {
     if phi_deployment(name) {
         let options = phi_params(params)?
         let result = with_timeout(std.time.seconds(120)) { try trigger_phi(options) } catch { _ =>
@@ -51,6 +51,7 @@ fn workflow(name: str, params: std.json.Value, host: HostInputs) -> prefect.Fini
         "costs" => costs_flow(costs_model().resolve(params)?)?,
         "bufo-traffic" => traffic_flow(traffic_model().resolve(params)?)?,
         "energy-report" => energy_flow(prefect.bind(energy_form(),params)?)?,
+        "atproto-docs" => refresh_docs(prefect.bind(docs_form(),params)?)?,
         "pub-search-atlas" => pub_atlas(prefect.bind(pub_atlas_form(),params)?)?,
         "pub-search-snapshot" => snapshot(prefect.bind(snapshot_form(),params)?)?,
         "stream-admission" => { let _ = stream_admission(prefect.bind(admission_form(),params)?)?; prefect.Finish {} }
@@ -94,6 +95,7 @@ fn form_schema(name: str) -> str fails { prefect.Problem } {
         "costs" => costs_model().schema()?,
         "bufo-traffic" => traffic_model().schema()?,
         "energy-report" => prefect.schema(energy_form())?,
+        "atproto-docs" => prefect.schema(docs_form())?,
         "pub-search-atlas" => prefect.schema(pub_atlas_form())?,
         "pub-search-snapshot" => prefect.schema(snapshot_form())?,
         "stream-admission" => prefect.schema(admission_form())?,

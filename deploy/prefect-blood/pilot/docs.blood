@@ -1,0 +1,78 @@
+namespace pilot
+
+@derive(std.Json)
+struct DocsOptions { r#namespace: str = "atproto-docs-v1", force: bool = false }
+
+fn docs_form() -> prefect.Form<DocsOptions> { prefect.Form { defaults:DocsOptions {},fields:[prefect.Field {name:"namespace",kind:.Text}] } }
+
+fn doc_call(op: str, offset: u64 = 0) -> u64 needs { Adapter } fails { prefect.Problem } {
+    let result = Adapter.call("{\"op\":${prefect.json(op)},\"offset\":$offset}")?
+    result.as_u64() ?? fail prefect.problem("invalid docs count")
+}
+
+fn index_docs(force: bool, sources: u64) -> prefect.Finish
+    needs { Adapter,prefect.Report,std.sys.Clock,std.sys.Random } fails { prefect.Problem } {
+    if sources == 0 { fail prefect.problem("no documentation sources") }
+    let check = prefect.Retry { delays:[2,5] }
+    let current = !force && check.step("check_index",{ => try doc_call("check") })?.value == 1
+    let rows = 0u64
+    if !current {
+        for source in 0..sources {
+            let pages = prefect.step("load_pages",{ => try doc_call("load",source) })?
+            if pages.value == 0 { fail prefect.problem("empty docs source $source") }
+            let chunks = prefect.Retry {}.join(pages.input("pages"),"chunk_pages",{ => try doc_call("chunk",source) })?
+            if chunks.value == 0 { fail prefect.problem("empty docs chunks $source") }
+            rows += chunks.value
+        }
+        let write = prefect.Retry { delays:[5,5] }
+        let offset = 0u64
+        while offset < rows {
+            let n = write.step("upsert_batch",{ => try doc_call("write",offset) })?.value
+            if n != std.num.min(200u64,rows-offset) { fail prefect.problem("incomplete docs upsert") }
+            offset += n
+        }
+        let deleted = doc_call("prune",rows)?
+        prefect.log(.None,20,"Indexed $rows chunks, removed $deleted stale rows")?
+    } else {
+        prefect.log(.None,20,"Index already current")?
+    }
+    let manifest = prefect.Retry { delays:[5,5] }
+    let n = manifest.step("refresh_manifest",{ => try doc_call("manifest") })?.value
+    if n != sources { fail prefect.problem("incomplete source manifest") }
+    prefect.Finish { message:"$rows chunks, $n sources" }
+}
+
+fn docs_child(options: DocsOptions) -> prefect.Finish
+    needs { prefect.Api,prefect.Settings,prefect.Report,std.sys.Process,std.sys.Fs,std.sys.Clock,std.sys.Random } fails { prefect.Problem } {
+    let key = block_token("turbopuffer-api-key")?
+    let run = prefect.uuid()?.replace("-","")
+    let child = open_adapter("docs",["nodejs-wheel>=22","atproto-docs-ingest @ git+https://tangled.org/zzstoatzz.io/atproto-docs-mcp.git@0b65df7605332b2cac3441501037cf3ea7f3392b#subdirectory=packages/ingestion_pipeline"])?
+    provide { LocalAdapter(move child) } {
+        let init = Adapter.call("{\"op\":\"init\",\"key\":${prefect.json(key)},\"namespace\":${prefect.json(options.r#namespace)},\"run\":\"$run\"}")?
+        let count = init.as_u64() ?? fail prefect.problem("missing docs sources")
+        index_docs(options.force,count)?
+    }
+}
+
+fn docs_scope(run: prefect.Run, options: DocsOptions) -> prefect.Finish
+    needs { prefect.Api,prefect.Settings,prefect.Outbox,std.sys.Process,std.sys.Fs,std.sys.Clock,std.sys.Random } fails { prefect.Problem } {
+    provide { prefect.Reporter(run.id,run.attempt) } { docs_child(options)? }
+}
+
+fn refresh_docs(options: DocsOptions) -> prefect.Finish
+    needs { prefect.Api,prefect.Settings,prefect.Report,prefect.Outbox,std.sys.Process,std.sys.Fs,std.sys.Clock,std.sys.Random } fails { prefect.Problem } {
+    let ns = options.r#namespace
+    let params = prefect.parse("{\"namespace\":${prefect.json(ns)},\"force\":${prefect.json(options.force)},\"embed_model\":\"voyage/voyage-4\",\"upsert_batch_size\":200}")?
+    prefect.subflow("Refresh atproto docs","refreshing $ns",params,{ run =>
+        try docs_scope(run,options)
+    })?.value
+}
+
+test "docs deployment accepts both default and forced refresh" {
+    let form = docs_form()
+    let _ = prefect.schema(form)?
+    let base = prefect.bind(form,prefect.parse("{}")?)?
+    assert base.r#namespace == "atproto-docs-v1" && !base.force
+    let forced = prefect.bind(form,prefect.parse(r#"{"namespace":"fixture","force":true}"#)?)?
+    assert forced.r#namespace == "fixture" && forced.force
+}
