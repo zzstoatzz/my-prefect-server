@@ -1,0 +1,205 @@
+namespace pilot
+
+priv const ENERGY_SERVICE: str = "https://stream.waow.tech"
+priv const ENERGY_COLLECTION: str = "tech.waow.unspecced.energy"
+
+@derive(std.Json)
+struct EnergyOptions {
+    did: str = "did:plc:xbtmt2zjwlrfegqvch7fboei"
+    state_path: str = "/home/stoat/.local/state/prefect-home/energy-report.json"
+}
+
+fn energy_form() -> prefect.Form<EnergyOptions> {
+    // The secret belongs to one account. A run must never redirect credentials
+    // to an arbitrary DID or turn checkpointing into an arbitrary file write.
+    prefect.Form { defaults: EnergyOptions {}, fields: [
+        prefect.Field { name:"did", kind:.PinnedText },
+        prefect.Field { name:"state_path", kind:.PinnedText },
+    ] }
+}
+
+@derive(std.Json)
+struct EnergyReading { at: f64, start: f64, cpu_s: f64, rss: f64, stored: f64 }
+
+fn energy_sample(page: str, at: f64) -> EnergyReading fails { prefect.Problem } {
+    let gauges = Map.new<str,f64>()
+    for line in page.lines() {
+        if line.is_empty() || line.starts_with("#") || line.contains("{") { continue }
+        let words = line.split_whitespace()
+        if words.len() < 2 || !line.starts_with(words[0]) { continue }
+        let key = words[0]
+        match key {
+            "process_start_time_seconds" | "process_cpu_seconds_total" |
+            "process_resident_memory_bytes" | "jetstream_data_dir_free_bytes" => {}
+            _ => continue,
+        }
+        if gauges.lookup(key) is .Some { continue }
+        let n = std.num.parse_f64(words[1]) ?? continue
+        if !(n > -1.0e100 && n < 1.0e100) { fail prefect.problem("invalid gauge $key") }
+        gauges.insert(key.clone(),n)
+    }
+    let capacity = 3_000_000_000_000.0
+    let free = gauges.lookup("jetstream_data_dir_free_bytes") ?? capacity
+    EnergyReading {
+        at,
+        start: gauges.lookup("process_start_time_seconds") ?? fail prefect.problem("missing process start"),
+        cpu_s: gauges.lookup("process_cpu_seconds_total") ?? fail prefect.problem("missing CPU"),
+        rss: gauges.lookup("process_resident_memory_bytes") ?? fail prefect.problem("missing RSS"),
+        stored: if free >= capacity { 0.0 } else { capacity-free },
+    }
+}
+
+struct EnergyUpdate { kept: EnergyReading, publication: Option<EnergyRecord> }
+struct EnergyRecord { key: str, value: std.json.Value, joules: i64, seconds: i64 }
+
+fn rounded_joules(n: f64) -> i64 fails { prefect.Problem } {
+    std.num.parse_i64(whole(n)) ?? fail prefect.problem("invalid energy estimate")
+}
+
+fn energy_update(previous: Option<EnergyReading>, now: EnergyReading) -> EnergyUpdate fails { prefect.Problem } {
+    let fresh = EnergyUpdate { kept: now.clone(), publication: .None }
+    let .Some(prev) = previous else { return fresh }
+    let elapsed = now.at-prev.at
+    if elapsed < 0.0 || elapsed > 7200.0 { return fresh }
+    let hour = ((prev.at+now.at)/7200.0).to_i64()*3600
+    if elapsed < 1800.0 || (hour+3600).to_f64() > now.at {
+        return EnergyUpdate { kept: prev.clone(), publication: .None }
+    }
+    let restart = now.start != prev.start
+    let cpu = if restart { now.cpu_s } else { now.cpu_s-prev.cpu_s }
+    let covered = if restart { if now.at-now.start < 1.0 { 1.0 } else { now.at-now.start } } else { elapsed }
+    let seconds = if covered >= 3600.0 { 3600i64 } else { rounded_joules(covered)? }
+    let used = seconds.to_f64()
+    let processing = rounded_joules(cpu * (used/covered) * 3.0)?
+    let memory = rounded_joules((prev.rss+now.rss)/2.0/1.0e9 * 0.392 * used)?
+    let storage = rounded_joules(now.stored/1.0e12 * 1.2 * used)?
+    let joules = processing+memory+storage
+    let stamp = iso(hour.to_f64())
+    let key = "${stamp.split(":")[0]}~stream.waow.tech"
+    let fields = std.json.object()
+    fields.push(r#"$type"#,.Str(ENERGY_COLLECTION))
+    fields.push("service",.Str(ENERGY_SERVICE))
+    fields.push("role",.Str("jetstream"))
+    fields.push("hour",.Str(stamp))
+    fields.push("joules",prefect.parse("$joules")?)
+    fields.push("seconds",prefect.parse("$seconds")?)
+    fields.push("basis",.Str("model"))
+    fields.push("software",.Str("stream"))
+    fields.push("method",.Str("https://tangled.org/zat.dev/zds/blob/main/docs/energy.md"))
+    fields.push("createdAt",.Str(iso(now.at.to_i64().to_f64())))
+    fields.push("location",prefect.parse(r#"{"latitude":"60.2","longitude":"24.9"}"#)?)
+    let parts = std.json.object()
+    parts.push("cpu",prefect.parse("$processing")?)
+    parts.push("memory",prefect.parse("$memory")?)
+    parts.push("storage",prefect.parse("$storage")?)
+    fields.push("parts",parts.finish())
+    let record = EnergyRecord { key, value: fields.finish(), joules, seconds }
+    EnergyUpdate { kept: now.clone(), publication: .Some(record) }
+}
+
+test "energy uses first unlabelled metrics and a closed UTC midpoint" {
+    let page = "process_start_time_seconds 1795928580\nprocess_cpu_seconds_total 460\nprocess_cpu_seconds_total 1\nprocess_resident_memory_bytes 1e9\njetstream_data_dir_free_bytes 2e12"
+    let now = energy_sample(page,1796014980.0)?
+    let prior = EnergyReading { at:now.at-3600.0, start:now.start, cpu_s:100.0, rss:1e9, stored:0.0 }
+    let record = energy_update(.Some(prior),now)?.publication ?? fail prefect.problem("missing record")
+    assert record.key == "2026-11-30T04~stream.waow.tech"
+    assert record.joules == 6811 && record.seconds == 3600
+    assert txt(record.value,r#"$type"#) == ENERGY_COLLECTION
+    assert txt(record.value,"hour") == "2026-11-30T04:00:00Z"
+}
+
+fn energy_pds(doc: std.json.Value, did: str) -> str fails { prefect.Problem } {
+    if txt(doc,"id") != did { fail prefect.problem("wrong DID document") }
+    for service in items(val(doc,"service"))? {
+        let id = txt(service,"id")
+        if (id=="#atproto_pds" || id=="$did#atproto_pds") && txt(service,"type")=="AtprotoPersonalDataServer" {
+            let base = prefect.field(service,"serviceEndpoint")?
+            if base.starts_with("https://") && !base.contains("?") && !base.contains("#") && !base.contains("@") {
+                return base
+            }
+        }
+    }
+    fail prefect.problem("missing secure PDS endpoint")
+}
+
+fn write_energy(did: str, password: str, record: EnergyRecord) needs { http.Client } fails { prefect.Problem } {
+    let base = energy_pds(read_json("https://plc.directory/$did")?,did)?
+    let credentials = std.json.object()
+    credentials.push("identifier",.Str(did.clone()))
+    credentials.push("password",.Str(password.clone()))
+    let headers = plain_headers("Content-Type","application/json")
+    let login = request_web(.Post,"$base/xrpc/com.atproto.server.createSession",headers,credentials.finish().encode(),15000,false)?
+    if login.status < 200 || login.status >= 300 { fail prefect.problem("PDS login returned ${login.status}") }
+    let session = prefect.parse(std.text.from_utf8(login.body) ?? "")?
+    if txt(session,"did") != did { fail prefect.problem("unexpected PDS account") }
+    let jwt = prefect.field(session,"accessJwt")?
+    let auth = put(headers,"Authorization",.Str("Bearer $jwt"))?
+    let body = std.json.object()
+    body.push("repo",.Str(did.clone()))
+    body.push("collection",.Str(ENERGY_COLLECTION))
+    body.push("rkey",.Str(record.key.clone()))
+    body.push("record",record.value.clone())
+    let saved = request_web(.Post,"$base/xrpc/com.atproto.repo.putRecord",auth,body.finish().encode(),20000,false)?
+    if saved.status < 200 || saved.status >= 300 { fail prefect.problem("PDS putRecord returned ${saved.status}") }
+}
+
+fn report_energy(options: EnergyOptions) -> prefect.Finish
+    needs { std.sys.Clock, std.sys.Fs, http.Client, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks, prefect.Api, prefect.Report } fails { prefect.Problem } {
+    let path = options.state_path
+    let found = std.sys.Fs.exists(path) catch { _ => fail prefect.problem("cannot inspect energy checkpoint") }
+    let state = if found { prefect.parse(std.sys.Fs.read_text(path) ?? "")? } else { prefect.parse("{}")? }
+    if !state.is_object() { fail prefect.problem("invalid energy checkpoint") }
+    let previous: Option<EnergyReading> = .None
+    if (try state.get(ENERGY_SERVICE)) is .Ok(row) {
+        let prior = std.json.decode<EnergyReading>(row.encode()) catch { _ => fail prefect.problem("invalid previous energy reading") }
+        previous = .Some(prior)
+    }
+    let password = block_token("atproto-zzstoatzz-io-energy-app-password")?
+    let at = epoch()
+    let page = request_web(.Get,"https://stream.waow.tech/metrics",.Null,"",20000,false)?
+    if page.status < 200 || page.status >= 300 { fail prefect.problem("energy metrics returned ${page.status}") }
+    let next = energy_update(previous,energy_sample(std.text.from_utf8(page.body) ?? "",at)?)?
+    if next.publication is .Some(record) {
+        provide { http.ClientFetch(http.ClientFetchConfig {}) } { write_energy(options.did,password,record)? }
+        prefect.log(.None,20,"${record.key}: ${record.joules} J over ${record.seconds}s")?
+    } else {
+        prefect.log(.None,20,"$ENERGY_SERVICE: no closed hour to publish yet")?
+    }
+    let updated = put(state,ENERGY_SERVICE,prefect.parse(prefect.json(next.kept))?)?
+    std.sys.Fs.make_dir_all("/home/stoat/.local/state/prefect-home") catch { _ => fail prefect.problem("cannot prepare energy state") }
+    std.sys.Fs.write_atomic(path,std.bytes.of_str(updated.encode())) catch { _ => fail prefect.problem("cannot save energy checkpoint") }
+    prefect.Finish {}
+}
+
+test "early reports retain the baseline and a restart charges only new CPU time" {
+    let prior = EnergyReading { at:1796011380.0,start:1.0,cpu_s:100.0,rss:1e9,stored:0.0 }
+    let now = EnergyReading { at:1796014980.0,start:1796014380.0,cpu_s:20.0,rss:1e9,stored:0.0 }
+    let out = energy_update(.Some(prior.clone()),now.clone())?.publication ?? fail prefect.problem("expected reading")
+    assert out.seconds==600 && num(val(out.value,"parts"),"cpu")? == 60.0
+    for gap in [0.0f64,300.0,1799.0,2220.0,7201.0,-1.0] {
+        let later = now.clone()
+        later.at = now.at+gap
+        let result = energy_update(.Some(now.clone()),later)?
+        assert result.publication is .None
+        assert result.kept.at == (if gap < 0.0 || gap > 7200.0 { later.at } else { now.at })
+    }
+    assert rounded_joules(2.5)? == 2 && rounded_joules(3.5)? == 4
+}
+
+fn energy_flow(options: EnergyOptions) -> prefect.Finish
+    needs { std.sys.Clock, std.sys.Fs, http.Client, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks, prefect.Api, prefect.Report } fails { prefect.Problem } {
+    let result = with_timeout(std.time.seconds(120)) { try report_energy(options) } catch { _ =>
+        fail prefect.Problem { cause:.TimedOut, message:"Flow run exceeded timeout of 120 seconds" }
+    }
+    result?
+}
+
+test "energy credentials and state stay local to the configured account and path" {
+    let form = energy_form()
+    for raw in [r#"{"did":"did:plc:other"}"#,r#"{"state_path":"/tmp/x"}"#] {
+        assert (try prefect.bind(form,prefect.parse(raw)?)) is .Err
+    }
+    let doc = prefect.parse(r#"{"id":"did:plc:x","service":[{"id":"did:plc:x#atproto_pds","type":"AtprotoPersonalDataServer","serviceEndpoint":"https://example.org"}]}"#)?
+    assert energy_pds(doc,"did:plc:x")? == "https://example.org"
+    assert (try energy_pds(doc,"did:plc:y")) is .Err
+}

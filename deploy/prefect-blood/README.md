@@ -12,6 +12,8 @@ The [default process pool](PROCESS.md) runs watch-stream, relay-health and archi
 
 To test without running admission, build the worker below and run `bash checks/native/admission.sh` on Linux with bubblewrap, a cached Zig server image and free ports 24970 and 7777. It uses fake tools and a temporary home. It checks suite selection, success, failure, timeout, cancellation and refusal to touch an unrelated listener.
 
+[Energy reporting](pilot/energy.blood) reads the same checkpoint and upserts the same closed-hour record as the Python flow. The DID and file path are pinned to the account and checkpoint on HeavyPad. An early reading retains the prior sample. A rejected write leaves the checkpoint unchanged so a retry targets the same record key. These estimates model the Stream service’s energy consumption.
+
 ## check a build
 
 On HeavyPad, use Blood 0.0.19 with Clang and LLD. The package manifest pins a Knotless commit and the lockfile verifies its contents.

@@ -25,6 +25,10 @@ grep -q '127.0.0.1:24973/ingest' pilot/atlas.blood
 sed -i "s|/home/stoat/dagster-hub/current|$dir/fixture|g" pilot/transform.blood
 grep -Fq "$dir/fixture" pilot/transform.blood
 ! grep -Fq "/home/stoat/dagster-hub/current" pilot/transform.blood || exit 1
+sed -i "s|/home/stoat/.local/state/prefect-home|$dir|g" pilot/energy.blood
+sed -i 's|https://plc.directory/|http://127.0.0.1:24974/doc/|;s|https://stream.waow.tech/metrics|http://127.0.0.1:24974/metrics|;s|base.starts_with("https://")|base.starts_with("http://127.0.0.1:24974")|;s/block_token("atproto-zzstoatzz-io-energy-app-password")?/"local-test"/;s/let at = epoch()/let at = 1796014980.0f64/;s/http.ClientFetchConfig {}/http.ClientFetchConfig { allow_http: true, allow_private_ips: true }/' pilot/energy.blood
+grep -Fq "$dir/energy-report.json" pilot/energy.blood
+! grep -Eq 'https://plc.directory|https://stream.waow.tech/metrics|block_token' pilot/energy.blood || exit 1
 blood build pilot -o fake
 container=$(docker run --pull=never --rm -d -p 127.0.0.1:24970:4200 --memory 512m --cpus 1 "$image")
 curl -fsS --noproxy '*' --retry-all-errors --retry 6 --retry-delay 1 http://127.0.0.1:24970/api/health >/dev/null
@@ -34,3 +38,4 @@ uv run --offline --no-project python "$base/checks/native/home.py"
 uv run --offline --no-project python "$base/checks/native/pulls.py"
 uv run --offline --no-project python "$base/checks/native/atlas.py"
 uv run --offline --no-project python "$base/checks/native/transform.py"
+uv run --offline --no-project python "$base/checks/native/energy.py"
