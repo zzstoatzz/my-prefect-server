@@ -1,0 +1,142 @@
+namespace pilot
+
+@derive(std.Json)
+struct IngestOptions { only_unread: bool = true }
+fn ingest_form() -> prefect.Form<IngestOptions> { prefect.Form { defaults: IngestOptions {}, fields:[] } }
+
+struct Fetched { count:u64, partial:bool = false }
+fn fetched(row:std.json.Value) -> Fetched fails { prefect.Problem } {
+    Fetched { count:val(row,"n").as_u64() ?? fail prefect.problem("bad source count"), partial:flag(row,"partial") }
+}
+
+// The four blocking SDK calls share one process. Only handles cross the pipe.
+fn retrieve(name:str, extra:str = "") -> Fetched needs { Adapter,std.sys.Clock } fails { prefect.Problem } {
+    let row = Adapter.call("{\"fetch\":\"$name\"$extra}")?
+    let delay = 5i64
+    while flag(row,"waiting") {
+        std.sys.Clock.sleep(std.time.millis(delay))
+        if delay < 80 { delay *= 2 }
+        row = Adapter.call("{\"poll\":\"$name\"}")?
+    }
+    fetched(row)?
+}
+
+fn bridge() -> Fetched needs { prefect.Api,Adapter,std.sys.Clock,prefect.Report } fails { prefect.Problem } {
+    let doc = prefect.Api.get("/block_types/slug/secret/block_documents/name/proton-bridge-creds?include_secrets=true") catch { e => {
+        if e.cause is .Missing {
+            prefect.log(.None,30,"proton-bridge-creds missing, skipping email")?
+            return Fetched {count:0}
+        }
+        fail e
+    } }
+    let creds=prefect.member(val(doc,"data"),"value")?
+    if creds.is_object() && creds.get_view("value") is .Some { creds=val(creds,"value") }
+    if creds.as_str() is .Some(raw) { creds=prefect.parse(raw)? }
+    retrieve("email",",\"creds\":${creds.encode()}")?
+}
+
+fn github_fetch(token:prefect.Output<str>,unread:bool) -> prefect.Output<Fetched>
+    needs { Adapter,std.sys.Clock,std.sys.Random,prefect.Report } fails { prefect.Problem } {
+    let auth = ",\"key\":${prefect.json(token.value)}"
+    let input=token.input("token")
+    let notices=network_retry().join(token.input("token").literal("only_unread"),"fetch_notifications",{ => try retrieve("notifications","$auth,\"unread\":$unread") })?
+    let authored=network_retry().join(token.input("token").literal("username"),"fetch_authored_items",{ => try retrieve("authored",auth) })?
+    let unique=fetched(Adapter.call("{\"combine\":true}")?)?
+    prefect.log(.None,20,"github refs: ${notices.value.count} notifications, ${authored.value.count} authored, ${unique.count} unique")?
+    if unique.count==0 { return prefect.Output {producer:authored.producer.clone(),value:unique} }
+    let inputs=notices.input("refs").also(authored).with_input(input)
+    prefect.Retry {}.join(inputs,"fetch_issues",{ => try retrieve("github",auth) })?
+}
+
+fn intake_db(op:str) -> std.json.Value needs { Adapter,prefect.Api,std.sys.Clock } fails { prefect.Problem } {
+    prefect.exclusive(WRITER,1860,{ id =>
+        try Adapter.call("{\"grant\":{\"name\":\"$WRITER\",\"lease_id\":\"$id\"},\"write\":\"$op\"}")
+    })?
+}
+
+fn refresh_open(key:str) -> prefect.Completion<std.json.Value>
+    needs { Adapter,prefect.Api,std.sys.Clock } fails { prefect.Problem } {
+    let row=Adapter.call("{\"cached\":true}")?
+    let cached=flag(row,"cached")
+    if !cached {
+        let _=intake_db("open")?
+        let _=retrieve("recheck",",\"key\":${prefect.json(key)}")?
+        row=intake_db("recheck")?
+    }
+    prefect.Completion {cached,value:prefect.member(row,"counts")?,metadata:.Some(prefect.member(row,"metadata")?)}
+}
+
+fn commit_source(name:str,source:prefect.Output<Fetched>)
+    needs { Adapter,prefect.Api,prefect.Report,std.sys.Clock,std.sys.Random } fails { prefect.Problem } {
+    if source.value.count==0 { return }
+    let task = if name=="likes" { "persist_liked_posts" } else if name=="email" { "persist_emails" } else { "persist_$name" }
+    let saved=prefect.Retry {}.join(source.input("items"),task,{ => try intake_db(name) })?
+    prefect.log(.None,20,"persisted ${source.value.count} $name rows, ${val(saved.value,"n").encode()} total")?
+}
+
+fn ingest_sources(options:IngestOptions) -> prefect.Finish
+    needs { Adapter,prefect.Api,prefect.Report,std.sys.Clock,std.sys.Random,std.tasks.Tasks } fails { prefect.Problem } {
+    let token=prefect.step("load_token",{ => try block_token("github-token") })?
+    let names=["github","tangled","likes","email"]
+    let results=std.tasks.par_map(names,{ name =>
+        match name {
+            "github" => try github_fetch(token,options.only_unread),
+            "tangled" => try network_retry().step("fetch_all_tangled_items",{ => try retrieve("tangled") }),
+            "likes" => try network_retry().join(prefect.Sources {name:"",parents:[]}.literal("max_pages"),"fetch_nate_likes",{ => try retrieve("likes") }),
+            _ => try network_retry().step("fetch_emails",{ => try bridge() }),
+        }
+    })
+    let down:Vec<str>=[]
+    let rows:Vec<str>=[]
+    for i in 0..names.len() {
+        let name=names[i]
+        let count = match results[i] {
+            .Ok(source) => {
+                if source.value.partial { down.push(name.clone()) }
+                source.value.count
+            }
+            .Err(e) => {
+                if name=="github" || e.cause is .Reporting { fail e.clone() }
+                down.push(name.clone())
+                prefect.log(.None,30,"$name unavailable this run: ${e.message}")?
+                0u64
+            }
+        }
+        rows.push("{\"source\":\"$name\",\"fetched\":$count}")
+    }
+    for i in 0..names.len() {
+        if results[i] is .Ok(source) {
+            if i==2 && source.value.count>0 {
+                let posts=network_retry().join(source.input("likes").literal("db_path"),"resolve_liked_posts",{ => try {
+                    let _=intake_db("resolve")?
+                    retrieve("posts")?
+                } })?
+                commit_source("likes",posts)?
+            } else { commit_source(names[i],source)? }
+        }
+        if i==0 {
+            let refresh=try prefect.Retry {}.persisted(token.input("token"),"recheck_open_issues",[],{ _ => try refresh_open(token.value) })
+            match refresh {
+                .Ok(out) => prefect.log(.None,20,"open issue re-check: ${out.value.encode()}")?,
+                .Err(e) => {
+                    if e.message!="adapter failed: GitHubUnreachable" { fail e }
+                    down.push("github re-check")
+                }
+            }
+        }
+    }
+    let data=prefect.json("[${rows[0]},${rows[1]},${rows[3]},${rows[2]}]")
+    let run=prefect.Report.flow_id()
+    let _=prefect.Api.post("/artifacts/","{\"key\":\"ingest-counts\",\"type\":\"table\",\"flow_run_id\":\"$run\",\"data\":$data,\"description\":\"rows fetched per source this run\"}")?
+    if !down.is_empty() { return prefect.Finish {name:"Degraded",message:"persisted what we could; unavailable: ${std.text.join(down,", ")}"} }
+    prefect.Finish {}
+}
+
+fn ingest(options:IngestOptions) -> prefect.Finish
+    needs { prefect.Settings,std.sys.Process,std.sys.Fs,prefect.Api,prefect.Report,std.sys.Clock,std.sys.Random,std.tasks.Tasks } fails { prefect.Problem } {
+    let result=with_timeout(std.time.seconds(1800)) { try {
+        let child=open_adapter("intake",["duckdb==2.0.1","typesafe-sdk==0.7.6","atproto>=0.0.67"],true)?
+        provide { LocalAdapter(move child) } { ingest_sources(options)? }
+    } } catch { _ => fail prefect.Problem {cause:.TimedOut,message:"Flow run exceeded timeout of 1800 seconds"} }
+    result?
+}

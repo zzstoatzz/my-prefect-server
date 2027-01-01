@@ -8,8 +8,7 @@ store the canonical repo name from html_url so rows converge post-rename.
 
 import httpx
 from mps.github import IssueRef
-
-from flows.ingest import fetch_issue_or_pr, gh_client
+from mps.ingest import fetch_issue_or_pr, gh_client
 
 ISSUE_JSON = {
     "title": "hello",

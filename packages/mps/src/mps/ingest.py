@@ -1,16 +1,4 @@
-"""
-Fetch GitHub notifications, tangled.org items, likes and email into DuckDB.
-
-Combines the sources into one flow so DuckDB's single-writer lock is never
-contested — the persists happen sequentially in the same process.
-
-Fresh GitHub items are fetched every run. Everything stored as open is re-checked
-by one task whose cache policy lets it run at most every 4h.
-
-Requires:
-  - Secret block "github-token" (notifications scope)
-  - PREFECT_LOCAL_STORAGE_PATH env var pointing at the mounted PVC
-"""
+"""Source bindings shared by the native ingestion tasks and their transport tests."""
 
 import datetime
 import logging
@@ -18,17 +6,13 @@ import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Any
 
 import httpx
+
 from mps.atproto import resolve_pds
-from mps.blocks import secret_mapping_sync, secret_sync
 from mps.db import (
     mark_github_issues_gone,
-    write_emails,
     write_github_issues,
-    write_liked_posts,
-    write_tangled_items,
 )
 from mps.email import (
     EmailItem,
@@ -38,22 +22,8 @@ from mps.github import IssueOrPR, IssueRef, gh_headers
 from mps.likes import DID as LIKES_DID, LikedPost, LikeRecord, fetch_likes, summarize_embed
 from mps.lock import analytics_write_slot
 from mps.tangled import DID as TANGLED_DID, TangledItem, fetch_items, fetch_repo_at_uris
-from prefect import flow, get_run_logger, task
-from prefect.artifacts import create_table_artifact
-from prefect.cache_policies import TASK_SOURCE
-from prefect.futures import PrefectFuture
-from prefect.states import Completed
 
 GITHUB_API = "https://api.github.com"
-
-# every external fetch here is one blip away from failing the whole hourly run.
-# 3 jittered attempts absorbs the transient timeouts we actually see; anything
-# still down after that degrades the run rather than failing it (see _tolerate).
-NETWORK_RETRIES: dict[str, Any] = {
-    "retries": 3,
-    "retry_delay_seconds": [2, 5, 10],
-    "retry_jitter_factor": 1,
-}
 
 # likes are upserted by at_uri and listRecords returns newest-first, so an
 # hourly run only needs the newest pages. walking the whole history (back to
@@ -87,15 +57,9 @@ ISSUE_RETRY_DELAYS = (2, 5, 10)
 # --- github tasks ---
 
 
-@task
-def load_token() -> str:
-    return secret_sync("github-token")
-
-
-@task(**NETWORK_RETRIES)
 def fetch_notifications(token: str, only_unread: bool = True) -> list[IssueRef]:
     """Fetch notifications and parse into IssueRef objects (Issues/PRs only)."""
-    logger = get_run_logger()
+    logger = logging.getLogger(__name__)
     with gh_client(token) as client:
         resp = client.get(
             f"{GITHUB_API}/notifications",
@@ -181,7 +145,7 @@ def fetch_batch(refs: list[IssueRef], token: str) -> IssueBatch:
     Deliberately not a task per ref: Prefect records a task run even for a cache
     hit, and ~680 of them an hour kept the server's disk over 80% busy.
     """
-    logger = get_run_logger()
+    logger = logging.getLogger(__name__)
     batch = IssueBatch(unreachable=refs)
 
     with gh_client(token) as client, ThreadPoolExecutor(ISSUE_FETCH_WORKERS) as pool:
@@ -217,18 +181,6 @@ def fetch_batch(refs: list[IssueRef], token: str) -> IssueBatch:
     return batch
 
 
-@task
-def fetch_issues(refs: list[IssueRef], token: str) -> IssueBatch:
-    """Fetch this run's notifications and authored items."""
-    return fetch_batch(refs, token)
-
-
-@task(
-    cache_policy=TASK_SOURCE,
-    cache_expiration=ISSUE_RECHECK,
-    persist_result=True,
-    result_serializer="json",
-)
 def recheck_open_issues(token: str) -> dict[str, int]:
     """Refresh every issue/PR stored as open, at most once per ISSUE_RECHECK.
 
@@ -236,26 +188,28 @@ def recheck_open_issues(token: str) -> dict[str, int]:
     rows over newer ones. Raising leaves nothing cached, so the next run retries.
     """
     refs = stored_open_refs(_db_path())
-    batch = fetch_batch(refs, token)
+    return apply_recheck(refs, fetch_batch(refs, token), _db_path())
+
+
+def apply_recheck(refs: list[IssueRef], batch: IssueBatch, db_path: str) -> dict[str, int]:
     if batch.items:
-        write_github_issues(batch.items, _db_path())
+        write_github_issues(batch.items, db_path)
 
     # a token that loses access to a repo gets 404 for all of its issues, so
     # only believe "missing" where the same repo answered for another issue
     readable = {item.repo for item in batch.items}
     gone = batch.moved + [ref for ref in batch.missing if ref.repo in readable]
     if gone:
-        mark_github_issues_gone([(ref.repo, ref.number) for ref in gone], _db_path())
+        mark_github_issues_gone([(ref.repo, ref.number) for ref in gone], db_path)
 
     if batch.unreachable:
         raise GitHubUnreachable(f"{len(batch.unreachable)} of {len(refs)} open issues")
     return {"checked": len(refs), "fetched": len(batch.items), "gone": len(gone)}
 
 
-@task(**NETWORK_RETRIES)
 def fetch_authored_items(token: str, username: str = "zzstoatzz") -> list[IssueRef]:
     """Fetch open issues/PRs authored by the user via the search API."""
-    logger = get_run_logger()
+    logger = logging.getLogger(__name__)
     with gh_client(token) as client:
         resp = client.get(
             f"{GITHUB_API}/search/issues",
@@ -314,10 +268,9 @@ def stored_open_refs(db_path: str) -> list[IssueRef]:
 # --- tangled tasks ---
 
 
-@task(**NETWORK_RETRIES)
 def fetch_all_tangled_items() -> list[TangledItem]:
     """Fetch issues, PRs, and comments from the tangled.org PDS."""
-    logger = get_run_logger()
+    logger = logging.getLogger(__name__)
     with httpx.Client(base_url=resolve_pds(TANGLED_DID), timeout=30) as client:
         repo_uris = fetch_repo_at_uris(client)
         logger.info(f"found {len(repo_uris)} target repos on PDS")
@@ -334,21 +287,8 @@ def fetch_all_tangled_items() -> list[TangledItem]:
 # --- email tasks ---
 
 
-@task(**NETWORK_RETRIES)
-def fetch_emails() -> list[EmailItem]:
-    """Fetch recent inbox mail from the local Proton Mail Bridge.
-
-    Skips (returns []) if the bridge isn't running or creds aren't set up yet,
-    so the rest of ingest keeps flowing while proton is unconfigured.
-    """
-    logger = get_run_logger()
-
-    try:
-        creds = secret_mapping_sync("proton-bridge-creds")
-    except ValueError:
-        logger.warning("proton-bridge-creds Secret block not found — skipping email")
-        return []
-
+def fetch_emails(creds: dict[str, str]) -> list[EmailItem]:
+    logger = logging.getLogger(__name__)
     host = os.environ.get("PROTON_BRIDGE_HOST", "127.0.0.1")
     port = int(os.environ.get("PROTON_BRIDGE_PORT", "1143"))
 
@@ -362,27 +302,24 @@ def fetch_emails() -> list[EmailItem]:
     return items
 
 
-@task
-def persist_emails(items: list[EmailItem]) -> int:
-    return write_emails(items, _db_path())
-
-
-@task(**NETWORK_RETRIES)
 def fetch_nate_likes(max_pages: int | None = LIKES_PAGES) -> list[LikeRecord]:
     """Fetch recent likes from nate's PDS."""
-    logger = get_run_logger()
+    logger = logging.getLogger(__name__)
     with httpx.Client(base_url=resolve_pds(LIKES_DID), timeout=30) as client:
         likes = fetch_likes(client, max_pages=max_pages)
     logger.info(f"fetched {len(likes)} likes from PDS")
     return likes
 
 
-@task(**NETWORK_RETRIES)
 def resolve_liked_posts(likes: list[LikeRecord], db_path: str) -> list[LikedPost]:
     """Resolve post content for this run's likes from the last 7 days not yet stored."""
+    return fetch_posts(unresolved(likes, db_path))
+
+
+def unresolved(likes: list[LikeRecord], db_path: str) -> list[tuple[str, str]]:
     import duckdb
 
-    logger = get_run_logger()
+    logger = logging.getLogger(__name__)
 
     cutoff = (datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=7)).isoformat()
     recent = sorted(
@@ -424,6 +361,11 @@ def resolve_liked_posts(likes: list[LikeRecord], db_path: str) -> list[LikedPost
         logger.info("no unresolved likes to fetch")
         return []
 
+    return rows
+
+
+def fetch_posts(rows: list[tuple[str, str]]) -> list[LikedPost]:
+    logger = logging.getLogger(__name__)
     uri_to_liked_at = {row[0]: row[1] for row in rows}
     uris = list(uri_to_liked_at.keys())
     logger.info(f"resolving {len(uris)} liked posts via public API")
@@ -464,144 +406,8 @@ def resolve_liked_posts(likes: list[LikeRecord], db_path: str) -> list[LikedPost
     return posts
 
 
-@task
-def persist_liked_posts(items: list[LikedPost]) -> int:
-    return write_liked_posts(items, _db_path())
-
-
-# --- persist tasks ---
-
-
 def _db_path() -> str:
     return os.environ.get(
         "ANALYTICS_DB_PATH",
         os.environ.get("PREFECT_LOCAL_STORAGE_PATH", "/tmp") + "/analytics.duckdb",
     )
-
-
-@task
-def persist_github(items: list[IssueOrPR]) -> int:
-    return write_github_issues(items, _db_path())
-
-
-# --- flow ---
-
-
-@task
-def persist_tangled(items: list[TangledItem]) -> int:
-    return write_tangled_items(items, _db_path())
-
-
-def _tolerate[T](
-    future: PrefectFuture[T],
-    source: str,
-    default: T,
-    degraded: list[str],
-    logger: logging.Logger | logging.LoggerAdapter[logging.Logger],
-) -> T:
-    """Resolve a fetch that stayed down through all its retries.
-
-    Every persist below is already guarded on an empty source, so one dead
-    upstream should cost us that source for an hour — not the GitHub and Tangled rows the same run already fetched successfully.
-    """
-    value = future.result(raise_on_failure=False)
-    if isinstance(value, BaseException):
-        logger.warning(f"{source} unavailable this run: {value!r}")
-        degraded.append(source)
-        return default
-    return value
-
-
-@flow(name="ingest", log_prints=True, timeout_seconds=1800)
-def ingest(only_unread: bool = True):
-    """
-    Fetch GitHub, tangled.org, likes and email concurrently, then persist sequentially.
-    """
-    logger = get_run_logger()
-    degraded: list[str] = []
-
-    token = load_token()
-
-    # kick off Tangled, email and likes fetches immediately (no deps on github token)
-    tangled_future = fetch_all_tangled_items.submit()
-    likes_future = fetch_nate_likes.submit()
-    email_future = fetch_emails.submit()
-
-    # github fetches need the token
-    notif_refs = fetch_notifications(token, only_unread=only_unread)
-    authored_refs = fetch_authored_items(token)
-
-    refs = list({(ref.repo, ref.number): ref for ref in notif_refs + authored_refs}.values())
-    logger.info(
-        f"github refs: {len(notif_refs)} notifications, {len(authored_refs)} authored, "
-        f"{len(refs)} unique"
-    )
-    gh_items: list[IssueOrPR] = []
-    if refs:
-        batch = fetch_issues(refs, token)
-        gh_items = batch.items
-        if batch.unreachable:
-            degraded.append("github")
-    logger.info(f"fetched {len(gh_items)} github issues/PRs")
-
-    tangled_items = _tolerate(tangled_future, "tangled", [], degraded, logger)
-    logger.info(f"fetched {len(tangled_items)} tangled items")
-
-    likes = _tolerate(likes_future, "likes", [], degraded, logger)
-    logger.info(f"fetched {len(likes)} likes")
-
-    emails = _tolerate(email_future, "email", [], degraded, logger)
-
-    # sequential writes — same process, no DuckDB lock contention
-    if gh_items:
-        total = persist_github(gh_items)
-        logger.info(f"upserted {len(gh_items)} github rows; {total} total in raw_github_issues")
-
-    try:
-        recheck = recheck_open_issues(token)
-        logger.info(f"open issue re-check (cached for {ISSUE_RECHECK}): {recheck}")
-    except GitHubUnreachable as exc:
-        logger.warning(f"open issue re-check incomplete: {exc}")
-        degraded.append("github re-check")
-
-    if tangled_items:
-        total = persist_tangled(tangled_items)
-        logger.info(
-            f"persisted {len(tangled_items)} tangled rows; {total} total in raw_tangled_items"
-        )
-
-    if likes:
-        liked_posts = resolve_liked_posts(likes, _db_path())
-        if liked_posts:
-            lp_total = persist_liked_posts(liked_posts)
-            logger.info(
-                f"resolved {len(liked_posts)} liked posts; {lp_total} total in raw_liked_posts"
-            )
-
-    if emails:
-        total = persist_emails(emails)
-        logger.info(f"persisted {len(emails)} emails; {total} total in raw_emails")
-
-    create_table_artifact(
-        key="ingest-counts",
-        table=[
-            {"source": "github", "fetched": len(gh_items)},
-            {"source": "tangled", "fetched": len(tangled_items)},
-            {"source": "email", "fetched": len(emails)},
-            {"source": "likes", "fetched": len(likes)},
-        ],
-        description="rows fetched per source this run",
-    )
-
-    if degraded:
-        # a COMPLETED-type state with its own name: the run did its job with
-        # what it could reach, and the failure automation only expects
-        # Failed/TimedOut/Crashed, so this stays visible without paging.
-        return Completed(
-            name="Degraded",
-            message=f"persisted what we could; unavailable: {', '.join(degraded)}",
-        )
-
-
-if __name__ == "__main__":
-    ingest()

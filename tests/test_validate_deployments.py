@@ -91,7 +91,7 @@ def test_prebuilt_image_file_is_unverified_not_invalid():
 def test_missing_package_and_unshipped_module(wheel_config):
     config = wheel_config
     dep = deployment(config, "wheel-example")
-    dep["entrypoint"] = "flows.ingest.ingest"  # exists locally, absent from mps wheel
+    dep["entrypoint"] = "flows.brief.brief"  # exists locally, absent from mps wheel
     assert any("not declared" in e for e in check(config)[0])
     dep["work_pool"]["job_variables"]["command"] = ""
     dep["work_pool"]["job_variables"]["local_packages"] = ["/releases/other-1.whl"]
@@ -122,9 +122,9 @@ def test_image_mode_rejects_mutable_or_runtime_installed_code(wheel_config, fiel
 
 @pytest.mark.parametrize("pin", [None, "@main", "@" + "a" * 40])
 def test_checkout_must_match_installed_package(config, pin):
-    env = deployment(config, "ingest")["work_pool"]["job_variables"]["env"]
+    env = deployment(config, "brief")["work_pool"]["job_variables"]["env"]
     env["MPS_PIN"] = pin
-    assert any("ingest: job env.MPS_PIN" in e for e in check(config)[0])
+    assert any("brief: job env.MPS_PIN" in e for e in check(config)[0])
 
 
 def test_explicit_legacy_pins_remain_valid(config):
@@ -137,9 +137,9 @@ def test_release_requires_full_pin(config, pin):
 
 
 def test_anchors_do_not_supply_implicit_job_environment(config):
-    dep = deployment(config, "ingest")
+    dep = deployment(config, "brief")
     del dep["work_pool"]["job_variables"]["env"]
-    assert any("ingest:" in e for e in check(config)[0])
+    assert any("brief:" in e for e in check(config)[0])
 
 
 def test_validation_never_rewrites(config):

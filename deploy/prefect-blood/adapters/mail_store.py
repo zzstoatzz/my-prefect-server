@@ -58,7 +58,12 @@ def lookup(rows):
 def save(rows, items):
     path = path_for(rows)
     values = verify(rows, items)
-    expiry = dt.datetime.now(dt.UTC) + dt.timedelta(hours=24)
+    data = [{"__class__": kind, "data": v.model_dump()} for v in values]
+    return save_json(path,data,dt.timedelta(hours=24))
+
+
+def save_json(path,data,ttl):
+    expiry = dt.datetime.now(dt.UTC) + ttl
     meta = {
         "storage_key": str(path),
         "expiration": expiry.isoformat().replace("+00:00", "Z"),
@@ -66,9 +71,8 @@ def save(rows, items):
         "prefect_version": "3.9.3",
         "storage_block_id": None,
     }
-    data = [{"__class__": kind, "data": v.model_dump()} for v in values]
-    cache.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=cache, delete=False, mode="w") as f:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w") as f:
         try:
             json.dump({"metadata": meta, "result": json.dumps(data)}, f)
             f.flush()

@@ -6,62 +6,9 @@ a bare @task — one attempt, joined with .result() — so any blip discarded th
 whole run including the sources that had already succeeded.
 """
 
-import logging
-
 import httpx
+from mps.ingest import resolve_liked_posts
 from mps.likes import fetch_likes
-
-from flows.ingest import _tolerate, resolve_liked_posts
-
-
-class _FailedFuture:
-    def __init__(self, exc: BaseException):
-        self._exc = exc
-
-    def result(self, timeout=None, raise_on_failure=True):
-        if raise_on_failure:
-            raise self._exc
-        return self._exc
-
-
-class _OkFuture:
-    def __init__(self, value):
-        self._value = value
-
-    def result(self, timeout=None, raise_on_failure=True):
-        return self._value
-
-
-LOGGER = logging.getLogger("test-ingest")
-
-
-def test_tolerate_passes_a_healthy_source_through():
-    degraded: list[str] = []
-    assert _tolerate(_OkFuture([1, 2]), "likes", [], degraded, LOGGER) == [1, 2]
-    assert degraded == []
-
-
-def test_tolerate_substitutes_the_default_for_a_dead_source(caplog):
-    degraded: list[str] = []
-    future = _FailedFuture(httpx.ReadTimeout("The read operation timed out"))
-
-    with caplog.at_level(logging.WARNING, logger="test-ingest"):
-        assert _tolerate(future, "likes", [], degraded, LOGGER) == []
-
-    assert degraded == ["likes"]
-    assert "likes unavailable this run" in caplog.text
-
-
-def test_tolerate_records_each_dead_source():
-    degraded: list[str] = []
-    _tolerate(_FailedFuture(httpx.ReadTimeout("x")), "likes", [], degraded, LOGGER)
-    _tolerate(_OkFuture([]), "tangled", [], degraded, LOGGER)
-    _tolerate(_FailedFuture(httpx.ConnectError("y")), "phi", ([], []), degraded, LOGGER)
-    assert degraded == ["likes", "phi"]
-
-
-# --- likes pagination is bounded ---
-
 
 PDS = "https://pds.test"
 
@@ -136,7 +83,7 @@ def test_resolve_liked_posts_fetches_only_recent_likes_not_yet_stored(tmp_path, 
 
         real_client = httpx.Client
         monkeypatch.setattr(
-            "flows.ingest.httpx.Client",
+            "mps.ingest.httpx.Client",
             lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw),
         )
         likes = [
@@ -145,7 +92,7 @@ def test_resolve_liked_posts_fetches_only_recent_likes_not_yet_stored(tmp_path, 
             LikeRecord("at://me/like/3", "at://b/post/old", old),
         ]
         with disable_run_logger():
-            posts = resolve_liked_posts.fn(likes, db)
+            posts = resolve_liked_posts(likes, db)
 
     assert requested == [["at://b/post/new"]]
     assert [(p.subject_uri, p.liked_at) for p in posts] == [("at://b/post/new", recent)]

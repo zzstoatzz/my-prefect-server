@@ -10,10 +10,14 @@ of dying on the lock.
 import os
 from collections.abc import Generator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import TextIO
 from uuid import UUID
 
 ANALYTICS_WRITER_LIMIT = "analytics-duckdb-writer"
+
+
+_held = ContextVar("analytics_lease", default=False)
 
 
 @contextmanager
@@ -27,13 +31,19 @@ def analytics_write_slot(*, grant: TextIO | None = None) -> Generator[None]:
     cross-process contention and no server to coordinate through).
     """
     if grant is not None:
-        # Only the native adapter uses a pipe. Blood holds the lease until
-        # this child exits. Never fall back to local mode on a closed pipe.
+        # Only the native adapter uses a pipe. Blood holds the lease through this request. Never fall back to local mode on a closed pipe.
         import json
 
         message = json.loads(grant.readline())
         if message["name"] != ANALYTICS_WRITER_LIMIT or not UUID(message["lease_id"]).int:
             raise RuntimeError("invalid analytics lease")
+        token = _held.set(True)
+        try:
+            yield
+        finally:
+            _held.reset(token)
+        return
+    if _held.get():
         yield
         return
     if not os.environ.get("PREFECT_API_URL"):

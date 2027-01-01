@@ -10,15 +10,11 @@ from functools import partial
 import duckdb
 import httpx
 import pytest
+from mps import ingest
 from mps.db import write_github_issues
 from mps.github import IssueOrPR, IssueRef
-from prefect import flow
+from mps.ingest import fetch_batch, gh_client, recheck_open_issues
 from prefect.logging import disable_run_logger
-from prefect.settings import PREFECT_LOCAL_STORAGE_PATH, temporary_settings
-
-from flows import ingest
-from flows.ingest import fetch_batch, gh_client, recheck_open_issues
-from tests.harness import prefect_test_harness
 
 
 def _ref(number: int, repo: str = "o/r") -> IssueRef:
@@ -117,7 +113,7 @@ def test_recheck_closes_what_github_no_longer_has(github, db):
         [*(_stored(n) for n in (1, 2, 3)), _stored(4, "o/old"), _stored(5, "o/private")], db
     )
     with disable_run_logger():
-        summary = recheck_open_issues.fn("t")
+        summary = recheck_open_issues("t")
 
     assert summary == {"checked": 5, "fetched": 3, "gone": 2}
     assert _states(db) == {
@@ -129,29 +125,3 @@ def test_recheck_closes_what_github_no_longer_has(github, db):
         # every issue in the repo 404s: more likely lost access than deletions
         ("o/private", 5): "open",
     }
-
-
-def test_recheck_is_cached_across_runs_and_tokens_but_failures_are_not(github, db, tmp_path):
-    calls: list[str] = []
-    down = True
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        calls.append(request.url.path)
-        return httpx.Response(502) if down else _open("1")
-
-    @flow
-    def run(token: str) -> str | None:
-        return recheck_open_issues(token, return_state=True).name
-
-    github(handler)
-    write_github_issues([_stored(1)], db)
-    with (
-        prefect_test_harness(),
-        temporary_settings({PREFECT_LOCAL_STORAGE_PATH: tmp_path / "results"}),
-    ):
-        assert run("a") == "Failed"
-        down = False
-        calls.clear()
-        assert run("a") == "Completed"
-        assert run("rotated") == "Cached"
-    assert len(calls) == 1
