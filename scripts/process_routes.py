@@ -53,9 +53,13 @@ EVERGREEN = {
 }
 
 
-def compile_route(job, pin, *, transform=False):
+def validate_pin(pin):
     if not re.fullmatch(r"@[0-9a-f]{40}", pin):
         raise ValueError("expected a full release pin")
+
+
+def compile_route(job, pin, *, transform=False):
+    validate_pin(pin)
     command = job["command"].replace("{{ $MPS_PIN }}", pin)
     if "{{" in command or set(job) != {"command", "env"}:
         raise ValueError("unsupported job variables")
@@ -106,6 +110,7 @@ def pool_name(kind):
 
 
 def contracts(pin, kind="default"):
+    validate_pin(pin)
     config = yaml.safe_load((ROOT / "prefect.heavypad.yaml").read_text())
     ids = (
         json.loads((OPS / "default-deployments.json").read_text())

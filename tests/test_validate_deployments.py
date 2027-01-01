@@ -357,3 +357,13 @@ def test_snapshot_runs_on_build_worker_once_daily(config):
     assert policy["concurrency_limit"] == 1
     assert policy["concurrency_options"] == {"collision_strategy": "CANCEL_NEW"}
     assert policy["parameters"] == {}
+
+
+def test_atlas_registration_must_retain_pause(config):
+    from scripts.process_routes import contracts
+
+    atlas = next(d for d in config["blood_deployments"] if d["name"] == "pub-search-atlas")
+    assert atlas["paused"] is True
+    assert contracts("@" + "a" * 40, "build") == {}
+    atlas["paused"] = False
+    assert any("operator pause" in error for error in check(config)[0])

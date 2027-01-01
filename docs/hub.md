@@ -56,7 +56,7 @@ and its observed schema/column lineage.
 
                         publication flows
   ─────────────────────────────────────────────
-  pub-search-atlas (every 6h)    ──► Cloudflare Pages
+  pub-search-atlas (paused)      ──► Cloudflare Pages
   pub-search-snapshot (daily) ──► R2
   bisk-snapshot (every 10m)      ──► R2
 ```
@@ -121,15 +121,14 @@ there is no background curator. a `curate` flow ran after `phi-tag-maintenance` 
 
 ## atlas
 
-`pub-search-atlas/pub-search-atlas` runs every six hours on HeavyPad. It builds the
+`pub-search-atlas/pub-search-atlas` is paused on HeavyPad. Its six-hour schedule is retained. The Blood flow builds the
 map from turbopuffer embeddings, generates summaries, archives the assets, and
 publishes them to Cloudflare Pages. The daily
 `pub-search-snapshot/pub-search-snapshot` run builds one SQLite snapshot and
 publishes it to R2 for Fly. It then atomically retains the same file on HeavyPad
 at `~/prefect-analytics/pub-search-snapshot/replica.db`, where Atlas reads
 publication metadata and extracts evidence locally. Each deployment owns one
-schedule. Use the scheduled Atlas run for routine releases to avoid another
-full embedding export.
+schedule. Keep Atlas paused during worker upgrades. Its existing build scripts run through uv with the build pool’s shared cache.
 
 For an urgent summary-only release, run the same production deployment with
 `reuse_published_map=true`. It restores the currently published map from the

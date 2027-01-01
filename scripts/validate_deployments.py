@@ -104,9 +104,15 @@ def validate_deployments(config: dict, *, root: Path, release_pin: str | None = 
             "concurrency_limit",
             "concurrency_options",
             "description",
+            "paused",
             "triggers",
         }:
             errors.append(f"{name}: unexpected Blood policy field")
+        if name == "pub-search-atlas":
+            if dep.get("paused") is not True:
+                errors.append("pub-search-atlas: preserve the operator pause")
+        elif "paused" in dep:
+            errors.append(f"{name}: unreviewed native pause policy")
         schedules = dep.get("schedules")
         if name == "transform":
             if dep.get("triggers") != [

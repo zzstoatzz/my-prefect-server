@@ -11,6 +11,16 @@ pull:
 # The Blood CLI supplies entrypoints and OpenAPI schemas from its typed flows.
 # Only the Python list below is consumed by prefect deploy --all.
 blood_deployments:
+  - name: pub-search-atlas
+    paused: true
+    tags: [publish, heavypad]
+    description: Publish the Atlas. Reuse the live map when only its summaries need refreshing.
+    parameters: {}
+    concurrency_limit: 1
+    concurrency_options: {collision_strategy: CANCEL_NEW}
+    schedules:
+      - schedule: {cron: '0 */6 * * *'}
+        active: true
   - name: pub-search-snapshot
     tags: [publish, heavypad]
     description: "None"
@@ -603,44 +613,6 @@ deployments:
           PREFECT_LOCAL_STORAGE_PATH: /home/stoat/prefect-analytics/storage
           PREFECT_UI_URL: https://prefect-server.waow.tech
   # Atlas consumes the verified snapshot retained by pub-search-snapshot on HeavyPad.
-  - name: pub-search-atlas
-    paused: true
-    tags:
-    - publish
-    - heavypad
-    entrypoint: flows/atlas.py:rebuild_atlas
-    work_pool:
-      name: heavypad-build-pool
-      job_variables:
-        command: env PREFECT_LOCAL_STORAGE_PATH=/home/stoat/prefect-analytics/storage PREFECT_PLUGINS_ENABLED=true
-          PREFECT_PLUGINS_ALLOW=mps-secrets uv run --no-project --python 3.13.11 --with prefect==3.9.3 --with 'my-prefect-server
-          @ git+https://github.com/zzstoatzz/my-prefect-server.git{{ $MPS_PIN }}' prefect flow-run execute
-        env:
-          MPS_PIN: '{{ $MPS_PIN }}'
-          PREFECT_PLUGINS_ENABLED: 'true'
-          PREFECT_PLUGINS_ALLOW: mps-secrets
-          OMP_NUM_THREADS: '1'
-          OPENBLAS_NUM_THREADS: '1'
-          MKL_NUM_THREADS: '1'
-          VECLIB_MAXIMUM_THREADS: '1'
-          NUMBA_NUM_THREADS: '1'
-          MALLOC_ARENA_MAX: '2'
-          TURBOPUFFER_API_KEY: prefect-block://tpuf-token
-          CLOUDFLARE_API_TOKEN: prefect-block://cloudflare-api-token
-          ANTHROPIC_API_KEY: prefect-block://anthropic-api-key
-          OPENAI_API_KEY: prefect-block://pub-search-atlas-openai-api-key
-          TURSO_URL: prefect-block://turso-url
-          TURSO_TOKEN: prefect-block://turso-token
-          ANALYTICS_DB_PATH: /home/stoat/prefect-analytics/analytics.duckdb
-          LLM_SPEND_LOG_PATH: /home/stoat/prefect-analytics/llm-spend.jsonl
-          PREFECT_LOCAL_STORAGE_PATH: /home/stoat/prefect-analytics/storage
-          PREFECT_UI_URL: https://prefect-server.waow.tech
-    concurrency_limit: &id001
-      limit: 1
-      collision_strategy: CANCEL_NEW
-    schedules:
-    - cron: 0 */6 * * *
-      active: true
   # Remaining cohorts: clocks inactive until qualification and caller handoff.
   - name: pi-agent
     pull:

@@ -1,0 +1,169 @@
+namespace pilot
+
+@derive(std.Json)
+struct MapOptions { reuse_published_map: bool = false }
+
+fn pub_atlas_form() -> prefect.Form<MapOptions> {
+    prefect.Form { defaults:MapOptions {},fields:[] }
+}
+
+struct Publication {
+    tools: Tools
+    repo: str
+    site: str
+    history: str
+    analytics: str
+}
+
+struct MapVersion { atlas: str, summary: str }
+
+fn atlas_asset(name: str) -> Vec<u8> needs { http.Client } fails { prefect.Problem } {
+    let r = request_web(.Get,"https://pub-search.waow.tech/$name",.Null,"",30000,true,"pub-search-atlas/1.0")?
+    if r.status != 200 { fail prefect.problem("cannot read published $name") }
+    let _ = std.json.Value.parse_bytes(r.body) catch { _ => fail prefect.problem("invalid published $name") }
+    r.body
+}
+
+fn map_version() -> MapVersion needs { http.Client } fails { prefect.Problem } {
+    let meta = std.json.Value.parse_bytes(atlas_asset("atlas-summaries-lite.json")?) catch { _ => fail prefect.problem("bad map metadata") }
+    MapVersion { atlas:prefect.field(meta,"atlasGeneratedAt")?, summary:prefect.field(meta,"generatedAt")? }
+}
+
+fn Publication.restore(p: Publication) -> MapVersion
+    needs { http.Client,std.sys.Fs,std.sys.Process } fails { prefect.Problem } {
+    let version = map_version()?
+    // SQLite literal escaping. The two timestamps come from the public site.
+    let atlas = version.atlas.replace("'","''")
+    let summary = version.summary.replace("'","''")
+    let sql = "SELECT id FROM snapshots WHERE atlas_generated_at='$atlas' AND summary_generated_at='$summary' AND status='ready' ORDER BY archived_at DESC LIMIT 1"
+    let id = p.tools.run(p.repo,["sqlite3","-readonly",p.history.clone(),sql],30)?
+    if id.is_empty() { fail prefect.problem("archive has no matching production map") }
+    let _ = p.tools.run(p.repo,["uv","run","--no-project","python","scripts/atlas_history.py",p.history.clone(),"restore",id,p.site.clone()],120)?
+    for name in ["atlas-mini.json","atlas-avatar-cache.json","atlas-theme-cache.json","facts.json"] {
+        let data = atlas_asset(name)?
+        std.sys.Fs.write("${p.site}/$name",data) catch { _ => fail prefect.problem("cannot save $name") }
+    }
+    version
+}
+
+fn Publication.script(p: Publication, name: str) -> str
+    needs { prefect.Api,prefect.Report,std.sys.Process,std.sys.Clock,std.sys.Fs } fails { prefect.Problem } {
+    let extra: Vec<(str,str)> = [
+        ("PREFECT_LOCAL_STORAGE_PATH","${p.analytics}/storage"),
+        ("ANALYTICS_DB_PATH","${p.analytics}/analytics.duckdb"),
+        ("LLM_SPEND_LOG_PATH","${p.analytics}/llm-spend.jsonl"),
+        ("OMP_NUM_THREADS","1"),("OPENBLAS_NUM_THREADS","1"),("MKL_NUM_THREADS","1"),
+        ("VECLIB_MAXIMUM_THREADS","1"),("NUMBA_NUM_THREADS","1"),("MALLOC_ARENA_MAX","2"),
+        ("TURSO_URL",block_token("turso-url")?),("TURSO_TOKEN",block_token("turso-token")?),
+    ]
+    let args: Vec<str> = ["uv","run","--script","${p.repo}/scripts/$name"]
+    let map = "${p.site}/atlas.json.gz"
+    let output = "${p.site}/facts.json"
+    let timeout = 600u64
+    if name != "build-facts" {
+        extra.push(("TURBOPUFFER_API_KEY",block_token("tpuf-token")?))
+        if name == "build-atlas" {
+            extra.push(("ANTHROPIC_API_KEY",block_token("anthropic-api-key")?))
+            args.push("--output")
+            output = map.clone()
+        } else {
+            extra.push(("OPENAI_API_KEY",block_token("pub-search-atlas-openai-api-key")?))
+            timeout = 3600
+            output = "${p.site}/atlas-summaries.json.gz"
+        }
+        args.push(map)
+    }
+    p.tools.stream(p.repo,args,timeout,extra)?
+    let stat = std.sys.Fs.stat(output) catch { _ => fail prefect.problem("missing $output") }
+    prefect.log(.None,20,"$output: ${stat.len} bytes")?
+    output
+}
+
+fn Publication.archive(p: Publication) -> str needs { std.sys.Process } fails { prefect.Problem } {
+    p.tools.run(p.repo,["uv","run","--no-project","python","scripts/atlas_history.py",p.history.clone(),"save","${p.site}/atlas.json.gz"],120)?
+}
+
+fn Publication.assets(p: Publication) needs { std.sys.Fs } fails { prefect.Problem } {
+    std.sys.Fs.remove("${p.site}/atlas.json.gz") catch { _ => fail prefect.problem("cannot exclude canonical map") }
+    let files = std.sys.Fs.list(p.site) catch { _ => fail prefect.problem("cannot list Pages assets") }
+    for file in files {
+        if file.name.starts_with("atlas") && file.name.contains(".json") {
+            let stat = std.sys.Fs.stat("${p.site}/${file.name}") catch { _ => fail prefect.problem("cannot check asset") }
+            if stat.len > 26214400 { fail prefect.problem("${file.name} exceeds Pages limit at ${stat.len} bytes") }
+        }
+    }
+}
+
+fn Publication.upload(p: Publication) -> str needs { prefect.Api,prefect.Report,std.sys.Process,std.sys.Clock } fails { prefect.Problem } {
+    // HeavyPad already has the exact Node release. Reject an accidental fallback.
+    if p.tools.run(p.site,["node","--version"],10)? != "v22.22.2" { fail prefect.problem("Atlas requires Node 22.22.2") }
+    p.tools.stream(p.site,["npm","install","--no-audit","--no-fund"],240)?
+    p.tools.stream(p.site,["node","node_modules/.bin/workbox","generateSW","workbox-config.cjs"],120)?
+    let auth: Vec<(str,str)> = [("CLOUDFLARE_ACCOUNT_ID","3e9ba01cd687b3c4d29033908177072e"),("CLOUDFLARE_API_TOKEN",block_token("cloudflare-api-token")?)]
+    let log = p.tools.run(p.site,["node","node_modules/.bin/wrangler","pages","deploy",".","--project-name=leaflet-search","--branch=main","--commit-dirty=true"],180,auth)?
+    if !log.contains("Deployment complete") { fail prefect.problem("Wrangler did not confirm deployment") }
+    let url = ""
+    for line in log.lines() {
+        prefect.log(.None,20,line)?
+        if line.contains("https://") { url = "https://${line.split("https://")[1].split(" ")[0]}" }
+    }
+    url
+}
+
+fn Publication.publish(p: Publication, reuse: bool)
+    needs { prefect.Api,prefect.Report,std.sys.Process,std.sys.Clock,std.sys.Fs,std.sys.Random,http.Client } fails { prefect.Problem } {
+    let clone = prefect.Retry { delays:[10,20],jitter:true }
+    let source = clone.step("clone_repo",{ => try p.checkout() })?
+    let inputs = source.input("repo_dir")
+    if reuse {
+        let live = prefect.Retry {}.join(inputs,"restore_published_atlas",{ => try p.restore() })?.value
+        let side = prefect.Retry {}.join(inputs,"build_summaries",{ => try p.script("atlas_summaries.py") })?.value
+        let doc = prefect.parse(p.tools.run(p.site,["gzip","-dc",side],120)?)?
+        if txt(doc,"status") != "ready" || txt(doc,"evidenceWatermark").is_empty() || txt(doc,"atlasGeneratedAt") != live.atlas {
+            fail prefect.problem("refreshed summaries do not match the live map")
+        }
+        let now = map_version()?
+        if now.atlas != live.atlas || now.summary != live.summary { fail prefect.problem("live Atlas changed during refresh") }
+    } else {
+        let rebuild = prefect.Retry { delays:[30,60],jitter:true }
+        let _ = rebuild.join(inputs,"build_atlas",{ => try p.script("build-atlas") })?
+        if (try prefect.Retry {}.join(inputs,"build_summaries",{ => try p.script("atlas_summaries.py") })) is .Err {
+            prefect.log(.None,30,"Atlas summaries unavailable")?
+        }
+        if (try prefect.Retry { delays:[30] }.join(inputs,"build_facts",{ => try p.script("build-facts") })) is .Err {
+            prefect.log(.None,30,"Using committed facts.json")?
+        }
+    }
+    let archive = prefect.Retry { delays:[5,5] }
+    let saved = archive.join(inputs,"archive_atlas",{ => try p.archive() })?
+    prefect.log(.None,20,"Atlas snapshot ${saved.value} saved")?
+    p.assets()?
+    let pages = prefect.Retry { delays:[15,30],jitter:true }
+    let _ = pages.join(source.input("site_dir"),"deploy_to_pages",{ => try p.upload() })?
+}
+
+fn Publication.checkout(p: Publication) -> str needs { std.sys.Fs,std.sys.Process } fails { prefect.Problem } {
+    if std.sys.Fs.exists(p.repo) ?? false {
+        std.sys.Fs.remove_tree(p.repo) catch { _ => fail prefect.problem("cannot clear Atlas checkout") }
+    }
+    let _ = p.tools.run("/",["git","clone","--depth","1","https://github.com/zzstoatzz/pub-search.git",p.repo.clone()])?
+    p.repo.clone()
+}
+
+fn pub_atlas(options: MapOptions) -> prefect.Finish
+    needs { prefect.Settings,prefect.Api,prefect.Report,std.sys.Process,std.sys.Clock,std.sys.Fs,std.sys.Random,http.Client,std.tasks.Tasks } fails { prefect.Problem } {
+    let base = prefect.Settings.snapshot()
+    let home = base.get("HOME") ?? fail prefect.problem("missing home")
+    let tmp = base.get("TMPDIR") ?? "/tmp"
+    let tools = build_tools(base)?
+    let work = tools.run("/",["mktemp","-d","$tmp/atlas-XXXXXXXX"] )?
+    let repo = "$work/repo"
+    let analytics = "$home/prefect-analytics"
+    let p = Publication { tools,repo,site:"$repo/site",history:"$analytics/pub-search-atlas/history.sqlite3",analytics }
+    let result = with_timeout(std.time.seconds(7200)) {
+        try p.publish(options.reuse_published_map)
+    } catch { _ => .Err(prefect.Problem { cause:.TimedOut,message:"Atlas exceeded 7200 seconds" }) }
+    let _ = try std.sys.Fs.remove_tree(work)
+    let _ = result?
+    prefect.Finish {}
+}

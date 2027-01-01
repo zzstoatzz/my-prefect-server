@@ -137,7 +137,8 @@ def test_special_routes_isolated_and_overlap():
                     "pull_steps": [],
                 }
             )
-        assert current and not seen.intersection(current)
+        assert set(current) | set(native_routes(kind)) == set(SPECIAL[kind].values())
+        assert not seen.intersection(current)
         seen.update(current)
         for key, (d, route) in current.items():
             rows.append(
@@ -163,7 +164,7 @@ def test_special_routes_isolated_and_overlap():
         staged = overlapping(new, {k: r for k, (_, r) in current.items()}, rows, kind)
         assert staged.keys() == current.keys()
         assert "redacted" not in json.dumps(staged)
-        wrong = [r for r in rows if r["id"] != next(iter(current))]
+        wrong = [r for r in rows if r["id"] != next(iter(current or native_routes(kind)))]
         with pytest.raises(ValueError):
             check_live(current, wrong, kind)
         with pytest.raises(ValueError):
