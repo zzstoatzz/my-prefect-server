@@ -54,11 +54,37 @@ fn mcp_request(peer:Peer,token:str,version:str,method:http.Method,body:str,ms:u6
 fn end_session(peer:Peer,token:str,version:str) needs { http.Client } {
     if !token.is_empty() { let _=try mcp_request(peer,token,version,.Delete,"",3000) }
 }
+// Probe the sessionless protocol first, falling back to initialize only when
+// discovery cannot demonstrate a usable modern server.
+fn modern(peer:Peer,method:str,id:u64,cursor:str,ms:u64) -> std.json.Value needs { http.Client } fails { prefect.Problem } {
+    let h=plain_headers("Mcp-Method",method)
+    h=put(h,"MCP-Protocol-Version",.Str("2026-07-28"))?
+    h=put(h,"Content-Type",.Str("application/json"))?
+    h=put(h,"Accept",.Str("application/json, text/event-stream"))?
+    let meta=r#"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"fleet-health","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}"#
+    let params=if cursor.is_empty() { "{\"_meta\":$meta}" } else { "{\"_meta\":$meta,\"cursor\":${prefect.json(cursor)}}" }
+    let body="{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":${prefect.json(method)},\"params\":$params}"
+    let r=request_web(.Post,peer.url,h,body,ms,false)?
+    if r.status!=200 { fail prefect.problem("MCP discovery HTTP ${r.status}") }
+    rpc_result(r.text() catch { _ => fail prefect.problem("invalid MCP response") },id)?
+}
+fn compatible(result:std.json.Value) -> bool {
+    if val(result,"ttlMs").as_u64() is .None || txt(result,"cacheScope").is_empty() || txt(result,"resultType").is_empty() || !val(result,"capabilities").is_object() { return false }
+    let .Ok(versions)=(try items(val(result,"supportedVersions"))) else { return false }
+    for v in versions { if v.as_str()==.Some("2026-07-28") { return true } }
+    false
+}
 fn connect(peer:Peer,seconds:f64) -> Session needs { http.Client,std.sys.Clock } fails { prefect.Problem } {
     if seconds<0.001 { fail prefect.problem("connect timeout below one millisecond") }
     let start=epoch()
+    let probe=if seconds>10.0 { 10.0 } else { seconds }
+    if (try modern(peer,"server/discover",1,"",(probe*1000.0).to_u64())) is .Ok(result) && compatible(result) {
+        return Session {peer:peer.clone(),version:"2026-07-28",token:"",latency:epoch()-start}
+    }
+    let budget=seconds-(epoch()-start)
+    if budget<0.001 { fail prefect.problem("MCP discovery timeout") }
     let body=r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fleet-health","version":"1"}}}"#
-    let r=mcp_request(peer,"","",.Post,body,(seconds*1000.0).to_u64())?
+    let r=mcp_request(peer,"","",.Post,body,(budget*1000.0).to_u64())?
     let token=r.headers.get("mcp-session-id") ?? ""
     let version=""
     let ready=false
@@ -76,10 +102,14 @@ fn tools_for(s:Session) -> Finding needs { http.Client } fails { prefect.Problem
     let tools:Vec<str>=[]
     let cursor=""
     for page in 2..34u64 {
-        let params=if cursor.is_empty() { "{}" } else { "{\"cursor\":${prefect.json(cursor)}}" }
-        let body="{\"jsonrpc\":\"2.0\",\"id\":$page,\"method\":\"tools/list\",\"params\":$params}"
-        let r=mcp_request(s.peer,s.token,s.version,.Post,body,15000)?
-        let result=rpc_result(r.text() catch { _ => fail prefect.problem("invalid tool response") },page)?
+        let result=if s.version=="2026-07-28" {
+            modern(s.peer,"tools/list",page,cursor,15000)?
+        } else {
+            let params=if cursor.is_empty() { "{}" } else { "{\"cursor\":${prefect.json(cursor)}}" }
+            let body="{\"jsonrpc\":\"2.0\",\"id\":$page,\"method\":\"tools/list\",\"params\":$params}"
+            let r=mcp_request(s.peer,s.token,s.version,.Post,body,15000)?
+            rpc_result(r.text() catch { _ => fail prefect.problem("invalid tool response") },page)?
+        }
         for tool in items(val(result,"tools"))? {
             let name=prefect.field(tool,"name")?
             let route="${s.peer.name}:$name"
@@ -187,4 +217,12 @@ test "quiet failures, daily reminder, recovery and SSE request IDs" {
     let msg=r#"{"jsonrpc":"2.0","id":1,"result":{}}"#
     assert rpc_result("event: message\ndata: $msg\n\n",1)?.is_object()
     assert (try rpc_result(msg,2)) is .Err
+}
+
+test "sessionless discovery requires a supported version and complete metadata" {
+    let result=prefect.parse(r#"{"supportedVersions":["2026-07-28"],"ttlMs":0,"cacheScope":"private","capabilities":{},"resultType":"complete"}"#)?
+    assert compatible(result)
+    assert !compatible(put(result,"ttlMs",.Null)?)
+    assert !compatible(put(result,"supportedVersions",prefect.parse("[]")?)?)
+    assert !compatible(put(result,"capabilities",.Null)?)
 }

@@ -78,7 +78,7 @@ this contract on the unscheduled canary. That legacy route is disabled in the in
 * `status-page-bluesky` stays under the flow named `status-page`. The Atom
   reader accepts the reviewed Bluesky feed. Checkpoint and event identifiers
   match the previous deployment. Missing updates fail before checkpointing.
-* `mcp-fleet-health` initializes public Atlas peers in parallel. Successful
+* `mcp-fleet-health` probes public Atlas peers in parallel using sessionless discovery and falls back to initialize for older peers. Successful
   connections feed one discovery task. The default quiet list includes
   Atmosphere MCP. An explicit empty list reports every failure. Check the
   markdown artifact, negotiated versions and per-server tool counts.
