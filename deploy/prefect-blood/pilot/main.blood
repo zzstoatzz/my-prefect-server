@@ -33,7 +33,7 @@ fn start(args: Vec<str>, token: str) needs { std.sys.Host, prefect.Settings, pre
     }
     if args.len() == 1 && args[0] == "preview-ecosystem" {
         provide { prefect.Reporter("00000000-0000-4000-8000-000000000000", 1) } {
-            let _=watch_project(music_project(),true)?
+            let _=watch_project(music_project(),true,home,false)?
             prefect.Report.close()
         }
         return
@@ -71,6 +71,10 @@ pub fn main() -> u8 {
         if args.len() == 2 && args[0] == "schema" {
             let form = form_schema(args[1]) catch { e => { std.sys.Stdio.eprintln(e.message); return 1 } }
             prefect.output(form) catch { e => { std.sys.Stdio.eprintln(e.message); return 1 } }
+            return 0
+        }
+        if args.len()==2 && args[0]=="replay-ecosystem" {
+            replay_watch(std.sys.Env.var_non_empty("HOME") ?? return 1,args[1]) catch { e => { std.sys.Stdio.eprintln(e.message); return 1 } }
             return 0
         }
         let auth = prefect.secret() catch { e => { std.sys.Stdio.eprintln(e.message); return 1 } }

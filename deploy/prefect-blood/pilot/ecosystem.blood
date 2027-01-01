@@ -2,6 +2,7 @@ namespace pilot
 
 // Project settings are reviewed alongside the deployment. Remote text can
 // never supply an endpoint, notification body, or recipient.
+@derive(std.Json)
 struct WatchProject {
     site: str
     prefix: str
@@ -16,6 +17,7 @@ fn music_project() -> WatchProject {
 
 @derive(std.Json)
 struct Signal { project:str, link:str, reason:str, quiet:bool = false }
+@derive(std.Json)
 struct Reading { links: Vec<Signal>, count: str = "", candidates: Vec<str> = [] }
 
 fn relevance(p:WatchProject, raw:str) -> str {
@@ -169,9 +171,41 @@ fn deliver_signal(item:std.json.Value) -> str needs { prefect.Api,http.Client } 
     status
 }
 
-fn watch_project(p:WatchProject,preview:bool) -> prefect.Finish needs { prefect.Report,prefect.Api,http.Client,std.sys.Clock,std.sys.Random,std.sys.Stdio } fails { prefect.Problem } {
+service Sources {
+    fn checkpoint(key: str) -> str fails { prefect.Problem }
+    fn reading(p: WatchProject, source: str) -> Option<Reading> fails { prefect.Problem }
+}
+
+layer PublicSources(preview: bool): Sources needs { prefect.Report, prefect.Api, http.Client, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    fn checkpoint(key: str) -> str fails { prefect.Problem } { load_state(key)?.encode() }
+    fn reading(p: WatchProject, source: str) -> Option<Reading> fails { prefect.Problem } {
+        let result = try prefect.retry_task(source.replace("%20","-"),.None,[3],false,{ _ => try scan(p,source) })
+        if result is .Err(e) && preview { prefect.output(e.message)? }
+        let .Ok(done) = result else { return .None }
+        .Some(done.value)
+    }
+}
+
+layer NoSources: Sources {
+    fn checkpoint(key: str) -> str fails { prefect.Problem } { fail prefect.problem("unexpected live checkpoint") }
+    fn reading(p: WatchProject, source: str) -> Option<Reading> fails { prefect.Problem } { fail prefect.problem("unexpected live scan") }
+}
+
+@derive(std.Json)
+struct WatchPlan {
+    key: str
+    before: str
+    outbox: str
+    report: str
+    missing: Vec<str>
+    count: u64
+}
+
+fn decide(p: WatchProject, mut history: prefect.Replay) -> WatchPlan
+    needs { Sources, prefect.Journal } fails { prefect.Problem } {
     let key="ecosystem-${p.site.replace(".","-")}"
-    let state=load_state(key)?
+    let before = prefect.observe(mut history, "checkpoint", { => try Sources.checkpoint(key) })?
+    let state = prefect.parse(before)?
     let summary:Vec<str>=["# ${p.site} ecosystem",""]
     let failed:Vec<str>=[]
     let seen:Vec<str>=[]
@@ -186,14 +220,12 @@ fn watch_project(p:WatchProject,preview:bool) -> prefect.Finish needs { prefect.
     }
     for source in sources {
         let quiet=val(state,source).is_null()
-        let result=try prefect.retry_task(source.replace("%20","-"),.None,[3],false,{ _ => try scan(p,source) })
-        if result is .Err(e) && preview { prefect.output(e.message)? }
-        let .Ok(done)=result else {
+        let observation = prefect.observe(mut history,source,{ => try Sources.reading(p,source) })?
+        let .Some(reading) = observation else {
             failed.push(source.clone())
             summary.push("- $source unavailable")
             continue
         }
-        let reading=done.value
         for ns in reading.candidates {
             if (ns.starts_with(p.prefix) || relevance(p,"lexicon $ns")=="proposal") && !p.collections.contains(ns) && !tracked.contains(ns) && tracked.len()<8 {
                 summary.push("- New candidate collection $ns")
@@ -220,7 +252,17 @@ fn watch_project(p:WatchProject,preview:bool) -> prefect.Finish needs { prefect.
     }
     state=put(state,"discovered",prefect.parse(prefect.json(tracked))?)?
     let report=std.text.join(summary,"\n")
-    if preview { prefect.output(report)?; return prefect.Finish {} }
+    WatchPlan { key, before, outbox: state.encode(), report, missing: failed, count: seen.len() }
+}
+
+fn publish_watch(plan: WatchPlan, recovering: bool) -> str
+    needs { prefect.Report, prefect.Api, http.Client, std.sys.Clock, std.sys.Random } fails { prefect.Problem } {
+    let key = plan.key.clone()
+    let state = prefect.parse(plan.outbox)?
+    let report = plan.report.clone()
+    if recovering && !prefect.same_checkpoint(load_state(key)?,prefect.parse(plan.before)?) {
+        fail prefect.problem("newer project state, refusing stale publication")
+    }
     // Persist the outbox before any external effect. Phi deduplicates a lost
     // acknowledgement by project and canonical link. One receipt per tick.
     prefect.Api.set_json_variable(key,state)?
@@ -232,11 +274,61 @@ fn watch_project(p:WatchProject,preview:bool) -> prefect.Finish needs { prefect.
             let receipt=prefect.retry_task("private-report",.None,[5],false,{ _ => try deliver_signal(item) })?.value
             prefect.Api.set_json_variable(key,put(state,keys[i],.Bool(true))?)?
             prefect.log(.None,20,"Phi $receipt ${txt(item,"link")}")?
-            break
+            return receipt
         }
     }
-    let missing=std.text.join(failed,", ")
-    prefect.Finish {failed:!failed.is_empty(),message:if failed.is_empty() { "Checked ${seen.len()} distinct signals" } else { "Unavailable: $missing" }}
+    "no-signal"
+}
+
+fn contract(p: WatchProject) -> str {
+    "ecosystem-v1-${prefect.fingerprint(prefect.json(p))}"
+}
+
+fn watch(p: WatchProject, mut history: prefect.Replay, preview: bool)
+    -> prefect.Finish needs { prefect.Journal, prefect.Report, prefect.Api, http.Client, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    fails { prefect.Problem } {
+    let reused = history.history.frames.len()
+    let plan = provide { PublicSources(preview) } { decide(p,mut history)? }
+    if preview { prefect.output(plan.report)?; return prefect.Finish {} }
+    let receipt = prefect.publish_once(mut history,prefect.json(plan),{ => try publish_watch(plan,reused>0) })?
+    prefect.log(.None,20,"Ecosystem observations ${history.cursor}, reused $reused, publication $receipt")?
+    let missing = std.text.join(plan.missing,", ")
+    prefect.Finish { failed: !plan.missing.is_empty(), message: if plan.missing.is_empty() { "Checked ${plan.count} distinct signals" } else { "Unavailable: $missing" } }
+}
+
+fn watch_project(p: WatchProject, preview: bool, home: str, enabled: bool)
+    -> prefect.Finish needs { prefect.Report, prefect.Api, http.Client, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Fs, std.sys.Process }
+    fails { prefect.Problem } {
+    let id = prefect.checked(prefect.Report.flow_id())?
+    let version = contract(p)
+    let path = "$home/.local/state/prefect-home/eco-proof/$id.eco-history"
+    if preview || !enabled {
+        if !preview && (std.sys.Fs.exists(path) catch { _ => fail prefect.problem("cannot inspect previous history") }) {
+            fail prefect.problem("cannot bypass existing history")
+        }
+        let log = prefect.fresh(id,version)
+        provide { prefect.Transient } { return watch(p,mut log,preview)? }
+    }
+    // Expire only this experiment's UUID-named journals. A retry with
+    // missing history must fail closed, even after retention has elapsed.
+    let _ = run_command("/usr/bin/find",["$home/.local/state/prefect-home/eco-proof","-maxdepth","1","-type","f","-name","????????-????-????-????-????????????.eco-history","-mtime","+6","-delete"],5)?
+    let exists = std.sys.Fs.exists(path) catch { _ => fail prefect.problem("cannot inspect history") }
+    if !exists && prefect.Report.attempt()>1 { fail prefect.problem("missing history for retry") }
+    let log = if exists { prefect.load_replay(path,id,version)? } else { prefect.fresh(id,version) }
+    provide { prefect.LocalJournal(path) } { watch(p,mut log,false)? }
+}
+
+// This CLI path runs before credential lookup. Only the journal is read.
+fn replay_watch(home: str, run: str) needs { std.sys.Fs, std.sys.Stdio } fails { prefect.Problem } {
+    let id = prefect.checked(run)?
+    let p = music_project()
+    let log = prefect.load_replay("$home/.local/state/prefect-home/eco-proof/$id.eco-history",id,contract(p))?
+    let plan = provide { NoSources, prefect.ReadOnly } { decide(p,mut log)? }
+    prefect.verify_plan(log,prefect.json(plan))?
+    if log.history.intent.is_empty() { fail prefect.problem("no publication plan recorded") }
+    let status = if log.history.receipt.is_empty() { "unconfirmed" } else { "confirmed" }
+    prefect.output("Verified $id, ${log.cursor} observations, ${plan.count} signals, publication $status")?
+    prefect.output(plan.report)?
 }
 
 test "discourse proposals, integrations and replies share canonical private receipt identities" {
@@ -284,4 +376,34 @@ fn discover(text:str, prefix:str) -> Vec<str> {
 test "candidate collections exclude query parameters and duplicates" {
     let found=discover("fm.plyr.track?x=1 fm.plyr.track fm.plyr.playlist","fm.plyr.")
     assert found.len()==2 && found[0]=="fm.plyr.track" && found[1]=="fm.plyr.playlist"
+}
+
+layer FixtureSources: Sources {
+    fn checkpoint(key: str) -> str fails { prefect.Problem } { r#"{"replies":true}"# }
+    fn reading(p: WatchProject, source: str) -> Option<Reading> fails { prefect.Problem } {
+        if source == "github" { return .None }
+        let links: Vec<Signal> = []
+        if source == "replies" {
+            links.push(Signal { project: p.site.clone(), link: forum("1596","4")?, reason:"both" })
+        }
+        .Some(Reading { links })
+    }
+}
+
+test "offline ecosystem decisions match the live outbox, artifact and unavailable sources" {
+    let p = music_project()
+    let log = prefect.fresh("sample",contract(p))
+    let first = provide { FixtureSources, prefect.Transient } { decide(p,mut log)? }
+    assert first.count == 1 && first.missing.contains("github")
+    assert val(prefect.parse(first.outbox)?,event_id(forum("1596","4")?)).is_object()
+    let receipt = provide { prefect.Transient } {
+        prefect.publish_once(mut log,prefect.json(first),{ => .Ok("sent") })?
+    }
+    assert receipt == "sent"
+    log.cursor = 0
+    let replay = provide { NoSources, prefect.ReadOnly } { decide(p,mut log)? }
+    prefect.verify_plan(log,prefect.json(replay))?
+    assert replay.report == first.report && replay.outbox == first.outbox
+    let wrong = put(prefect.parse(first.outbox)?,"replies",.Bool(false))?
+    assert !prefect.same_checkpoint(wrong,prefect.parse(first.outbox)?)
 }

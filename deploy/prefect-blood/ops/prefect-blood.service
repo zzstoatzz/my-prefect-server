@@ -7,6 +7,9 @@ Type=simple
 EnvironmentFile=%h/.config/prefect-home/worker.env
 Environment=BLOOD_BIN=%h/.local/share/prefect-home/blood/current/worker
 Environment=BLOOD_POOL=blood-home
+Environment=BLOOD_ECO_REPLAY=1
+StateDirectory=prefect-home/eco-proof
+StateDirectoryMode=0700
 Environment=BLOOD_PROCESS_ROUTES=%h/.local/share/prefect-home/blood/current/routes.json
 Environment=BLOOD_API_PORT=14200
 Environment=BLOOD_WORKER_NAME=blood-heavypad

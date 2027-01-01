@@ -120,6 +120,7 @@ priv fn cache_rows(mut rows: Vec<str>, root: str, scan: bool, timeout: u64)
 }
 
 struct HostInputs {
+    eco_replay: bool
     home: str
     hostname: Option<str>
     cgroup: Option<str>
@@ -128,6 +129,7 @@ struct HostInputs {
 
 fn host_inputs(home: str) -> HostInputs needs { std.sys.Env } {
     HostInputs {
+        eco_replay: std.sys.Env.var_non_empty("BLOOD_ECO_REPLAY")==.Some("1"),
         home: home.clone(),
         hostname: (try std.sys.Env.hostname()).ok(),
         cgroup: std.sys.Env.var_non_empty("PREFECT_OBSERVED_CGROUP"),

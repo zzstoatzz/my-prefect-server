@@ -42,7 +42,7 @@ fn workflow(name: str, params: std.json.Value, host: HostInputs) -> prefect.Fini
         "status-page-bluesky" => publish_changes(name,status_watch(status_options(params)?)?)?,
         "spindle-ci-watch" => { let _=prefect.bind(fleet_form(),params)?; publish_changes(name,spindle_watch()?)? }
         "diagnostics" => diagnostics(host, prefect.bind(diagnostics_form(), params)?, false)?,
-        "ecosystem-watch" => { let _ = prefect.bind(fleet_form(), params)?; watch_project(music_project(),false)? }
+        "ecosystem-watch" => { let _ = prefect.bind(fleet_form(), params)?; watch_project(music_project(),false,host.home,host.eco_replay)? }
         "fleet-health" => { let _ = prefect.bind(fleet_form(), params)?; fleet_health()? }
         "archive-key-watch" => publish_changes(name,archive_watch(archive_keys(params)?)?)?,
         "relay-health" => { let _ = prefect.bind(fleet_form(), params)?; publish_changes(name,relay_watch()?)? }
