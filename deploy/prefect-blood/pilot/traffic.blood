@@ -1,0 +1,264 @@
+namespace pilot
+
+// The Logfire service caps results at 10,000 rows. Aggregate normalized
+// routes in SQL so individual image names cannot truncate the totals.
+priv const TRAFFIC_SQL: str = r#"
+WITH hits AS (
+  SELECT
+    date_trunc('hour', start_timestamp) AS hour,
+    CASE
+      WHEN kind = 'span' THEN attributes->>'url.path'
+      ELSE regexp_match(message, '"[A-Z]+ ([^ ?"]+)[^"]*" [0-9]{3} ')[1]
+    END AS raw_path,
+    CASE
+      WHEN kind = 'span' THEN (attributes->>'http.response.status_code')::int
+      ELSE regexp_match(message, '"[A-Z]+ [^"]*" ([0-9]{3}) ')[1]::int
+    END AS status,
+    CASE
+      WHEN kind = 'span' THEN coalesce(attributes->>'client', 'unknown')
+      ELSE 'unknown'
+    END AS client
+  FROM records
+  WHERE (kind = 'span' AND service_name = 'find-bufo' AND span_name LIKE 'HTTP %')
+     OR (kind = 'log' AND service_name = 'unknown_service'
+         AND (span_name LIKE '%"GET %' OR span_name LIKE '%"POST %'
+              OR span_name LIKE '%"HEAD %' OR span_name LIKE '%"OPTIONS %'))
+)
+SELECT
+  hour,
+  CASE
+    WHEN raw_path IN ('/', '/api/health', '/api/search', '/api/similar', '/api/bufo-of-the-month', '/api/image', '/bufo-of-the-month') THEN raw_path
+    WHEN raw_path LIKE '/e/%' THEN '/e/{name}'
+    WHEN raw_path LIKE '/static/%' THEN '/static/{file}'
+    ELSE 'unmatched'
+  END AS path,
+  status / 100 * 100 AS status,
+  client,
+  count(*) AS requests
+FROM hits
+GROUP BY 1, 2, 3, 4
+ORDER BY 1
+"#
+priv const TRAFFIC_COLLECTION: str = "com.find-bufo.traffic"
+
+@derive(std.Json)
+struct TrafficConfig { dry_run: bool = true, days_back: u64 = 2 }
+
+fn traffic_model() -> prefect.OptionalModel<TrafficConfig> {
+    prefect.OptionalModel { key:"config", name:"TrafficConfig", form:prefect.Form {
+        defaults:TrafficConfig {}, fields:[
+            prefect.Field { name:"dry_run", title:"Dry Run", kind:.Boolean, description:"print the day records instead of writing them to PDS" },
+            prefect.Field { name:"days_back", title:"Days Back", kind:.Integer(14), description:"trailing window to re-roll, in days (logfire caps a query at 14)" },
+        ]
+    } }
+}
+
+fn normalized_route(path:str) -> str {
+    if path.starts_with("/e/") { return "/e/{name}" }
+    if path.starts_with("/static/") { return "/static/{file}" }
+    match path {
+        "/" | "/api/health" | "/api/search" | "/api/similar" | "/api/bufo-of-the-month" | "/api/image" | "/bufo-of-the-month" => path.clone(),
+        _ => "unmatched",
+    }
+}
+
+struct Counts { names: Vec<str> = [], numbers: Map<str,u64> }
+fn empty_counts() -> Counts { Counts { numbers: Map.new<str,u64>() } }
+fn Counts.total(c: Counts, name:str) -> u64 { c.numbers.lookup(name) ?? 0 }
+fn Counts.add(mut c: Counts, name:str, n:u64) {
+    if c.numbers.lookup(name) is .None { c.names.push(name.clone()) }
+    let count = c.total(name)+n
+    c.numbers.insert(name.clone(),count)
+}
+fn Counts.fields(c:Counts, alphabetical:bool) -> std.json.Value fails { prefect.Problem } {
+    let names = c.names.clone()
+    if alphabetical { names.sort() }
+    else {
+        names.sort_by(|a:str,b:str| -> std.Ordering {
+            let x=c.total(a)
+            let y=c.total(b)
+            if x==y { return .Equal }
+            if x>y { return .Less }
+            .Greater
+        })
+    }
+    let result = std.json.object()
+    for key in names { result.push(key,prefect.parse("${c.total(key)}")?) }
+    result.finish()
+}
+
+struct TrafficDay {
+    day: str
+    hours: Vec<u64>
+    total: u64 = 0
+    routes: Counts
+    statuses: Counts
+    clients: Counts
+}
+
+fn empty_day(date:str) -> TrafficDay {
+    let hours:Vec<u64> = []
+    for _ in 0..24 { hours.push(0) }
+    TrafficDay { day:date.clone(),hours,routes:empty_counts(),statuses:empty_counts(),clients:empty_counts() }
+}
+
+fn TrafficDay.record(d:TrafficDay, at:str) -> std.json.Value fails { prefect.Problem } {
+    let obj=std.json.object()
+    obj.push(r#"$type"#,.Str(TRAFFIC_COLLECTION))
+    obj.push("day",.Str(d.day.clone()))
+    obj.push("total",prefect.parse("${d.total}")?)
+    obj.push("hours",prefect.parse(prefect.json(d.hours))?)
+    obj.push("byRoute",d.routes.fields(false)?)
+    obj.push("byStatus",d.statuses.fields(true)?)
+    obj.push("byClient",d.clients.fields(false)?)
+    obj.push("generatedAt",.Str(at.clone()))
+    obj.finish()
+}
+
+fn traffic_count(value:std.json.Value) -> u64 fails { prefect.Problem } {
+    if value.as_u64() is .Some(n) { return n }
+    std.num.parse_u64(value.as_str() ?? "") ?? fail prefect.problem("invalid count in Logfire response")
+}
+
+fn traffic_days(body:std.json.Value) -> Vec<TrafficDay> fails { prefect.Problem } {
+    let data=prefect.member(body,"data")?
+    if !data.is_array() || data.len()>=10000 { fail prefect.problem("invalid or truncated Logfire result, narrow days_back") }
+    let days:Vec<TrafficDay>=[]
+    let indexes=Map.new<str,u64>()
+    for i in 0..data.len() {
+        let row=data.at(i) catch { _ => fail prefect.problem("missing traffic row") }
+        let parts=iso(stamp(prefect.field(row,"hour")?)?).split("T")
+        let date=parts[0]
+        let hour=std.num.parse_u64(parts[1].split(":")[0]) ?? fail prefect.problem("missing hour")
+        if hour>=24 { fail prefect.problem("invalid hour") }
+        let index=indexes.lookup(date) ?? days.len()
+        if index==days.len() {
+            indexes.insert(date.clone(),index)
+            days.push(empty_day(date))
+        }
+        let n=traffic_count(val(row,"requests"))?
+        let status=val(row,"status")
+        let bucket=if status.is_null() { "unknown" } else { "${traffic_count(status)?/100}xx" }
+        let client=txt(row,"client")
+        days[index].total+=n
+        days[index].hours[hour]+=n
+        days[index].routes.add(normalized_route(txt(row,"path")),n)
+        days[index].statuses.add(bucket,n)
+        days[index].clients.add(if client.is_empty() { "unknown" } else { client.clone() },n)
+    }
+    days.sort_by(|a:TrafficDay,b:TrafficDay| -> std.Ordering {
+        std.slice.cmp(std.bytes.of_str(a.day),std.bytes.of_str(b.day))
+    })
+    days
+}
+
+test "traffic keeps UTC buckets across offsets and counts unmatched requests" {
+    let data=prefect.parse(r#"{"data":[{"hour":"2026-09-01T00:00:00Z","requests":2,"status":503,"path":"/api/search","client":"bot"},{"hour":"2026-09-01T01:00:00+02:00","requests":"7","status":200,"path":"/e/example.png"},{"hour":"2026-09-01T00:00:00Z","requests":4}]}"#)?
+    let days=traffic_days(data)?
+    assert days.len()==2 && days[0].day=="2026-08-31" && days[0].hours[23]==7
+    assert days[0].routes.total("/e/{name}")==7
+    assert days[1].total==6 && days[1].statuses.total("5xx")==2 && days[1].routes.total("unmatched")==4
+    let record=days[1].record("2026-09-01T00:30:00Z")?
+    assert num(val(record,"byClient"),"unknown")? == 4.0
+}
+
+fn query_traffic(since:str, until:str) -> Vec<TrafficDay>
+    needs { prefect.Api, prefect.Settings, http.Client, prefect.Report, std.sys.Clock } fails { prefect.Problem } {
+    let token = prefect.Settings.var_non_empty("LOGFIRE_READ_TOKEN") ?? block_token("logfire-read-token")?
+    let auth = plain_headers("Authorization","Bearer $token")
+    let accept = put(auth,"Accept",.Str("application/json"))?
+    let headers = put(accept,"Content-Type",.Str("application/json"))?
+    let body=std.json.object()
+    body.push("sql",.Str(TRAFFIC_SQL))
+    body.push("min_timestamp",.Str(since.clone()))
+    body.push("max_timestamp",.Str(until.clone()))
+    body.push("limit",prefect.parse("10000")?)
+    let r=request_web(.Post,"https://logfire-us.pydantic.dev/v2/query",headers,body.finish().encode(),60000,false)?
+    if r.status < 200 || r.status >= 300 { fail prefect.problem("Logfire returned ${r.status}") }
+    let result=prefect.parse(std.text.from_utf8(r.body) ?? "")?
+    let rows=val(result,"data").len()
+    prefect.log(.None,20,"logfire: $rows (hour, route, status) rows since $since")?
+    traffic_days(result)?
+}
+
+fn traffic_table(days:Vec<TrafficDay>,span:str) needs { prefect.Api,prefect.Report } fails { prefect.Problem } {
+    let rows:Vec<std.json.Value>=[]
+    for d in days {
+        let row=std.json.object()
+        row.push("day",.Str(d.day.clone()))
+        row.push("requests",prefect.parse("${d.total}")?)
+        row.push("search",prefect.parse(prefect.json(d.routes.total("/api/search")))?)
+        row.push("images (/e/)",prefect.parse(prefect.json(d.routes.total("/e/{name}")))?)
+        row.push("5xx",prefect.parse(prefect.json(d.statuses.total("5xx")))?)
+        rows.push(row.finish())
+    }
+    let table=std.json.object()
+    table.push("flow_run_id",.Str(prefect.Report.flow_id()))
+    table.push("type",.Str("table"))
+    table.push("key",.Str("bufo-traffic"))
+    table.push("description",.Str("find-bufo.com requests per day, $span"))
+    table.push("data",.Str(prefect.json(rows)))
+    let _=prefect.Api.post("/artifacts/",table.finish().encode())?
+}
+
+fn write_traffic(days:Vec<TrafficDay>,at:str,span:str) -> Vec<str>
+    needs { prefect.Api, prefect.Report, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks } fails { prefect.Problem } {
+    let creds=operator_credentials()?
+    let uris:Vec<str>=[]
+    provide { http.ClientFetch(http.ClientFetchConfig {}) } {
+        let session=operator_session(creds)?
+        for d in days { uris.push(session.upsert(TRAFFIC_COLLECTION,d.day,d.record(at)?)?) }
+    }
+    prefect.log(.None,20,"wrote ${uris.len()} day record(s): $span")?
+    uris
+}
+
+fn traffic(config:TrafficConfig,at:str) -> Vec<str>
+    needs { prefect.Api, prefect.Settings, prefect.Report, http.Client, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks } fails { prefect.Problem } {
+    let midnight=stamp(at)?.to_u64()/86400*86400
+    let since=iso((midnight-config.days_back*86400).to_f64()).replace("Z","+00:00")
+    let until=at.replace("Z","+00:00")
+    let start=since.split("T")[0]
+    let end=until.split("T")[0]
+    prefect.log(.None,20,"rolling find-bufo.com traffic $start .. $end")?
+    let days=network_retry().step("query_logfire",{ => try query_traffic(since,until) })?.value
+    if days.is_empty() {
+        prefect.log(.None,20,"no requests in window — nothing to write")?
+        return []
+    }
+    let span="${days[0].day} .. ${days[days.len()-1].day}"
+    traffic_table(days,span)?
+    if !config.dry_run {
+        return network_retry().step("write_days",{ => try write_traffic(days,at,span) })?.value
+    }
+    let keys:Vec<str>=[]
+    for d in days {
+        prefect.log(.None,20,d.record(at)?.encode())?
+        keys.push(d.day.clone())
+    }
+    keys
+}
+
+fn traffic_flow(config:TrafficConfig) -> prefect.Finish
+    needs { prefect.Api, prefect.Settings, prefect.Report, http.Client, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks } fails { prefect.Problem } {
+    let result=with_timeout(std.time.seconds(600)) { try traffic(config,prefect.now()) } catch { _ =>
+        fail prefect.Problem { cause:.TimedOut, message:"Flow run exceeded timeout of 600 seconds" }
+    }
+    let _=result?
+    prefect.Finish {}
+}
+
+test "a truncated query must not be published as a complete day" {
+    let data:Vec<u64>=[]
+    for _ in 0..10000 { data.push(0) }
+    let payload=put(prefect.parse("{}")?,"data",prefect.parse(prefect.json(data))?)?
+    assert (try traffic_days(payload)) is .Err(e) && e.message.contains("truncated")
+}
+
+test "traffic config has safe defaults and rejects out-of-range windows" {
+    let model=traffic_model()
+    let defaults=model.resolve(prefect.parse(r#"{"config":null}"#)?)?
+    assert defaults.dry_run && defaults.days_back==2
+    assert (try model.resolve(prefect.parse(r#"{"config":{"days_back":15}}"#)?)) is .Err
+    assert (try model.resolve(prefect.parse(r#"{"config":{"days_back":0}}"#)?)) is .Err
+}

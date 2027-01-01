@@ -1,0 +1,66 @@
+namespace pilot
+
+fn account_pds(doc: std.json.Value, did: str) -> str fails { prefect.Problem } {
+    if txt(doc,"id") != did { fail prefect.problem("wrong DID document") }
+    for service in items(val(doc,"service"))? {
+        let id = txt(service,"id")
+        if (id=="#atproto_pds" || id=="$did#atproto_pds") && txt(service,"type")=="AtprotoPersonalDataServer" {
+            let base = prefect.field(service,"serviceEndpoint")?
+            if base.starts_with("https://") && !base.contains("?") && !base.contains("#") && !base.contains("@") {
+                return base
+            }
+        }
+    }
+    fail prefect.problem("missing secure PDS endpoint")
+}
+
+struct PdsSession { did:str, base:str, auth:std.json.Value }
+
+fn pds_login(did: str, identifier: str, password: str) -> PdsSession needs { http.Client } fails { prefect.Problem } {
+    let doc = read_json("https://plc.directory/$did")?
+    let base = account_pds(doc,did)?
+    if identifier != did {
+        let aliases = items(val(doc,"alsoKnownAs"))?
+        if !aliases.contains(.Str("at://$identifier")) { fail prefect.problem("operator handle no longer bound to DID") }
+    }
+    let credentials = std.json.object()
+    credentials.push("identifier",.Str(identifier.clone()))
+    credentials.push("password",.Str(password.clone()))
+    let headers = plain_headers("Content-Type","application/json")
+    let login = request_web(.Post,"$base/xrpc/com.atproto.server.createSession",headers,credentials.finish().encode(),15000,false)?
+    if login.status < 200 || login.status >= 300 { fail prefect.problem("PDS login returned ${login.status}") }
+    let session = prefect.parse(std.text.from_utf8(login.body) ?? "")?
+    if txt(session,"did") != did { fail prefect.problem("unexpected PDS account") }
+    let jwt = prefect.field(session,"accessJwt")?
+    let auth = put(headers,"Authorization",.Str("Bearer $jwt"))?
+    PdsSession { did:did.clone(),base,auth }
+}
+
+fn PdsSession.upsert(session:PdsSession, collection:str, key:str, value:std.json.Value) -> str needs { http.Client } fails { prefect.Problem } {
+    let base = session.base
+    let auth = session.auth
+    let body = std.json.object()
+    body.push("repo",.Str(session.did.clone()))
+    body.push("collection",.Str(collection.clone()))
+    body.push("rkey",.Str(key.clone()))
+    body.push("record",value.clone())
+    let saved = request_web(.Post,"$base/xrpc/com.atproto.repo.putRecord",auth,body.finish().encode(),20000,false)?
+    if saved.status < 200 || saved.status >= 300 { fail prefect.problem("PDS putRecord returned ${saved.status}") }
+    let response = prefect.parse(std.text.from_utf8(saved.body) ?? "")?
+    prefect.field(response,"uri")?
+}
+
+fn operator_credentials() -> std.json.Value needs { prefect.Api } fails { prefect.Problem } {
+    let doc=prefect.Api.get("/block_types/slug/secret/block_documents/name/operator-atproto-creds?include_secrets=true")?
+    let creds=prefect.member(val(doc,"data"),"value")?
+    if creds.is_object() && creds.get_view("value") is .Some { creds=val(creds,"value") }
+    if creds.as_str() is .Some(raw) { creds=prefect.parse(raw)? }
+    if !creds.is_object() { fail prefect.problem("invalid operator credentials") }
+    creds
+}
+
+fn operator_session(creds:std.json.Value) -> PdsSession needs { http.Client } fails { prefect.Problem } {
+    let handle=prefect.field(creds,"handle")?
+    if handle!="zzstoatzz.io" { fail prefect.problem("unexpected operator account") }
+    pds_login("did:plc:xbtmt2zjwlrfegqvch7fboei",handle,prefect.field(creds,"password")?)?
+}

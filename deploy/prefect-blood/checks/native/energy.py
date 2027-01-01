@@ -70,7 +70,7 @@ jetstream_data_dir_free_bytes 2e12
             assert self.path == "/xrpc/com.atproto.repo.putRecord"
             assert self.headers["Authorization"] == "Bearer local-jwt"
             writes.append(body)
-            self.reply({}, 403 if mode == "reject" else 200)
+            self.reply({"uri": "at://test"}, 403 if mode == "reject" else 200)
 
 
 name = "energy-report"

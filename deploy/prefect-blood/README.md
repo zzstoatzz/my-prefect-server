@@ -14,6 +14,8 @@ To test without running admission, build the worker below and run `bash checks/n
 
 [Energy reporting](pilot/energy.blood) reads the same checkpoint and upserts the same closed-hour record as the Python flow. The DID and file path are pinned to the account and checkpoint on HeavyPad. An early reading retains the prior sample. A rejected write leaves the checkpoint unchanged so a retry targets the same record key. These estimates model the Stream service’s energy consumption.
 
+[Bufo traffic](pilot/traffic.blood) rolls up UTC days from Logfire and publishes the table artifact before writing records. An omitted or null config defaults to a dry run. The deployment explicitly enables publication. A response at the 10,000-row limit fails before any writes. Retries reuse the same UTC day keys and generation timestamp. The [PDS session](pilot/pds.blood) checks the operator identity and keeps the energy and traffic credentials separate.
+
 ## check a build
 
 On HeavyPad, use Blood 0.0.19 with Clang and LLD. The package manifest pins a Knotless commit and the lockfile verifies its contents.
