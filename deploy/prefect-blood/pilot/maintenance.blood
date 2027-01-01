@@ -1,0 +1,89 @@
+namespace pilot
+
+priv const WRITER: str = "analytics-duckdb-writer"
+
+// This bounded job has a 900s flow deadline and a 930s process-group
+// watchdog. Leave 30s beyond both before the lease can expire.
+fn writer_grant() -> str needs { prefect.Api,std.sys.Clock } fails { prefect.Problem } {
+    let body = r#"{"names":["analytics-duckdb-writer"],"slots":1,"mode":"concurrency","lease_duration":960}"#
+    loop {
+        let reply = prefect.Api.post("/v2/concurrency_limits/increment-with-lease",body) catch { e => {
+            if e.cause is .Http(status) && status == 423 {
+                std.sys.Clock.sleep(std.time.seconds(2))
+                continue
+            }
+            fail e
+        } }
+        let id = prefect.checked(prefect.field(reply,"lease_id")?)?
+        let limits = items(val(reply,"limits"))?
+        if limits.len() != 1 || txt(limits[0],"name") != WRITER || val(limits[0],"limit").as_u64() != .Some(1) {
+            release_grant(id)?
+            fail prefect.problem("missing single-writer limit")
+        }
+        return id
+    }
+}
+
+// Read back one exact lease. A full page cannot prove absence.
+fn live_lease(id: str) -> Option<std.json.Value> needs { prefect.Api } fails { prefect.Problem } {
+    let leases = items(prefect.Api.post("/v2/concurrency_limits/leases/filter",r#"{"limit":200}"#)?)?
+    for row in leases {
+        if prefect.field(row,"id")? == id { return .Some(row.clone()) }
+    }
+    if leases.len() >= 200 { fail prefect.problem("incomplete lease list") }
+    .None
+}
+
+fn release_grant(id: str) needs { prefect.Api } fails { prefect.Problem } {
+    // Zig may commit the decrement and send a malformed empty 204.
+    // Slot count alone is ambiguous if the next writer has already started.
+    let _ = prefect.Api.post("/v2/concurrency_limits/decrement-with-lease","{\"lease_id\":\"$id\"}") catch { e => {
+        if !(e.cause is .Transport) || live_lease(id)? is .Some(_) { fail e }
+        .Null
+    } }
+}
+
+fn rewrite_database(database: str, id: str) -> std.json.Value
+    needs { prefect.Api,prefect.Settings,std.sys.Process,std.sys.Fs } fails { prefect.Problem } {
+    let child = open_adapter("compact",["duckdb==2.0.1"],true)?
+    provide { LocalAdapter(move child) } {
+        let ready = Adapter.call("{\"database\":${prefect.json(database)}}")?
+        if ready.as_str() != .Some("ready") { fail prefect.problem("unexpected database handshake") }
+        let limit = prefect.Api.get("/v2/concurrency_limits/$WRITER")?
+        if !flag(limit,"active") || val(limit,"active_slots").as_u64() != .Some(1) || val(limit,"limit").as_u64() != .Some(1) {
+            fail prefect.problem("writer limit is not active")
+        }
+        let grant = live_lease(id)? ?? fail prefect.problem("writer lease lost")
+        let resources = items(val(grant,"resource_ids"))?
+        if resources.len() != 1 || resources[0].as_str() != .Some(prefect.field(limit,"id")?) || val(grant,"slots").as_u64() != .Some(1) {
+            fail prefect.problem("lease does not cover the analytics writer")
+        }
+        Adapter.call("{\"lease_id\":\"$id\",\"name\":\"$WRITER\"}")?
+    }
+}
+
+fn compact_and_report() -> prefect.Finish
+    needs { prefect.Api,prefect.Settings,prefect.Report,std.sys.Process,std.sys.Fs,std.sys.Clock } fails { prefect.Problem } {
+    let database = "/home/stoat/prefect-analytics/analytics.duckdb"
+    let id = writer_grant()?
+    let outcome = try rewrite_database(database,id)
+    release_grant(id)?
+    let row = outcome?
+    let before = one(num(row,"bytes_before")?/1048576.0)
+    let after = one(num(row,"bytes_after")?/1048576.0)
+    let tables = whole(num(row,"tables")?)
+    let rows = whole(num(row,"rows")?)
+    prefect.log(.None,20,"compacted $database: $before MiB -> $after MiB, $tables tables, $rows rows")?
+    let data = prefect.json("[${row.encode()}]")
+    let run = prefect.Report.flow_id()
+    let _ = prefect.Api.post("/artifacts/","{\"key\":\"analytics-compaction\",\"type\":\"table\",\"flow_run_id\":\"$run\",\"data\":$data,\"description\":\"analytics.duckdb size before and after the nightly rewrite\"}")?
+    prefect.Finish {}
+}
+
+fn maintenance() -> prefect.Finish
+    needs { prefect.Api,prefect.Settings,prefect.Report,std.sys.Process,std.sys.Fs,std.sys.Clock,std.tasks.Tasks } fails { prefect.Problem } {
+    let result = with_timeout(std.time.seconds(900)) { try compact_and_report() } catch { _ =>
+        fail prefect.Problem { cause: .TimedOut, message: "Flow run exceeded timeout of 900 seconds" }
+    }
+    result?
+}

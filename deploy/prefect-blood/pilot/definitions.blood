@@ -56,6 +56,7 @@ fn workflow(name: str, params: std.json.Value, host: HostInputs) -> prefect.Fini
         "pub-search-snapshot" => snapshot(prefect.bind(snapshot_form(),params)?)?,
         "stream-admission" => { let _ = stream_admission(prefect.bind(admission_form(),params)?)?; prefect.Finish {} }
         "bisk-snapshot" => { let _ = prefect.bind(fleet_form(),params)?; bisk_flow()? }
+        "analytics-maintenance" => { let _ = prefect.bind(fleet_form(),params)?; maintenance()? }
         "transform" => { let _ = prefect.bind(fleet_form(),params)?; transform()? }
         "mcp-atlas" => { let _ = prefect.bind(fleet_form(), params)?; crawl_atlas()? }
         "watch-tangled-pulls" => {
@@ -99,7 +100,7 @@ fn form_schema(name: str) -> str fails { prefect.Problem } {
         "pub-search-atlas" => prefect.schema(pub_atlas_form())?,
         "pub-search-snapshot" => prefect.schema(snapshot_form())?,
         "stream-admission" => prefect.schema(admission_form())?,
-        "bisk-snapshot" | "transform" | "mcp-atlas" | "watch-tangled-pulls" | "canary" | "spindle-ci-watch" | "ecosystem-watch" | "watch-stream" | "relay-health" | "fleet-health" => prefect.schema(fleet_form())?,
+        "analytics-maintenance" | "bisk-snapshot" | "transform" | "mcp-atlas" | "watch-tangled-pulls" | "canary" | "spindle-ci-watch" | "ecosystem-watch" | "watch-stream" | "relay-health" | "fleet-health" => prefect.schema(fleet_form())?,
         "diagnostics" => prefect.schema(diagnostics_form())?,
         "backup-freshness" => prefect.schema(backup_form())?,
         _ => fail prefect.problem("unknown workflow"),

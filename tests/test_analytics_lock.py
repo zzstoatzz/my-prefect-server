@@ -46,3 +46,26 @@ def test_db_write_helpers_hold_the_slot(monkeypatch, tmp_path):
     con = duckdb.connect(db_path, read_only=True)
     assert con.execute("SELECT count(*) FROM raw_liked_posts").fetchone()[0] == 1
     con.close()
+
+
+def test_native_writer_requires_explicit_grant(monkeypatch):
+    from io import StringIO
+
+    import pytest
+
+    monkeypatch.delenv("PREFECT_API_URL", raising=False)
+    lease = "fea89672-3287-4c6e-9878-2db94118aa75"
+    for bad in [
+        "",
+        "{}",
+        '{"name":"other","lease_id":"' + lease + '"}',
+        '{"name":"analytics-duckdb-writer","lease_id":"bad"}',
+    ]:
+        with (
+            pytest.raises((KeyError, ValueError, RuntimeError)),
+            analytics_write_slot(grant=StringIO(bad)),
+        ):
+            pytest.fail("entered without the writer lease")
+    good = '{"name":"analytics-duckdb-writer","lease_id":"' + lease + '"}'
+    with analytics_write_slot(grant=StringIO(good)):
+        pass

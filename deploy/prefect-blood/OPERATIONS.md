@@ -9,7 +9,7 @@ to the current task. The compiled worker also supplies the CLI.
 * `worker schema NAME` works offline for all native flows.
 * `worker plan VERSION POLICY_JSON` resolves an existing HeavyPad deployment
   and prints its proposed registration. `worker register VERSION POLICY_JSON`
-  upserts that deployment by name and flow ID. Both refuse paused deployments. Registration requires the blood-home pool. These commands target the local Zig API on HeavyPad.
+  upserts that deployment by name and flow ID. A paused deployment requires a matching explicit pause in the manifest. The CLI validates pool ownership. These commands target the local Zig API on HeavyPad.
 * The trusted host passes each blood_deployments policy from prefect.heavypad.yaml
   through scripts/register_blood.py after green CI. This bridge checks the installed
   source pin and translates YAML to JSON. It imports no flow or Prefect SDK.
@@ -182,3 +182,20 @@ group for cancellation.
 Use `checks/native/run.sh` for replay checks. It builds a disposable worker
 with loopback providers and separate storage. Keep the production schedule
 as the only source of live publications.
+
+## Analytics maintenance
+
+The Blood flow owns the writer lease, deadline, logging and table artifact.
+The isolated adapter loads the same DuckDB rewrite and lock helpers as the other
+writers. Install from the full checkout so both modules ship with the worker.
+Check the worker account can run
+`uv run --offline --no-project --with duckdb==2.0.1 python -I -c 'import duckdb'`.
+The adapter receives a database path and a lease grant over stdin, with no API credentials.
+The flow verifies an active single-slot limit and its own resource ID before granting access.
+
+The lease covers the 900-second flow deadline and 930-second process watchdog.
+An unclean stop can leave the slot occupied for up to 960 seconds. Let the server
+expire it. A failed release response triggers a lookup by lease ID. If the release
+cannot be confirmed, inspect the slot and database before retrying. A rewrite
+can have succeeded even if its artifact failed. Exercise this flow only through
+the scratch database in checks/native/run.sh or its regular nightly schedule.

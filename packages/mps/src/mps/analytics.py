@@ -6,8 +6,6 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from mps.spend import RAW_LLM_SPEND_SCHEMA
-
 # Tables hub serves. Anything not on this list is dropped from hub.duckdb so
 # the file stays small (hub mmaps everything in it). Keep this in sync with
 # web/src/lib/server/{loaders,discovery}.ts.
@@ -86,6 +84,8 @@ def import_spend_log(log_path: Path, analytics_db: Path) -> int:
     log put all of it on disk again each hour.
     """
     import duckdb
+
+    from mps.spend import RAW_LLM_SPEND_SCHEMA
 
     logger = logging.getLogger(__name__)
     con = duckdb.connect(str(analytics_db), config={"memory_limit": DUCKDB_MEMORY_LIMIT})

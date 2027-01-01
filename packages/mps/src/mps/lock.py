@@ -10,12 +10,14 @@ of dying on the lock.
 import os
 from collections.abc import Generator
 from contextlib import contextmanager
+from typing import TextIO
+from uuid import UUID
 
 ANALYTICS_WRITER_LIMIT = "analytics-duckdb-writer"
 
 
 @contextmanager
-def analytics_write_slot() -> Generator[None]:
+def analytics_write_slot(*, grant: TextIO | None = None) -> Generator[None]:
     """hold the single analytics.duckdb writer slot; blocks until free.
 
     strict=True so a missing limit or unreachable server fails loudly rather
@@ -24,6 +26,16 @@ def analytics_write_slot() -> Generator[None]:
     API URL is configured (direct local runs against a scratch db have no
     cross-process contention and no server to coordinate through).
     """
+    if grant is not None:
+        # Only the native adapter uses a pipe. Blood holds the lease until
+        # this child exits. Never fall back to local mode on a closed pipe.
+        import json
+
+        message = json.loads(grant.readline())
+        if message["name"] != ANALYTICS_WRITER_LIMIT or not UUID(message["lease_id"]).int:
+            raise RuntimeError("invalid analytics lease")
+        yield
+        return
     if not os.environ.get("PREFECT_API_URL"):
         from prefect.settings import PREFECT_API_URL
 

@@ -43,6 +43,11 @@ sed -i 's|https://github.com/zzstoatzz/pub-search.git|/nonexistent/atlas|;s|http
 sed -i 's/block_token("turbopuffer-api-key")?/"fixture"/;s/delays:\[5,5\]/delays:[0,0]/g;s/delays:\[2,5\]/delays:[0,0]/g;s|git+https://tangled.org/zzstoatzz.io/atproto-docs-mcp.git|file:///not-a-real-package|' pilot/docs.blood
 ! grep -Eq 'block_token|git\+https' pilot/docs.blood || exit 1
 cp -R "$base/adapters" .
+mkdir adapters/mps
+cp "$base"/../../packages/mps/src/mps/{analytics,lock}.py adapters/mps/
+sed -i "s|/home/stoat/prefect-analytics/analytics.duckdb|$dir/analytics.duckdb|g" pilot/maintenance.blood
+grep -Fq "$dir/analytics.duckdb" pilot/maintenance.blood
+! grep -Fq '/home/stoat/' pilot/maintenance.blood || exit 1
 blood build pilot -o fake
 container=$(docker run --pull=never --rm -d -p 127.0.0.1:24970:4200 --memory 512m --cpus 1 "$image")
 curl -fsS --noproxy '*' --retry-all-errors --retry 6 --retry-delay 1 http://127.0.0.1:24970/api/health >/dev/null
@@ -59,3 +64,4 @@ uv run --offline --no-project python "$base/checks/native/bisk.py"
 uv run --offline --no-project python "$base/checks/native/snapshot.py"
 uv run --offline --no-project python "$base/checks/native/pub_atlas.py"
 uv run --offline --no-project python "$base/checks/native/docs.py"
+uv run --offline --no-project --with duckdb==2.0.1 python "$base/checks/native/maintenance.py"

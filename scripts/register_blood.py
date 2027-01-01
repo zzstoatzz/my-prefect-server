@@ -28,6 +28,8 @@ def main():
             "--",
             "deploy/prefect-blood/pilot",
             "deploy/prefect-blood/adapters",
+            "packages/mps/src/mps/analytics.py",
+            "packages/mps/src/mps/lock.py",
             "deploy/prefect-blood/package.lock",
             "deploy/prefect-blood/workspace.blood",
             "deploy/prefect-blood/ops/prefect-blood.service",

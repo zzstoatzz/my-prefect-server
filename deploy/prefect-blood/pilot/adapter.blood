@@ -42,12 +42,13 @@ fn exchange(mut child: std.sys.IoChild, request: str) -> std.json.Value fails { 
     fail prefect.problem("oversized adapter response")
 }
 
-fn open_adapter(script: str, packages: Vec<str>) -> std.sys.IoChild
+fn open_adapter(script: str, packages: Vec<str>, offline: bool = false) -> std.sys.IoChild
     needs { prefect.Settings,std.sys.Process,std.sys.Fs } fails { prefect.Problem } {
     let executable = std.sys.Fs.read_link("/proc/self/exe") catch { _ => fail prefect.problem("cannot locate installed adapter") }
     let path = std.path.parent(executable) catch { _ => fail prefect.problem("invalid executable path") }
     let cmd = std.sys.command("uv")
     for arg in ["run","--no-project"] { std.sys.arg(mut cmd,arg) }
+    if offline { std.sys.arg(mut cmd,"--offline") }
     for package in packages {
         std.sys.arg(mut cmd,"--with")
         std.sys.arg(mut cmd,package)
