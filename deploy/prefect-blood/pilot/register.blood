@@ -31,7 +31,7 @@ fn deployment(policy: std.json.Value, current: std.json.Value, version: str) -> 
     }
     let owner = match name {
         "pub-search-atlas" | "pub-search-snapshot" | "stream-admission" => "heavypad-build-pool",
-        "analytics-maintenance" | "atproto-docs" | "transform" => "heavypad-background-pool",
+        "classify-emails" | "analytics-maintenance" | "atproto-docs" | "transform" => "heavypad-background-pool",
         "evergreen-timeline" | "phone-presence" | "home" | "bisk-snapshot" | "costs" | "bufo-traffic" | "energy-report" | "mcp-atlas" | "watch-tangled-pulls" | "canary" | "status-page-bluesky" | "spindle-ci-watch" | "archive-key-watch" | "relay-health" | "watch-stream" => "heavypad-pool",
         _ => "blood-home",
     }

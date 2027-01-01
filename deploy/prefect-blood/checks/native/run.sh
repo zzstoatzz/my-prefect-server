@@ -45,7 +45,7 @@ sed -i 's/block_token("turbopuffer-api-key")?/"fixture"/;s/delays:\[5,5\]/delays
 ! grep -Eq 'block_token|git\+https' pilot/docs.blood || exit 1
 cp -R "$base/adapters" .
 mkdir adapters/mps
-cp "$base"/../../packages/mps/src/mps/{analytics,lock,lighting,home_lighting,wind_down,atproto,atproto_oauth,presence}.py adapters/mps/
+cp "$base"/../../packages/mps/src/mps/{analytics,lock,lighting,home_lighting,wind_down,atproto,atproto_oauth,presence,db,email,email_triage,likes,spend}.py adapters/mps/
 sed -i "s|/home/stoat/prefect-analytics/analytics.duckdb|$dir/analytics.duckdb|g" pilot/maintenance.blood
 grep -Fq "$dir/analytics.duckdb" pilot/maintenance.blood
 ! grep -Fq '/home/stoat/' pilot/maintenance.blood || exit 1
@@ -63,6 +63,11 @@ cat "$base/checks/native/phone_fixture.py" >>adapters/mps/presence.py
 ! grep -E '/home/stoat/|session.request|return httpx.Client' pilot/presence.blood adapters/{phone,mps/presence}.py || exit 1
 sed -i 's|https://plc.directory/|http://127.0.0.1:24974/doc/|;s|https://nate.tngl.io/|http://127.0.0.1:24974/|g;s/network_retry()/prefect.Retry { delays: [0,0,0] }/g;s/delays:\[10,30\]/delays:[0,0]/' pilot/timeline.blood
 ! grep -E 'https://' pilot/timeline.blood || exit 1
+sed -i "s|/home/stoat/prefect-analytics|$dir/mail|g" adapters/{mail_store,jev}.py
+sed -i 's/block_token("typesafe-api-key")?/"fake-key"/;s/network_retry()/prefect.Retry { delays: [0,0,0] }/g' pilot/classify.blood
+sed -i 's|TypeSafeClient(api_key=|TypeSafeClient(base_url="http://127.0.0.1:24991",api_key=|' adapters/jev.py
+grep -q "127.0.0.1:24991" adapters/jev.py
+! grep -E "/home/stoat/|block_token" adapters/{jev,mail_store}.py pilot/classify.blood || exit 1
 blood build pilot -o fake
 container=$(docker run --pull=never --rm -d -p 127.0.0.1:24970:4200 --memory 512m --cpus 1 "$image")
 curl -fsS --noproxy '*' --retry-all-errors --retry 6 --retry-delay 1 http://127.0.0.1:24970/api/health >/dev/null
@@ -83,3 +88,4 @@ uv run --offline --no-project --with duckdb==2.0.1 python "$base/checks/native/m
 uv run --offline --no-project python "$base/checks/native/hue.py"
 uv run --offline --no-project python "$base/checks/native/phone.py"
 uv run --offline --no-project python "$base/checks/native/timeline.py"
+uv run --offline --no-project --with duckdb==2.0.1 python "$base/checks/native/classify.py"

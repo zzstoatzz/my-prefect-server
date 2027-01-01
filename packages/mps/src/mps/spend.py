@@ -211,6 +211,7 @@ def record_usage(
     provider: str,
     model: str,
     usage: Usage,
+    run: tuple[str, str] | None = None,
     request_count: int = 1,
     metadata: dict[str, Any] | None = None,
     invocation_id: str | None = None,
@@ -222,8 +223,7 @@ def record_usage(
     """
     try:
         recorded_at = dt.datetime.now(dt.UTC)
-        flow_name = current_flow_name()
-        flow_run_id = current_flow_run_id()
+        flow_name, flow_run_id = run or (current_flow_name(), current_flow_run_id())
         price = _calc_price(usage, model, provider, recorded_at)
         event = {
             "id": _row_id(
@@ -258,13 +258,15 @@ def record_usage(
         }
         # Remote logs survive deletion of ephemeral workers. Do not forward
         # arbitrary caller metadata: it can contain prompts or identifiers.
-        from prefect import get_run_logger
-        from prefect.exceptions import MissingContextError
+        run_logger = logger
+        if run is None:
+            from prefect import get_run_logger
+            from prefect.exceptions import MissingContextError
 
-        try:
-            run_logger = get_run_logger()
-        except MissingContextError:
-            run_logger = logger
+            try:
+                run_logger = get_run_logger()
+            except MissingContextError:
+                run_logger = logger
         public_event = {key: value for key, value in event.items() if key != "metadata"}
         run_logger.info("llm_usage %s", json.dumps(public_event))
         try:

@@ -119,19 +119,23 @@ def validate_deployments(config: dict, *, root: Path, release_pin: str | None = 
         elif "paused" in dep:
             errors.append(f"{name}: unreviewed native pause policy")
         schedules = dep.get("schedules")
-        if name == "transform":
+        if name in {"transform", "classify-emails"}:
+            source = "ingest" if name == "classify-emails" else "classify-emails"
+            events = ["prefect.flow-run.Completed"]
+            if source == "ingest":
+                events.append("prefect.flow-run.Degraded")
             if dep.get("triggers") != [
                 {
                     "type": "event",
                     "enabled": True,
-                    "expect": ["prefect.flow-run.Completed"],
+                    "expect": events,
                     "match_related": {
                         "prefect.resource.role": "deployment",
-                        "prefect.resource.name": "classify-emails",
+                        "prefect.resource.name": source,
                     },
                 }
             ]:
-                errors.append("transform: expected the classify-emails completion trigger")
+                errors.append(f"{name}: expected the {source} completion trigger")
         elif "triggers" in dep:
             errors.append(f"{name}: unreviewed native trigger")
         if name == "stream-admission" and (
@@ -140,7 +144,14 @@ def validate_deployments(config: dict, *, root: Path, release_pin: str | None = 
             or dep.get("concurrency_options") != {"collision_strategy": "ENQUEUE"}
         ):
             errors.append("stream-admission: expected a serialized debug gate without an image")
-        if name in {"phi-pull-review", "canary", "transform", "stream-admission", "phone-presence"}:
+        if name in {
+            "phi-pull-review",
+            "canary",
+            "transform",
+            "classify-emails",
+            "stream-admission",
+            "phone-presence",
+        }:
             if schedules != []:
                 errors.append(f"{name}: trigger-only deployment must have no schedules")
         elif (

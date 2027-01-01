@@ -1,0 +1,69 @@
+namespace pilot
+
+fn jev(rows: std.json.Value, key: str, task: str) -> std.json.Value
+    needs { prefect.Report,prefect.Settings,std.sys.Process,std.sys.Fs,std.sys.Clock } fails { prefect.Problem } {
+    let child = open_adapter("jev",["typesafe-sdk==0.7.6","genai-prices==0.4.2"],true)?
+    let run = prefect.Report.flow_id()
+    let answer = provide { LocalAdapter(move child) } {
+        Adapter.call("{\"rows\":${rows.encode()},\"key\":${prefect.json(key)},\"run\":\"$run\"}")?
+    }
+    let usage = val(answer,"usage")
+    if usage.is_object() { prefect.log(.Some(task.clone()),20,"llm_usage ${usage.encode()}")? }
+    prefect.member(answer,"items")?
+}
+
+fn classify_batch(batch: std.json.Value,key: str,task: str) -> prefect.Completion<std.json.Value>
+    needs { Adapter,prefect.Report,prefect.Settings,std.sys.Process,std.sys.Fs,std.sys.Clock } fails { prefect.Problem } {
+    let i = batch.encode()
+    let hit = Adapter.call("{\"lookup\":$i}")?
+    if flag(hit,"cached") {
+        return prefect.Completion { value:prefect.member(hit,"items")?,cached:true,metadata:.Some(prefect.member(hit,"metadata")?) }
+    }
+    let values = jev(prefect.member(hit,"rows")?,key,task)?
+    let metadata = Adapter.call("{\"save\":$i,\"items\":${values.encode()}}")?
+    prefect.Completion { value:values,metadata:.Some(metadata) }
+}
+
+fn store_mail(values: Vec<std.json.Value>) -> std.json.Value
+    needs { Adapter,prefect.Api,std.sys.Clock } fails { prefect.Problem } {
+    let parts: Vec<str> = []
+    for batch in values { parts.push(batch.encode()) }
+    let batches = std.text.join(parts,",")
+    prefect.exclusive(WRITER,960,{ id =>
+        try Adapter.call("{\"grant\":{\"lease_id\":\"$id\",\"name\":\"$WRITER\"},\"batches\":[$batches]}")
+    })?
+}
+
+fn classify_pending() -> prefect.Finish
+    needs { Adapter,prefect.Api,prefect.Report,prefect.Settings,std.sys.Process,std.sys.Fs,std.sys.Clock,std.sys.Random,std.tasks.Tasks } fails { prefect.Problem } {
+    let pending = prefect.step("load_unclassified_emails",{ =>
+        try prefect.exclusive(WRITER,960,{ _ => try { items(Adapter.call("{\"load\":25}")?)? } })
+    })?
+    if pending.value.is_empty() {
+        prefect.log(.None,20,"no unclassified emails")?
+        return prefect.Finish {}
+    }
+    let key = block_token("typesafe-api-key")?
+    let source = pending.input("batch")
+    let results = std.tasks.par_map(pending.value,{ batch =>
+        try network_retry().persisted(source,"classify_email_batch",["api_key"],{ task => try classify_batch(batch,key,task) })
+    })
+    let done = prefect.collect(move results)
+    if !done.errors.is_empty() { fail done.errors[0].error.clone() }
+    let parents = prefect.Sources { name:"items",parents:done.parents.clone() }
+    let stats = prefect.Retry {}.join(parents,"persist_email_classifications",{ => try store_mail(done.values) })?.value
+    let n = whole(num(stats,"count")?)
+    let total = whole(num(stats,"total")?)
+    let low = whole(num(stats,"low")?)
+    prefect.log(.None,20,"classified $n emails ($total total); $low below 0.5 confidence")?
+    prefect.Finish {}
+}
+
+fn classify_emails() -> prefect.Finish
+    needs { prefect.Api,prefect.Report,prefect.Settings,std.sys.Process,std.sys.Fs,std.sys.Clock,std.sys.Random,std.tasks.Tasks } fails { prefect.Problem } {
+    let result = with_timeout(std.time.seconds(900)) { try {
+        let child = open_adapter("mail_store",["duckdb==2.0.1","httpx==0.28.1","typesafe-sdk==0.7.6"],true)?
+        provide { LocalAdapter(move child) } { classify_pending()? }
+    } } catch { _ => fail prefect.Problem { cause:.TimedOut,message:"Flow run exceeded timeout of 900 seconds" } }
+    result?
+}

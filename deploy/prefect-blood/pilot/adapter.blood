@@ -2,7 +2,7 @@ namespace pilot
 
 // A single child holds domain objects (e.g. parsed pages) across calls.
 // Only compact results cross the pipe. The flow owns decisions and retries.
-service Adapter {
+shareable service Adapter {
     fn call(request: str) -> std.json.Value fails { prefect.Problem }
 }
 
@@ -25,7 +25,7 @@ fn exchange(mut child: std.sys.IoChild, request: str) -> std.json.Value fails { 
     child.write_all(std.bytes.of_str("$request\n")) catch { _ => fail prefect.problem("adapter input closed") }
     let reply = std.bytes.Bytes.new()
     let buffer = std.bytes.Bytes.with_capacity(8192)
-    while reply.len() < 65536 {
+    while reply.len() < 1048576 {
         buffer.clear()
         let n = child.read_stdout_some(mut buffer) catch { _ => fail prefect.problem("adapter output closed") }
         if n == 0 { fail prefect.problem("adapter stopped without replying") }

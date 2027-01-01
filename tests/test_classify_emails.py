@@ -7,8 +7,6 @@ priced per input token.
 """
 
 import json
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -120,39 +118,32 @@ def test_typesafe_usage_is_priced_per_input_token(tmp_path: Path):
     assert event["total_cost_usd"] == pytest.approx(0.042)
 
 
-@pytest.mark.integration
-@pytest.mark.parametrize(("status", "expected_requests"), [(402, 1), (400, 4)])
-def test_classification_retry_policy_against_http_server(monkeypatch, status, expected_requests):
-    from flows.classify_emails import classify_email_batch
-    from tests.harness import prefect_test_harness
+def test_native_cache_round_trip_with_python_prefect(tmp_path, monkeypatch):
+    import datetime as dt
+    import runpy
 
-    requests = []
+    from mps.email import EmailClassification
+    from prefect.results import ResultRecord, ResultRecordMetadata
+    from prefect.serializers import JSONSerializer
 
-    class Handler(BaseHTTPRequestHandler):
-        def do_POST(self):
-            requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-            body = json.dumps({"message": "provider unavailable"}).encode()
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def log_message(self, *args):
-            pass
-
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-        thread = threading.Thread(target=server.serve_forever)
-        thread.start()
-        monkeypatch.setenv("TYPESAFE_BASE_URL", f"http://127.0.0.1:{server.server_port}")
-        monkeypatch.delenv("PREFECT_API_URL", raising=False)
-        try:
-            with prefect_test_harness():
-                state = classify_email_batch.with_options(
-                    retry_delay_seconds=0, persist_result=False, cache_policy=None
-                )(BATCH, "test-local-only", return_state=True)
-            assert state.is_failed()
-            assert len(requests) == expected_requests
-        finally:
-            server.shutdown()
-            thread.join()
+    monkeypatch.setattr("sys.path", list(__import__("sys").path))
+    store = runpy.run_path(
+        str(Path(__file__).parents[1] / "deploy/prefect-blood/adapters/mail_store.py")
+    )
+    store["path_for"].__globals__["cache"] = tmp_path
+    batch = [("fake", "sender", "subject", "body")]
+    item = EmailClassification(message_id="fake", category="work", confidence=0.8)
+    key = store["path_for"](batch)
+    metadata = ResultRecordMetadata(
+        storage_key=str(key),
+        serializer=JSONSerializer(),
+        expiration=dt.datetime.now(dt.UTC) + dt.timedelta(hours=24),
+    )
+    key.write_bytes(ResultRecord(metadata=metadata, result=[item]).serialize())
+    hit = store["lookup"](batch)
+    assert hit["cached"] and hit["items"] == [item.model_dump()]
+    metadata.expiration = dt.datetime.now(dt.UTC) - dt.timedelta(minutes=1)
+    key.write_bytes(ResultRecord(metadata=metadata, result=[item]).serialize())
+    assert not store["lookup"](batch)["cached"]
+    store["save"](batch, [item.model_dump()])
+    assert ResultRecord.deserialize(key.read_bytes()).result == [item]

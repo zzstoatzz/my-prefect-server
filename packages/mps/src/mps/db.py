@@ -3,6 +3,7 @@
 import datetime
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
+from typing import TextIO
 
 import duckdb
 
@@ -52,9 +53,11 @@ def _upsert_changed(
 
 
 @contextmanager
-def _write_conn(db_path: str) -> Generator[duckdb.DuckDBPyConnection]:
+def _write_conn(
+    db_path: str, *, grant: TextIO | None = None
+) -> Generator[duckdb.DuckDBPyConnection]:
     """RW connection that holds the single analytics writer slot for its lifetime."""
-    with analytics_write_slot():
+    with analytics_write_slot(grant=grant) if grant is not None else analytics_write_slot():
         con = duckdb.connect(db_path)
         try:
             yield con
@@ -302,9 +305,11 @@ def unclassified_emails(db_path: str, limit: int = 100) -> list[tuple[str, str, 
     return rows
 
 
-def write_email_classifications(items: list[EmailClassification], db_path: str) -> int:
+def write_email_classifications(
+    items: list[EmailClassification], db_path: str, *, grant: TextIO | None = None
+) -> int:
     """Upsert LLM email classifications. Returns total row count."""
-    with _write_conn(db_path) as con:
+    with _write_conn(db_path, grant=grant) as con:
         con.execute("""
             CREATE TABLE IF NOT EXISTS raw_email_classifications (
                 message_id VARCHAR PRIMARY KEY,
