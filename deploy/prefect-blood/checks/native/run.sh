@@ -45,7 +45,7 @@ sed -i 's/block_token("turbopuffer-api-key")?/"fixture"/;s/delays:\[5,5\]/delays
 ! grep -Eq 'block_token|git\+https' pilot/docs.blood || exit 1
 cp -R "$base/adapters" .
 mkdir adapters/mps
-cp "$base"/../../packages/mps/src/mps/{analytics,lock,lighting,home_lighting,wind_down,atproto,atproto_oauth,presence,db,email,email_triage,likes,spend,github,tangled,ingest,email_sweep,strata,strata_snapshot,docket,observability}.py adapters/mps/
+cp "$base"/../../packages/mps/src/mps/{analytics,lock,lighting,home_lighting,wind_down,atproto,atproto_oauth,presence,db,email,email_triage,likes,spend,github,tangled,ingest,email_sweep,strata,strata_snapshot,docket,observability,phi,morning,phi_atlas}.py adapters/mps/
 sed -i "s|/home/stoat/prefect-analytics/analytics.duckdb|$dir/analytics.duckdb|g" pilot/maintenance.blood
 grep -Fq "$dir/analytics.duckdb" pilot/maintenance.blood
 ! grep -Fq '/home/stoat/' pilot/maintenance.blood || exit 1
@@ -92,6 +92,12 @@ sed -i '/^if __name__ ==/i\from promotion_fixture import install; install(model,
 cp "$base/checks/native/promotion_fixture.py" adapters/
 grep -q 'install(model,root)' adapters/promotion.py
 ! grep -E '/home/stoat/|block_token' adapters/promotion.py pilot/docket.blood || exit 1
+sed -i "s|/home/stoat/prefect-analytics|$dir/memory|g" adapters/phi_memory.py
+sed -i 's/block_token("[^"]*")?/"fixture"/g;s/network_retry()/prefect.Retry { delays: [0,0,0] }/g' pilot/memory.blood
+sed -i '/^if __name__ ==/i\from memory_fixture import install; install(root)' adapters/phi_memory.py
+cp "$base/checks/native/memory_fixture.py" adapters/
+grep -q 'install(root)' adapters/phi_memory.py
+! grep -E '/home/stoat/|block_token' adapters/phi_memory.py pilot/memory.blood || exit 1
 blood build pilot -o fake
 container=$(docker run --pull=never --rm -d -p 127.0.0.1:24970:4200 --memory 512m --cpus 1 "$image")
 curl -fsS --noproxy '*' --retry-all-errors --retry 6 --retry-delay 1 http://127.0.0.1:24970/api/health >/dev/null
@@ -117,3 +123,4 @@ uv run --offline --no-project --with duckdb==2.0.1 python "$base/checks/native/i
 uv run --offline --no-project --with duckdb==2.0.1 python "$base/checks/native/sweep.py"
 uv run --offline --no-project --with zstandard==0.25.0 python "$base/checks/native/strata_local.py"
 uv run --offline --no-project --with duckdb==2.0.1 python "$base/checks/native/promotion.py"
+uv run --offline --no-project python "$base/checks/native/memory_local.py"

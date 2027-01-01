@@ -1,13 +1,5 @@
 name: heavypad-prefect
 
-pull:
-  - prefect.deployments.steps.run_shell_script:
-      stream_output: true
-      script: |
-        bash -c 'git clone --quiet https://github.com/zzstoatzz/my-prefect-server.git flow-source && git -C flow-source checkout --quiet "${MPS_PIN#@}"'
-  - prefect.deployments.steps.set_working_directory:
-      directory: flow-source
-
 # The Blood CLI supplies entrypoints and OpenAPI schemas from its typed flows.
 # Only the Python list below is consumed by prefect deploy --all.
 blood_deployments:
@@ -369,52 +361,31 @@ blood_deployments:
       - schedule: {cron: '12 * * * *', timezone: UTC}
         active: true
 
-deployments:
   - name: phi-tag-maintenance
-    tags:
-    - phi
-    - heavypad
-    entrypoint: flows/morning.py:morning
-    concurrency_limit:
-      limit: 1
-      collision_strategy: CANCEL_NEW
+    tags: [phi, heavypad]
+    description: |-
+      Morning flow: tag maintenance.
+
+      Runs daily at 8am CT (13:00 UTC). Phases 1-3 clean up the tag graph.
+      Curation is handled by a separate flow triggered on completion.
+    parameters: {}
+    concurrency_limit: 1
+    concurrency_options: {collision_strategy: CANCEL_NEW}
     schedules:
-    - cron: 0 13 * * *
-      active: true
-      timezone: UTC
-    work_pool:
-      name: heavypad-background-pool
-      job_variables:
-        command: env PREFECT_LOCAL_STORAGE_PATH=/home/stoat/prefect-analytics/storage PREFECT_PLUGINS_ENABLED=true PREFECT_PLUGINS_ALLOW=mps-secrets uv run --no-project
-          --with prefect==3.9.3 --with 'my-prefect-server @ git+https://github.com/zzstoatzz/my-prefect-server.git{{
-          $MPS_PIN }}' prefect flow-run execute
-        env:
-          MPS_PIN: '{{ $MPS_PIN }}'
-          ANALYTICS_DB_PATH: /home/stoat/prefect-analytics/analytics.duckdb
-          LLM_SPEND_LOG_PATH: /home/stoat/prefect-analytics/llm-spend.jsonl
-          PREFECT_LOCAL_STORAGE_PATH: /home/stoat/prefect-analytics/storage
-          PREFECT_UI_URL: https://prefect-server.waow.tech
+      - schedule: {cron: "0 13 * * *", timezone: UTC}
+        active: true
   - name: phi-atlas
-    tags:
-    - phi
-    - heavypad
-    entrypoint: flows/phi_atlas.py:phi_atlas
-    concurrency_limit:
-      limit: 1
-      collision_strategy: CANCEL_NEW
+    tags: [phi, heavypad]
+    description: |-
+      Daily map of phi's mental landscape.
+
+      Set dry_run=True to compute and print a summary without writing to PDS
+      or DuckDB. Useful for local validation.
+    parameters: {}
+    concurrency_limit: 1
+    concurrency_options: {collision_strategy: CANCEL_NEW}
     schedules:
-    - cron: 0 13 * * *
-      active: true
-      timezone: UTC
-    work_pool:
-      name: heavypad-background-pool
-      job_variables:
-        command: env PREFECT_LOCAL_STORAGE_PATH=/home/stoat/prefect-analytics/storage PREFECT_PLUGINS_ENABLED=true PREFECT_PLUGINS_ALLOW=mps-secrets uv run --no-project
-          --with prefect==3.9.3 --python 3.13.11 --with 'my-prefect-server[atlas] @ git+https://github.com/zzstoatzz/my-prefect-server.git{{
-          $MPS_PIN }}' prefect flow-run execute
-        env:
-          MPS_PIN: '{{ $MPS_PIN }}'
-          ANALYTICS_DB_PATH: /home/stoat/prefect-analytics/analytics.duckdb
-          LLM_SPEND_LOG_PATH: /home/stoat/prefect-analytics/llm-spend.jsonl
-          PREFECT_LOCAL_STORAGE_PATH: /home/stoat/prefect-analytics/storage
-          PREFECT_UI_URL: https://prefect-server.waow.tech
+      - schedule: {cron: "0 13 * * *", timezone: UTC}
+        active: true
+
+deployments: []

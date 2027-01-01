@@ -2,11 +2,10 @@
 
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
 
 import pytest
-
-from flows import phi_atlas as atlas
+from mps import phi_atlas as atlas
 
 
 def row(number, **attrs):
@@ -51,7 +50,6 @@ def install(monkeypatch, namespaces):
     )
     client.namespace.side_effect = namespaces.__getitem__
     monkeypatch.setattr(atlas.turbopuffer, "Turbopuffer", Mock(return_value=client))
-    monkeypatch.setattr(atlas, "get_run_logger", Mock(return_value=Mock()))
     return client
 
 
@@ -62,7 +60,7 @@ def test_all_namespaces_and_all_rows_preserve_identity_vectors_and_sources(monke
     )
     namespaces[atlas.EPISODIC_NS] = Namespace([row(i) for i in range(1001)])
     install(monkeypatch, namespaces)
-    points = atlas.fetch_tpuf_points.fn("test")
+    points = atlas.fetch_tpuf_points("test")
     assert len(points) == 2102
     point = next(p for p in points if p.id == "interaction-phi-users-person100_test-01000")
     assert point.refs["source_uris"] == ["at://did:plc:alice/app.bsky.feed.post/source"]
@@ -86,7 +84,7 @@ def test_later_page_failure_does_not_publish_partial_success(monkeypatch):
     )
     install(monkeypatch, {"phi-users-alice_test": namespace, atlas.EPISODIC_NS: Namespace([])})
     with pytest.raises(RuntimeError, match="store unavailable"):
-        atlas.fetch_tpuf_points.fn("test")
+        atlas.fetch_tpuf_points("test")
 
 
 def test_nonadvancing_page_fails_instead_of_looping():
@@ -94,19 +92,6 @@ def test_nonadvancing_page_fails_instead_of_looping():
     namespace.query.return_value = SimpleNamespace(rows=[row(i) for i in range(500)])
     with pytest.raises(RuntimeError, match="did not advance"):
         list(atlas._memory_rows(namespace))
-
-
-async def test_flow_uses_retrying_task_entrypoint(monkeypatch):
-    monkeypatch.setattr(atlas, "configure_logfire", Mock())
-    monkeypatch.setattr(atlas, "get_run_logger", Mock(return_value=Mock()))
-    monkeypatch.setattr(atlas, "secret", AsyncMock(return_value="test"))
-    fetch = Mock(side_effect=RuntimeError("task entrypoint reached"))
-    fetch.fn.side_effect = AssertionError("bypassed Prefect retries")
-    monkeypatch.setattr(atlas, "fetch_tpuf_points", fetch)
-    with pytest.raises(RuntimeError, match="task entrypoint reached"):
-        await atlas.phi_atlas.fn(dry_run=True)
-    fetch.assert_called_once_with("test")
-    fetch.fn.assert_not_called()
 
 
 def test_projection_excludes_replaced_rows_but_keeps_old_active_corrections():
@@ -140,7 +125,7 @@ def test_projection_keeps_current_revision_identity_and_history_reference(monkey
         atlas.EPISODIC_NS: Namespace([]),
     }
     install(monkeypatch, namespaces)
-    points = atlas.fetch_tpuf_points.fn("test")
+    points = atlas.fetch_tpuf_points("test")
     assert [p.refs["tpuf_id"] for p in points] == [current.id]
     assert points[0].supersedes == old.id
     assert points[0].memory_status == "active"

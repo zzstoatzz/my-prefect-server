@@ -60,7 +60,9 @@ fn workflow(name: str, params: std.json.Value, host: HostInputs) -> prefect.Fini
         "stream-admission" => { let _ = stream_admission(prefect.bind(admission_form(),params)?)?; prefect.Finish {} }
         "bisk-snapshot" => { let _ = prefect.bind(fleet_form(),params)?; bisk_flow()? }
         "analytics-maintenance" => { let _ = prefect.bind(fleet_form(),params)?; maintenance()? }
-        "docket" => docket(prefect.bind(docket_form(),params)?)?,
+        "phi-atlas" => project_phi(prefect.bind(publication_form(),params)?)?,
+        "phi-tag-maintenance" => { let _ = prefect.bind(fleet_form(),params)?; maintain_tags()? }
+        "docket" => docket(prefect.bind(publication_form(),params)?)?,
         "strata-hourly" => strata_hourly(prefect.bind(strata_form(),params)?)?,
         "email-sweep" => email_sweep(prefect.bind(sweep_form(),params)?)?,
         "ingest" => ingest(prefect.bind(ingest_form(),params)?)?,
@@ -110,11 +112,11 @@ fn form_schema(name: str) -> str fails { prefect.Problem } {
         "pub-search-atlas" => prefect.schema(pub_atlas_form())?,
         "pub-search-snapshot" => prefect.schema(snapshot_form())?,
         "stream-admission" => prefect.schema(admission_form())?,
-        "docket" => prefect.schema(docket_form())?,
+        "phi-atlas" | "docket" => prefect.schema(publication_form())?,
         "strata-hourly" => prefect.schema(strata_form())?,
         "email-sweep" => prefect.schema(sweep_form())?,
         "ingest" => prefect.schema(ingest_form())?,
-        "evergreen-timeline" | "classify-emails" | "analytics-maintenance" | "bisk-snapshot" | "transform" | "mcp-atlas" | "watch-tangled-pulls" | "canary" | "spindle-ci-watch" | "ecosystem-watch" | "watch-stream" | "relay-health" | "fleet-health" => prefect.schema(fleet_form())?,
+        "phi-tag-maintenance" | "evergreen-timeline" | "classify-emails" | "analytics-maintenance" | "bisk-snapshot" | "transform" | "mcp-atlas" | "watch-tangled-pulls" | "canary" | "spindle-ci-watch" | "ecosystem-watch" | "watch-stream" | "relay-health" | "fleet-health" => prefect.schema(fleet_form())?,
         "diagnostics" => prefect.schema(diagnostics_form())?,
         "backup-freshness" => prefect.schema(backup_form())?,
         _ => fail prefect.problem("unknown workflow"),

@@ -1,19 +1,16 @@
-"""
-Morning flow — tag maintenance.
+"""Phi tag operations for the Blood maintenance flow."""
 
-Daily at 0 13 * * * (8am CT), 1h before phi's reflection at 14:00 UTC.
-NOT triggered by transform — runs on its own cron.
-
-Phases 1-3: mechanical tag maintenance (dedup, relationships, storage).
-"""
-
-import hashlib
 from collections import defaultdict
-from datetime import timedelta
 from typing import Any
 
 import turbopuffer
-from mps.blocks import secret
+from openai import OpenAI
+from pydantic import BaseModel, Field
+from pydantic_ai import Agent
+from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
+from pydantic_ai.providers.anthropic import AnthropicProvider
+from turbopuffer.types import AttributeSchemaConfigParam, RowParam
+
 from mps.phi import (
     TagCluster,
     TagMerge,
@@ -24,16 +21,6 @@ from mps.phi import (
     row_text,
 )
 from mps.spend import record_openai_embedding_response, record_pydantic_ai_result
-from openai import OpenAI
-from prefect import flow, task
-from prefect.cache_policies import CachePolicy
-from prefect.context import TaskRunContext
-from prefect.variables import Variable
-from pydantic import BaseModel, Field
-from pydantic_ai import Agent
-from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
-from pydantic_ai.providers.anthropic import AnthropicProvider
-from turbopuffer.types import AttributeSchemaConfigParam, RowParam
 
 TAG_REL_NAMESPACE = "phi-tag-relationships"
 TAG_REL_SCHEMA: dict[str, str | AttributeSchemaConfigParam] = {
@@ -66,34 +53,6 @@ def _rel_id(tag_a: str, tag_b: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# cache policies
-# ---------------------------------------------------------------------------
-
-
-class ByTagsHash(CachePolicy):
-    """Cache by hash of all tags, scoped per task. Skip LLM if tag set unchanged."""
-
-    def compute_key(
-        self,
-        task_ctx: TaskRunContext,
-        inputs: dict[str, Any],
-        flow_parameters: dict[str, Any],
-        **kwargs: Any,
-    ) -> str | None:
-        tags_text = inputs.get("tags_text")
-        if not tags_text:
-            return None
-        h = hashlib.md5(tags_text.encode()).hexdigest()[:12]
-        task_key = task_ctx.task.task_key if task_ctx else "unknown"
-        return f"morning-{task_key}/{h}"
-
-
-# ---------------------------------------------------------------------------
-# phase 1: tag collection + deduplication
-# ---------------------------------------------------------------------------
-
-
-@task
 def collect_all_tags(tpuf_key: str) -> dict[str, Any]:
     """Read all tags from user namespaces + episodic, with co-occurrence data."""
     client = turbopuffer.Turbopuffer(api_key=tpuf_key, region="gcp-us-central1")
@@ -163,7 +122,6 @@ def collect_all_tags(tpuf_key: str) -> dict[str, Any]:
     }
 
 
-@task
 def embed_tags(openai_key: str, tags: list[str]) -> dict[str, list[float]]:
     """Batch-embed all tag names with text-embedding-3-small."""
     if not tags:
@@ -183,12 +141,6 @@ class MergeProposal(BaseModel):
     merges: list[TagMerge] = Field(default_factory=list)
 
 
-@task(
-    cache_policy=ByTagsHash(),
-    cache_expiration=timedelta(hours=4),
-    persist_result=True,
-    result_serializer="json",
-)
 async def identify_tag_merges(
     tags_text: str,
     tag_info: dict[str, dict],
@@ -257,7 +209,6 @@ def canonical_tags(tags: list[str], alias_map: dict[str, str]) -> list[str]:
     return list(dict.fromkeys(alias_map.get(tag, tag) for tag in tags))
 
 
-@task
 def apply_tag_merges(
     tpuf_key: str,
     merges: list[dict[str, Any]],
@@ -320,12 +271,6 @@ class ClusterProposal(BaseModel):
     clusters: list[TagCluster] = Field(default_factory=list)
 
 
-@task(
-    cache_policy=ByTagsHash(),
-    cache_expiration=timedelta(hours=4),
-    persist_result=True,
-    result_serializer="json",
-)
 async def discover_tag_relationships(
     tags_text: str,
     tag_info: dict[str, dict],
@@ -430,7 +375,6 @@ async def discover_tag_relationships(
 # ---------------------------------------------------------------------------
 
 
-@task
 def store_tag_relationships(
     tpuf_key: str,
     openai_key: str,
@@ -473,80 +417,3 @@ def store_tag_relationships(
         schema=TAG_REL_SCHEMA,
     )
     return len(rows)
-
-
-# ---------------------------------------------------------------------------
-# main flow
-# ---------------------------------------------------------------------------
-
-
-@flow(name="phi-tag-maintenance", log_prints=True, timeout_seconds=1800)
-async def morning():
-    """Morning flow: tag maintenance.
-
-    Runs daily at 8am CT (13:00 UTC). Phases 1-3 clean up the tag graph.
-    Curation is handled by a separate flow triggered on completion.
-    """
-    tpuf_key = await secret("turbopuffer-api-key")
-    openai_key = await secret("openai-api-key")
-    anthropic_key = await secret("anthropic-api-key")
-    stored_model = await Variable.aget("morning-model")
-    model_name = stored_model if isinstance(stored_model, str) else "claude-haiku-5-5"
-    print(f"using model: {model_name}")
-
-    # --- phase 1: collect and deduplicate tags ---
-    tag_data = collect_all_tags(tpuf_key)
-    tag_info: dict[str, dict] = tag_data["tag_info"]
-    cooccurrences: dict[str, int] = tag_data["cooccurrences"]
-    user_tag_sets: dict[str, list[str]] = tag_data["user_tag_sets"]
-
-    tags = sorted(tag_info.keys())
-    if not tags:
-        print("no tags found, nothing to do")
-        return
-
-    print(f"collected {len(tags)} unique tags across all namespaces")
-    tag_embeddings = embed_tags(openai_key, tags)
-
-    tags_text = "\n".join(tags)
-    merge_dicts = await identify_tag_merges(
-        tags_text, tag_info, tag_embeddings, anthropic_key, model_name=model_name
-    )
-
-    merged_aliases: set[str] = set()
-    if merge_dicts:
-        for m in merge_dicts:
-            merged_aliases.update(m["aliases"])
-        updated = apply_tag_merges(tpuf_key, merge_dicts)
-        print(
-            f"phase 1: merged {len(merged_aliases)} aliases into "
-            f"{len(merge_dicts)} canonical tags, updated {updated} observations"
-        )
-    else:
-        print("phase 1: no tag merges needed")
-
-    # --- phase 2: discover relationships ---
-    rel_dicts = await discover_tag_relationships(
-        tags_text,
-        tag_info,
-        tag_embeddings,
-        cooccurrences,
-        user_tag_sets,
-        merged_aliases,
-        anthropic_key,
-        model_name=model_name,
-    )
-    print(f"phase 2: discovered {len(rel_dicts)} tag relationships")
-
-    # --- phase 3: store in turbopuffer ---
-    if rel_dicts:
-        stored = store_tag_relationships(tpuf_key, openai_key, rel_dicts)
-        print(f"phase 3: stored {stored} relationships in {TAG_REL_NAMESPACE}")
-    else:
-        print("phase 3: no relationships to store")
-
-
-if __name__ == "__main__":
-    import asyncio
-
-    asyncio.run(morning())

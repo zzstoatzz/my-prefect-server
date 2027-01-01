@@ -2,8 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-
-from flows.phi_atlas import COARSE_GROUPS, assign_clusters
+from mps.phi_atlas import COARSE_GROUPS, assign_clusters
 
 
 @pytest.fixture(scope="module")

@@ -63,6 +63,7 @@ def test_reconciliation_regression(wheel_config):
 
 
 def test_explicit_empty_pull_overrides_global(wheel_config):
+    wheel_config["pull"] = checkout_config(LIGHT)["pull"]
     config = wheel_config
     dep = deployment(config, "wheel-example")
     dep["entrypoint"] = "flows/watch_tangled_pulls.py:watch_tangled_pulls"
@@ -244,7 +245,9 @@ def test_blood_is_the_only_owner_of_home_monitors(config):
     assert native["backup-freshness"]["concurrency_limit"] == 1
     assert native["backup-freshness"]["concurrency_options"]["collision_strategy"] == "CANCEL_NEW"
     assert not check(config)[0]
-    config["deployments"].append({**checkout_config(LIGHT)["deployments"][0], "name": "diagnostics"})
+    config["deployments"].append(
+        {**checkout_config(LIGHT)["deployments"][0], "name": "diagnostics"}
+    )
     assert any("duplicate" in e for e in check(config)[0])
 
 

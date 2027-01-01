@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import os
+from contextvars import ContextVar
 from dataclasses import asdict, is_dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -17,6 +18,8 @@ from genai_prices import calc_price
 from genai_prices.types import Usage
 
 logger = logging.getLogger(__name__)
+# Adapter processes have a Blood run context and no Python Prefect runtime.
+adapter_run: ContextVar[tuple[str, str] | None] = ContextVar("adapter_run", default=None)
 
 # Models genai-prices does not yet know, mapped to a priced sibling. The row
 # still records the real model string; only the price lookup uses the alias.
@@ -223,6 +226,7 @@ def record_usage(
     """
     try:
         recorded_at = dt.datetime.now(dt.UTC)
+        run = run or adapter_run.get()
         flow_name, flow_run_id = run or (current_flow_name(), current_flow_run_id())
         price = _calc_price(usage, model, provider, recorded_at)
         event = {

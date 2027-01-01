@@ -8,8 +8,8 @@ the 10-03 duplicate merge were active again four days later.
 
 from types import SimpleNamespace
 
-import flows.morning as morning
-from flows.morning import apply_tag_merges, canonical_tags
+import mps.morning as morning
+from mps.morning import apply_tag_merges, canonical_tags
 
 
 def test_aliases_collapse_to_the_canonical_tag_once():
@@ -37,7 +37,7 @@ def test_retagging_patches_tags_and_nothing_else(monkeypatch):
     )
     monkeypatch.setattr(morning.turbopuffer, "Turbopuffer", lambda **_: client)
 
-    updated = apply_tag_merges.fn("key", [{"canonical": "llm", "aliases": ["llms"]}])
+    updated = apply_tag_merges("key", [{"canonical": "llm", "aliases": ["llms"]}])
 
     assert updated == 1
     assert writes == [{"patch_rows": [{"id": "stale", "tags": ["llm"]}]}]

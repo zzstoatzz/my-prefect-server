@@ -1,0 +1,87 @@
+namespace pilot
+
+// Only counts and result references leave the model process.
+fn memory_call(op:str) -> std.json.Value needs { Adapter,prefect.Report,std.sys.Clock } fails { prefect.Problem } {
+    promotion_call("{\"op\":${prefect.json(op)}}")?
+}
+
+fn memory_session(flow:str) needs { Adapter,prefect.Report,prefect.Api,std.sys.Clock } fails { prefect.Problem } {
+    let memory=block_token("turbopuffer-api-key")?
+    let embed=block_token("openai-api-key")?
+    let label=block_token("anthropic-api-key")?
+    let run=prefect.Report.flow_id()
+    let model=if flow=="phi-tag-maintenance" { variable("morning-model")?.as_str() ?? "claude-haiku-5-5" } else { "" }
+    let _=promotion_call("{\"flow\":\"$flow\",\"run\":\"$run\",\"memory\":${prefect.json(memory)},\"embed\":${prefect.json(embed)},\"label\":${prefect.json(label)},\"model\":${prefect.json(model)}}")?
+}
+
+fn map_memory(options:PublicationOptions) -> prefect.Finish
+    needs { Adapter,prefect.Api,prefect.Report,std.sys.Clock,std.sys.Random } fails { prefect.Problem } {
+    memory_session("phi-atlas")?
+    let handle=block_token("atproto-handle")?
+    let password=block_token("atproto-password")?
+    let points=network_retry().join(prefect.Sources {name:"",parents:[]}.literal("tpuf_key"),"fetch_tpuf_points",{ => try memory_call("memory") })?
+    let gathered=prefect.Retry {}.join(points.input("points"),"fetch_pds_points",{ => try memory_call("pds") })?
+    let embedded=prefect.Retry {}.join(gathered.input("points"),"embed_points",{ => try memory_call("embed") })?
+    let reduced=prefect.Retry {}.join(embedded.input("points"),"reduce_to_2d",{ => try memory_call("reduce") })?
+    let clustered=prefect.Retry {}.join(reduced.input("points"),"cluster_points",{ => try memory_call("cluster") })?
+    let labeled=prefect.Retry {}.join(clustered.input("points"),"label_clusters",{ => try memory_call("label") })?
+    let atlas=prefect.Retry {}.join(labeled.input("labels"),"assemble_atlas",{ => try memory_call("assemble") })?
+    let count=count_field(atlas.value,"count")?
+    prefect.log(.None,20,"atlas: $count points, promotion status: ${val(atlas.value,"status").encode()}")?
+    if options.dry_run { return prefect.Finish { message:"dry-run: skipped PDS upload and archive" } }
+    let uploaded=prefect.Retry {}.join(atlas.input("atlas_bytes"),"upload_atlas_to_pds",{ => try promotion_call("{\"op\":\"upload\",\"handle\":${prefect.json(handle)},\"password\":${prefect.json(password)}}") })?
+    let _=prefect.Retry {}.join(atlas.input("atlas_json").also(uploaded),"archive_atlas_json",{ => try memory_call("archive") })?
+    prefect.Finish {}
+}
+
+fn tag_decision(op:str) -> prefect.Completion<u64> needs { Adapter,prefect.Report,std.sys.Clock } fails { prefect.Problem } {
+    let row=memory_call(op)?
+    prefect.Completion { value:count_field(row,"count")?,cached:flag(row,"cached"),metadata:.Some(prefect.member(row,"metadata")?) }
+}
+
+fn update_tags() -> prefect.Finish needs { Adapter,prefect.Api,prefect.Report,std.sys.Clock,std.sys.Random } fails { prefect.Problem } {
+    memory_session("phi-tag-maintenance")?
+    let tags=prefect.step("collect_all_tags",{ => try memory_call("collect") })?
+    let n=count_field(tags.value,"count")?
+    if n==0 { return prefect.Finish {message:"no tags found, nothing to do"} }
+    let run=prefect.Retry {}
+    let embeddings=run.join(tags.input("tags"),"embed_tags",{ => try memory_call("embed") })?
+    let inputs=embeddings.input("tag_embeddings").also(tags)
+    let merges=run.persisted(inputs.clone(),"identify_tag_merges",["tags_text","tag_info","api_key","model_name"],{ _ => try tag_decision("merges") })?
+    if merges.value>0 {
+        let updated=run.join(merges.input("merges"),"apply_tag_merges",{ => try memory_call("apply") })?
+        let changed=count_field(updated.value,"count")?
+        prefect.log(.None,20,"updated $changed observations")?
+    }
+    let edges=run.persisted(inputs.also(merges),"discover_tag_relationships",["tags_text","tag_info","cooccurrences","user_tag_sets","merged_aliases","api_key","model_name"],{ _ => try tag_decision("relationships") })?
+    if edges.value==0 { return prefect.Finish {message:"no relationships to store"} }
+    let saved=run.join(edges.input("relationships"),"store_tag_relationships",{ => try memory_call("store") })?
+    let count=count_field(saved.value,"count")?
+    if count!=edges.value { fail prefect.problem("incomplete relationship write") }
+    prefect.log(.None,20,"stored $count relationships in phi-tag-relationships")?
+    prefect.Finish {}
+}
+
+fn memory_tools(atlas:bool) -> std.sys.IoChild needs { prefect.Settings,std.sys.Process,std.sys.Fs } fails { prefect.Problem } {
+    let packages:Vec<str> = ["genai-prices==0.4.2","pydantic-ai-slim[anthropic]==2.32.2","anthropic==0.125.0","turbopuffer==3.5.1","openai==3.77.0"]
+    if atlas { for dep in ["atproto>=0.0.67","numpy==2.5.5","umap-learn==0.6.1","hdbscan==0.8.44","scikit-learn==1.10.0","scipy==1.18.1"] { packages.push(dep.clone()) } }
+    open_adapter("phi_memory",packages,true,"3.13.11")?
+}
+
+fn maintain_tags() -> prefect.Finish
+    needs { prefect.Settings,std.sys.Process,std.sys.Fs,prefect.Api,prefect.Report,std.sys.Clock,std.sys.Random,std.tasks.Tasks } fails { prefect.Problem } {
+    let result=with_timeout(std.time.seconds(1800)) { try {
+        let child=memory_tools(false)?
+        provide { LocalAdapter(move child) } { update_tags()? }
+    } } catch { _ => fail prefect.Problem {cause:.TimedOut,message:"Flow run exceeded timeout of 1800 seconds"} }
+    result?
+}
+
+fn project_phi(options:PublicationOptions) -> prefect.Finish
+    needs { prefect.Settings,std.sys.Process,std.sys.Fs,prefect.Api,prefect.Report,std.sys.Clock,std.sys.Random,std.tasks.Tasks } fails { prefect.Problem } {
+    let result=with_timeout(std.time.seconds(3600)) { try {
+        let child=memory_tools(true)?
+        provide { LocalAdapter(move child) } { map_memory(options)? }
+    } } catch { _ => fail prefect.Problem {cause:.TimedOut,message:"Flow run exceeded timeout of 3600 seconds"} }
+    result?
+}

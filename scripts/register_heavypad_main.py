@@ -89,20 +89,35 @@ def main():
         compiler = source / "scripts/process_routes.py"
         if routes.exists():
             run(uv, "run", str(compiler), "--output", str(routes), "--stage", cwd=source, env=env)
-        run(
+        # An empty list means there is no Python owner. Never ask the CLI to
+        # infer a deployment when only Blood policies remain.
+        has_python = run(
             uv,
             "run",
-            "--with",
-            "prefect",
-            "prefect",
-            "--no-prompt",
-            "deploy",
-            "--prefect-file",
-            "prefect.heavypad.yaml",
-            "--all",
+            "python",
+            "-c",
+            "import yaml; print(int(bool(yaml.safe_load(open('prefect.heavypad.yaml'))['deployments'])))",
             cwd=source,
             env=env,
-        )
+            capture=True,
+        ).strip()
+        if has_python not in {"0", "1"}:
+            raise RuntimeError("Unexpected deployment inventory")
+        if has_python == "1":
+            run(
+                uv,
+                "run",
+                "--with",
+                "prefect",
+                "prefect",
+                "--no-prompt",
+                "deploy",
+                "--prefect-file",
+                "prefect.heavypad.yaml",
+                "--all",
+                cwd=source,
+                env=env,
+            )
         # Never acknowledge a revision whose native deployments failed to register.
         native = source / "scripts/register_blood.py"
         if native.exists():

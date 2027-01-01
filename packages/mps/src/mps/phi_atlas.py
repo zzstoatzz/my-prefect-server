@@ -1,34 +1,11 @@
-"""phi-atlas — daily map of phi's mental landscape.
+"""Phi atlas projection, model bindings, publication and local archive."""
 
-Enumerates every "object of phi's attention" across:
-  - TurboPuffer (observations, summaries, interactions, episodic memory)
-  - phi's PDS (goals, cosmik cards, blog docs, posts)
-  - per-handle centroids over engaged users
-
-Embeds the content via openai (text-embedding-3-small, cached by content hash),
-reduces to 2D via UMAP, clusters at two granularities via HDBSCAN, labels the
-clusters via haiku, computes deterministic `layer` + `promotion_status`
-lifecycle metadata per point, and writes the result as a blob on phi's PDS
-under `io.zzstoatzz.phi.atlas/self`.
-
-Distinct from `deploy/prefect-blood/pilot/pub_atlas.blood`, which is the pub-search publication atlas.
-
-Required env (injected by deployment job_variables.env, sourced from Secret
-blocks at deploy time):
-  - TURBOPUFFER_API_KEY  (block: turbopuffer-api-key)
-  - OPENAI_API_KEY       (block: openai-api-key)
-  - ANTHROPIC_API_KEY    (block: anthropic-api-key)
-  - PHI_BSKY_HANDLE      (block: atproto-handle)
-  - PHI_BSKY_PASSWORD    (block: atproto-password)
-"""
-
-import asyncio
 import collections
-import contextlib
 import gc
 import gzip
 import hashlib
 import json
+import logging
 import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -37,19 +14,15 @@ from typing import Any
 import httpx
 import numpy as np
 import turbopuffer
-from mps.atproto import create_session, resolve_pds
-from mps.blocks import secret
-from mps.observability import configure_logfire
-from mps.phi import clean_handle, restore_handle
-from mps.spend import record_openai_embedding_response, record_pydantic_ai_result
 from openai import OpenAI
-from prefect import flow, get_run_logger, task
-from prefect.cache_policies import NONE
-from prefect.exceptions import MissingContextError
 from pydantic import BaseModel, Field
 from pydantic_ai import Agent
 from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
 from pydantic_ai.providers.anthropic import AnthropicProvider
+
+from mps.atproto import create_session, resolve_pds
+from mps.phi import clean_handle, restore_handle
+from mps.spend import record_openai_embedding_response, record_pydantic_ai_result
 
 # ---------------------------------------------------------------------------
 # constants
@@ -148,7 +121,7 @@ class Atlas(BaseModel):
 def _list_records(did: str, collection: str) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     cursor = None
-    logger = get_run_logger()
+    logger = logging.getLogger(__name__)
     while True:
         params: dict[str, Any] = {"repo": did, "collection": collection, "limit": 100}
         if cursor:
@@ -285,7 +258,6 @@ def memory_exclusion(namespace: str, row: Any, now: datetime) -> str | None:
     return None
 
 
-@task(retries=3, retry_delay_seconds=[2, 5, 10], retry_jitter_factor=1)
 def fetch_tpuf_points(tpuf_key: str) -> list[AtlasPoint]:
     """Read every memory page, retaining existing vectors and evidence refs.
 
@@ -293,7 +265,7 @@ def fetch_tpuf_points(tpuf_key: str) -> list[AtlasPoint]:
     apparently complete atlas with a silently omitted namespace loses evidence.
     This traversal is not a transactionally frozen snapshot across namespaces.
     """
-    logger = get_run_logger()
+    logger = logging.getLogger(__name__)
     points: list[AtlasPoint] = []
     excluded: collections.Counter[str] = collections.Counter()
     now = datetime.now(UTC)
@@ -342,12 +314,11 @@ def fetch_tpuf_points(tpuf_key: str) -> list[AtlasPoint]:
     return points
 
 
-@task
 def fetch_pds_points() -> list[AtlasPoint]:
     """Enumerate phi's PDS records: goals, cosmik cards, blog docs, and her own
     posts. Embeddings computed later.
     """
-    logger = get_run_logger()
+    logger = logging.getLogger(__name__)
     points: list[AtlasPoint] = []
 
     # (collection, point_kind_resolver) tuples. resolver returns kind given record value.
@@ -398,7 +369,6 @@ def fetch_pds_points() -> list[AtlasPoint]:
     return points
 
 
-@task
 def fetch_cosmik_connections() -> list[dict[str, Any]]:
     """Pull the cosmik connection graph. Used to mark `promotion_status=connected`
     on points whose AT URIs appear as source/target.
@@ -445,7 +415,6 @@ def _store_embedding(content: str, vector: list[float]) -> None:
     path.write_text(json.dumps(vector))
 
 
-@task
 def embed_points(points: list[AtlasPoint], openai_key: str) -> list[AtlasPoint]:
     """Compute embeddings for points that don't already have one.
 
@@ -453,7 +422,7 @@ def embed_points(points: list[AtlasPoint], openai_key: str) -> list[AtlasPoint]:
     PDS-sourced points (goals, cards, posts, blogs) have no embedding yet;
     those go to openai. A per-content-hash on-disk cache covers re-runs.
     """
-    logger = get_run_logger()
+    logger = logging.getLogger(__name__)
     if not points:
         return points
 
@@ -496,7 +465,6 @@ def embed_points(points: list[AtlasPoint], openai_key: str) -> list[AtlasPoint]:
     return points
 
 
-@task
 def compute_handle_centroids(points: list[AtlasPoint]) -> list[AtlasPoint]:
     """Add one `handle-engaged` point per handle, positioned at the centroid of
     its observation embeddings. Centroid points piggyback on the same UMAP pass.
@@ -524,7 +492,7 @@ def compute_handle_centroids(points: list[AtlasPoint]) -> list[AtlasPoint]:
         cp._vector = centroid
         centroids.append(cp)
 
-    get_run_logger().info(f"computed {len(centroids)} handle centroids")
+    logging.getLogger(__name__).info(f"computed {len(centroids)} handle centroids")
     return points + centroids
 
 
@@ -533,12 +501,11 @@ def compute_handle_centroids(points: list[AtlasPoint]) -> list[AtlasPoint]:
 # ---------------------------------------------------------------------------
 
 
-@task
 def reduce_to_2d(points: list[AtlasPoint]) -> list[AtlasPoint]:
     """UMAP all embedded points down to (x, y). Mutates points in place."""
     import umap
 
-    logger = get_run_logger()
+    logger = logging.getLogger(__name__)
     vectors = [p._vector for p in points if p._vector is not None]
     if not vectors:
         return points
@@ -616,10 +583,9 @@ def assign_clusters(coords: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return fine, coarse
 
 
-@task
 def cluster_points(points: list[AtlasPoint]) -> list[AtlasPoint]:
     """Fine clusters via HDBSCAN on the 2D coords; coarse groups above them."""
-    logger = get_run_logger()
+    logger = logging.getLogger(__name__)
     placed = [p for p in points if p._vector is not None]
     if not placed:
         return points
@@ -668,14 +634,13 @@ async def _label_cluster(snippets: list[str], agent: Agent[None, str]) -> str:
         return ""
 
 
-@task(cache_policy=NONE)
 async def label_clusters(
     points: list[AtlasPoint], anthropic_key: str
 ) -> tuple[dict[int, str], dict[int, str]]:
     """Generate human-readable labels for each cluster at both granularities.
     Returns (coarse_labels, fine_labels) keyed by cluster id.
     """
-    logger = get_run_logger()
+    logger = logging.getLogger(__name__)
     model = AnthropicModel("claude-haiku-5-5", provider=AnthropicProvider(api_key=anthropic_key))
     agent = Agent[None, str](
         model,
@@ -714,7 +679,6 @@ async def label_clusters(
 # ---------------------------------------------------------------------------
 
 
-@task
 def compute_lifecycle_metadata(
     points: list[AtlasPoint],
     cosmik_connections: list[dict[str, Any]],
@@ -796,7 +760,6 @@ def compute_lifecycle_metadata(
     return points
 
 
-@task
 def compute_neighbor_ids(points: list[AtlasPoint]) -> list[AtlasPoint]:
     """For each point, list the k=NEIGHBOR_K nearest others in 2D space."""
     from scipy.spatial import KDTree
@@ -913,7 +876,6 @@ def _atlas_to_json(atlas: Atlas) -> str:
     return json.dumps(atlas.model_dump(), indent=None, separators=(",", ":"))
 
 
-@task
 def upload_atlas_to_pds(
     atlas_bytes: bytes, point_count: int, handle: str, password: str
 ) -> dict[str, Any]:
@@ -925,7 +887,7 @@ def upload_atlas_to_pds(
     contents when the stored mime is JSON. Consumers parse as JSON on read
     regardless of the stored mime type.
     """
-    logger = get_run_logger()
+    logger = logging.getLogger(__name__)
     session = create_session(PHI_DID, password)
     headers = {"Authorization": f"Bearer {session['accessJwt']}"}
 
@@ -964,7 +926,6 @@ def upload_atlas_to_pds(
     return result
 
 
-@task
 def archive_atlas_json(atlas_json: str, generated_at: str, point_count: int) -> str:
     """Archive the atlas JSON without loading DuckDB in this memory-hot pod."""
     archive_dir = Path(os.environ.get("PREFECT_LOCAL_STORAGE_PATH", "/tmp")) / "phi-atlas-runs"
@@ -977,89 +938,5 @@ def archive_atlas_json(atlas_json: str, generated_at: str, point_count: int) -> 
     with gzip.open(tmp_path, "wt", encoding="utf-8") as handle:
         handle.write(atlas_json)
     os.replace(tmp_path, path)
-    with contextlib.suppress(MissingContextError):
-        get_run_logger().info(f"archived atlas JSON to {path}")
+    logging.getLogger(__name__).info(f"archived atlas JSON to {path}")
     return str(path)
-
-
-# ---------------------------------------------------------------------------
-# main flow
-# ---------------------------------------------------------------------------
-
-
-@flow(name="phi-atlas", log_prints=True, timeout_seconds=3600)
-async def phi_atlas(dry_run: bool = False) -> dict[str, int]:
-    """Daily map of phi's mental landscape.
-
-    Set dry_run=True to compute and print a summary without writing to PDS
-    or DuckDB. Useful for local validation.
-    """
-    configure_logfire("prefect-flow-phi-atlas")
-    logger = get_run_logger()
-
-    tpuf_key = await secret("turbopuffer-api-key")
-    openai_key = await secret("openai-api-key")
-    anthropic_key = await secret("anthropic-api-key")
-    phi_handle = await secret("atproto-handle")
-    phi_password = await secret("atproto-password")
-
-    # phase A — gather raw points + the cosmik connection graph
-    tpuf_points = fetch_tpuf_points(tpuf_key)
-    pds_points = fetch_pds_points.fn()
-    connections = fetch_cosmik_connections.fn()
-    points = tpuf_points + pds_points
-    logger.info(
-        f"total points: {len(points)} (tpuf={len(tpuf_points)}, pds={len(pds_points)}); "
-        f"cosmik connections: {len(connections)}"
-    )
-
-    # phase B — embed + add handle centroids
-    points = embed_points.fn(points, openai_key)
-    points = compute_handle_centroids.fn(points)
-    logger.info(f"points with vectors: {_embedded_point_count(points)}")
-
-    # phase C — reduce + cluster + label
-    points = reduce_to_2d.fn(points)
-    points = cluster_points.fn(points)
-    coarse_labels, fine_labels = await label_clusters.fn(points, anthropic_key)
-
-    # phase D — lifecycle + neighbors
-    points = compute_lifecycle_metadata.fn(points, connections)
-    points = compute_neighbor_ids.fn(points)
-
-    # phase E — assemble + upload
-    point_count = _embedded_point_count(points)
-    _drop_intermediate_payloads(points)
-    atlas = _assemble_atlas(points, coarse_labels, fine_labels, point_count)
-    atlas_json = _atlas_to_json(atlas)
-    logger.info(
-        f"atlas: {atlas.point_count} points, "
-        f"{len(atlas.clusters_coarse)} coarse / {len(atlas.clusters_fine)} fine clusters, "
-        f"{len(atlas_json.encode('utf-8')) / 1024:.0f} KB"
-    )
-
-    # promotion_status distribution — useful for at-a-glance health
-    status_counts: dict[str, int] = {}
-    for p in atlas.points:
-        status_counts[p.promotion_status] = status_counts.get(p.promotion_status, 0) + 1
-    logger.info(f"promotion_status distribution: {status_counts}")
-
-    if dry_run:
-        logger.info("dry-run: skipping PDS upload and DuckDB archive")
-        return {"point_count": atlas.point_count, "dry_run": 1}
-
-    atlas_bytes = atlas_json.encode("utf-8")
-    upload_atlas_to_pds(atlas_bytes, atlas.point_count, phi_handle, phi_password)
-    del atlas_bytes
-    archive_atlas_json(atlas_json, atlas.generated_at, atlas.point_count)
-
-    return {"point_count": atlas.point_count, "dry_run": 0}
-
-
-if __name__ == "__main__":
-    import argparse
-
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--dry-run", action="store_true")
-    args = parser.parse_args()
-    asyncio.run(phi_atlas(dry_run=args.dry_run))

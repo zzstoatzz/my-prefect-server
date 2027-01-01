@@ -13,11 +13,9 @@ The priority rules for promotion_status, in order:
                    a `summary` point
   4. raw         — everything else (including noise points with no real cluster)
 
-These tests call `.fn(...)` on the prefect tasks to skip the prefect machinery
-— no harness needed, runs in milliseconds.
 """
 
-from flows.phi_atlas import (
+from mps.phi_atlas import (
     AtlasPoint,
     _cluster_summaries,
     compute_lifecycle_metadata,
@@ -62,7 +60,7 @@ def test_layer_assignment_from_kind():
         ("handle-engaged", "private-working"),
     ]
     points = [_point(f"x-{kind}", kind) for kind, _ in cases]
-    compute_lifecycle_metadata.fn(points, [])
+    compute_lifecycle_metadata(points, [])
     for (kind, expected_layer), p in zip(cases, points, strict=True):
         assert p.layer == expected_layer, f"{kind} → {p.layer} (expected {expected_layer})"
 
@@ -85,7 +83,7 @@ def test_connected_outranks_promoted():
             }
         }
     ]
-    compute_lifecycle_metadata.fn([cited], connections)
+    compute_lifecycle_metadata([cited], connections)
     assert cited.promotion_status == "connected"
 
 
@@ -94,7 +92,7 @@ def test_public_layers_default_to_promoted():
     they're 'promoted' (the act of writing them was the promotion)."""
     kinds = ["note", "url", "post", "blog", "goal"]
     points = [_point(f"x-{k}", k) for k in kinds]
-    compute_lifecycle_metadata.fn(points, [])
+    compute_lifecycle_metadata(points, [])
     for p in points:
         assert p.promotion_status == "promoted", f"{p.kind} → {p.promotion_status}"
 
@@ -104,7 +102,7 @@ def test_private_working_promoted_when_clustered_with_public():
     public anchor nearby — phi has committed something on this theme."""
     obs = _point("obs-1", "observation", cluster_fine=5)
     card = _point("card-1", "note", cluster_fine=5)
-    compute_lifecycle_metadata.fn([obs, card], [])
+    compute_lifecycle_metadata([obs, card], [])
     assert obs.promotion_status == "promoted"
 
 
@@ -113,7 +111,7 @@ def test_private_working_summarized_when_clustered_with_summary():
     phi has at least synthesized it privately, even if not committed publicly."""
     obs = _point("obs-1", "observation", cluster_fine=7)
     summary = _point("sum-1", "summary", cluster_fine=7)
-    compute_lifecycle_metadata.fn([obs, summary], [])
+    compute_lifecycle_metadata([obs, summary], [])
     assert obs.promotion_status == "summarized"
 
 
@@ -122,7 +120,7 @@ def test_private_working_raw_when_alone():
     in its cluster is `raw` — the promotion-pressure candidate."""
     obs = _point("obs-1", "observation", cluster_fine=9)
     ix = _point("ix-1", "interaction", cluster_fine=9)
-    compute_lifecycle_metadata.fn([obs, ix], [])
+    compute_lifecycle_metadata([obs, ix], [])
     assert obs.promotion_status == "raw"
     assert ix.promotion_status == "raw"
 
@@ -132,7 +130,7 @@ def test_promoted_outranks_summarized():
     obs = _point("obs-1", "observation", cluster_fine=3)
     summary = _point("sum-1", "summary", cluster_fine=3)
     card = _point("card-1", "note", cluster_fine=3)
-    compute_lifecycle_metadata.fn([obs, summary, card], [])
+    compute_lifecycle_metadata([obs, summary, card], [])
     assert obs.promotion_status == "promoted"
 
 
@@ -143,7 +141,7 @@ def test_noise_cluster_minus_one_falls_to_raw():
     composition across noise points."""
     obs = _point("obs-1", "observation", cluster_fine=-1)
     card = _point("card-1", "note", cluster_fine=-1)
-    compute_lifecycle_metadata.fn([obs, card], [])
+    compute_lifecycle_metadata([obs, card], [])
     assert obs.promotion_status == "raw"
     # the card is itself public-knowledge → still promoted regardless of cluster
     assert card.promotion_status == "promoted"

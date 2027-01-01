@@ -1,8 +1,8 @@
 namespace pilot
 
 @derive(std.Json)
-struct DocketOptions { dry_run:bool = false }
-fn docket_form() -> prefect.Form<DocketOptions> { prefect.Form { defaults:DocketOptions {} } }
+struct PublicationOptions { dry_run:bool = false }
+fn publication_form() -> prefect.Form<PublicationOptions> { prefect.Form { defaults:PublicationOptions {} } }
 
 fn promotion_call(request:str) -> std.json.Value needs { Adapter,prefect.Report,std.sys.Clock } fails { prefect.Problem } {
     let row=Adapter.call(request)?
@@ -20,7 +20,7 @@ fn judge_cluster(key:str,index:u64,task:str) -> prefect.Completion<bool>
     prefect.Completion { value:flag(row,"emitted"), cached:flag(row,"cached"), metadata:.Some(prefect.member(row,"metadata")?) }
 }
 
-fn promote(options:DocketOptions) -> prefect.Finish
+fn promote(options:PublicationOptions) -> prefect.Finish
     needs { Adapter,prefect.Api,prefect.Report,std.sys.Clock,std.sys.Random } fails { prefect.Problem } {
     let key=block_token("anthropic-api-key")?
     let handle=block_token("atproto-handle")?
@@ -52,7 +52,7 @@ fn promote(options:DocketOptions) -> prefect.Finish
     prefect.Finish {}
 }
 
-fn docket(options:DocketOptions) -> prefect.Finish
+fn docket(options:PublicationOptions) -> prefect.Finish
     needs { prefect.Settings,std.sys.Process,std.sys.Fs,prefect.Api,prefect.Report,std.sys.Clock,std.sys.Random,std.tasks.Tasks } fails { prefect.Problem } {
     let result=with_timeout(std.time.seconds(1800)) { try {
         let child=open_adapter("promotion",["duckdb==2.0.1","genai-prices==0.4.2","pydantic-ai-slim[anthropic]==2.32.2","anthropic==0.125.0","atproto>=0.0.67"],true)?
