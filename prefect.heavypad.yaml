@@ -11,6 +11,15 @@ pull:
 # The Blood CLI supplies entrypoints and OpenAPI schemas from its typed flows.
 # Only the Python list below is consumed by prefect deploy --all.
 blood_deployments:
+  - name: bisk-snapshot
+    tags: [publish, heavypad]
+    description: "None"
+    parameters: {}
+    concurrency_limit: 1
+    concurrency_options: {collision_strategy: CANCEL_NEW}
+    schedules:
+      - schedule: {cron: '*/10 * * * *', timezone: UTC}
+        active: true
   - name: costs
     tags: [watch, heavypad]
     description: Collect infra costs from all connectors and snapshot them to PDS.
@@ -346,34 +355,6 @@ deployments:
       collision_strategy: CANCEL_NEW
     schedules:
       - cron: "30 8 * * *"
-        timezone: UTC
-        active: true
-
-  - name: bisk-snapshot
-    entrypoint: flows/bisk.py:bisk_snapshot
-    tags: [publish, heavypad]
-    work_pool:
-      name: heavypad-pool
-      job_variables:
-        command: >-
-          env PREFECT_PLUGINS_ENABLED=true PREFECT_PLUGINS_ALLOW=mps-secrets
-          uv run --no-project --with prefect==3.9.3
-          --with 'my-prefect-server @ git+https://github.com/zzstoatzz/my-prefect-server.git{{ $MPS_PIN }}'
-          prefect flow-run execute
-        env:
-          MPS_PIN: "{{ $MPS_PIN }}"
-          PREFECT_PLUGINS_ENABLED: "true"
-          PREFECT_PLUGINS_ALLOW: mps-secrets
-          PREFECT_LOCAL_STORAGE_PATH: /home/stoat/.local/share/prefect-home/results
-          BISK_R2_ENDPOINT: prefect-block://bisk-r2-endpoint
-          BISK_R2_ACCESS_KEY_ID: prefect-block://bisk-r2-access-key-id
-          BISK_R2_SECRET_ACCESS_KEY: prefect-block://bisk-r2-secret-access-key
-          BISK_R2_BUCKET: bisk
-    concurrency_limit:
-      limit: 1
-      collision_strategy: CANCEL_NEW
-    schedules:
-      - cron: "*/10 * * * *"
         timezone: UTC
         active: true
 

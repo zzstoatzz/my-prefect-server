@@ -26,7 +26,7 @@ fn deployment(policy: std.json.Value, current: std.json.Value, version: str) -> 
     let owner = match name {
         "stream-admission" => "heavypad-build-pool",
         "transform" => "heavypad-background-pool",
-        "costs" | "bufo-traffic" | "energy-report" | "mcp-atlas" | "watch-tangled-pulls" | "canary" | "status-page-bluesky" | "spindle-ci-watch" | "archive-key-watch" | "relay-health" | "watch-stream" => "heavypad-pool",
+        "bisk-snapshot" | "costs" | "bufo-traffic" | "energy-report" | "mcp-atlas" | "watch-tangled-pulls" | "canary" | "status-page-bluesky" | "spindle-ci-watch" | "archive-key-watch" | "relay-health" | "watch-stream" => "heavypad-pool",
         _ => "blood-home",
     }
     prefect.deployment(policy, current, version, owner, form)?

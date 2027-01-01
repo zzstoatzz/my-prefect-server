@@ -54,8 +54,16 @@ def test_approved_argv_and_identity(tmp_path):
         "@" + "a" * 40,
     )
     assert legacy["args"][-4:] == ["python", "-I", "-m", "prefect.engine"]
-    assert routes["bisk-snapshot"]["program"] == "/usr/bin/env"
-    assert UV in routes["bisk-snapshot"]["args"]
+    assert "bisk-snapshot" in NATIVE.values() and "bisk-snapshot" not in routes
+    prefixed = compile_route(
+        {
+            "command": "env PREFECT_PLUGINS_ENABLED=true uv run --no-project prefect flow-run execute",
+            "env": {},
+        },
+        "@" + "a" * 40,
+    )
+    assert prefixed["program"] == "/usr/bin/env"
+    assert UV in prefixed["args"]
     assert routes["home"]["program"] == UV
     assert "phi-curation" in NATIVE.values() and "phi-curation" not in routes
     dest = tmp_path / "routes.json"

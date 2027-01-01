@@ -39,12 +39,12 @@ fn event_id(seed: str) -> str {
     out
 }
 
-fn request_web(method: http.Method, url: str, headers: std.json.Value, body: str, timeout: u64, redirects: bool)
+fn request_web(method: http.Method, url: str, headers: std.json.Value, body: str, timeout: u64, redirects: bool, agent: str = "fleet-health/1")
     -> http.ClientResponse needs { http.Client } fails { prefect.Problem } {
     let req = http.ClientRequest.new(method,url)
         .with_timeout(http.ClientTimeout { connect_ms: timeout, headers_ms: timeout, idle_ms: timeout, total_ms: timeout })
         .with_max_response_bytes(4_194_304)
-        .with_header("User-Agent","fleet-health/1") catch { _ => fail prefect.problem("bad request") }
+        .with_header("User-Agent",agent) catch { _ => fail prefect.problem("bad request") }
     if !body.is_empty() { req = (move req).with_bytes_body(std.bytes.of_str(body)) }
     if headers is .Object { keys, values } {
         for i in 0..keys.len() {

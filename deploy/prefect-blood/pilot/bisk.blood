@@ -1,0 +1,300 @@
+namespace pilot
+
+priv const BISK_DAVE:str="did:plc:hovt6k22s64dq63jjmoyibk3"
+priv const BISK_COOP:str="did:plc:bty3nc67lteylmmb7hvgxeu5"
+priv const BISK_LINKS:str="https://constellation.microcosm.blue/xrpc"
+priv const BISK_DOCS:str="https://slingshot.microcosm.blue/xrpc"
+priv const BISK_BSKY:str="https://public.api.bsky.app/xrpc"
+
+// Trading switches at 06:00 UTC. During overtime the new calendar day's
+// posts must stay out of the previous day's race.
+fn bisk_round(now:f64) -> f64 { ((now-21600.0)/86400.0).floor()*86400.0 }
+
+fn bisk_param(value:str) -> str {
+    let bytes=std.bytes.of_str(value)
+    let out=""
+    for i in 0..bytes.len() {
+        let c=bytes[i]
+        if (c>=48 && c<=57) || (c>=65 && c<=90) || (c>=97 && c<=122) || c==45 || c==46 || c==95 || c==126 {
+            out.push(value[i..i+1])
+        } else { out.push("%${std.text.fmt_hex_u64(c.to_u64(),2)}") }
+    }
+    out
+}
+
+fn bisk_get(url:str) -> std.json.Value needs { http.Client } fails { prefect.Problem } {
+    let r=request_web(.Get,url,.Null,"",30000,true,"bisk-snapshot (zzstoatzz.io)")?
+    if r.status<200 || r.status>=300 { fail prefect.problem("HTTP ${r.status} fetching Bisk data") }
+    std.json.Value.parse_bytes(r.body) catch { _ => fail prefect.problem("invalid Bisk response") }
+}
+
+fn bisk_pds(did:str) -> str needs { http.Client } fails { prefect.Problem } {
+    let doc=bisk_get("$BISK_DOCS/blue.microcosm.identity.resolveMiniDoc?identifier=${bisk_param(did)}")?
+    let pds=prefect.field(doc,"pds")?
+    if !pds.starts_with("https://") || pds.contains("?") || pds.contains("#") { fail prefect.problem("bad Bisk PDS") }
+    pds
+}
+
+// The cursor always belongs to one task attempt. Restart at page one on
+// transport failure so no partial graph or truncated history can be published.
+fn bisk_pages(url:str) -> Vec<std.json.Value> needs { http.Client } fails { prefect.Problem } {
+    let output:Vec<std.json.Value>=[]
+    let seen=Set.new<str>()
+    let next=url.clone()
+    loop {
+        let page=bisk_get(next)?
+        for row in items(val(page,"records"))? { output.push(row.clone()) }
+        let cursor=txt(page,"cursor")
+        if cursor.is_empty() { return output }
+        if !seen.insert(cursor.clone()) { fail prefect.problem("Bisk pagination loop") }
+        next="$url&cursor=${bisk_param(cursor)}"
+    }
+}
+
+fn bisk_list(did:str,collection:str) -> Vec<std.json.Value> needs { http.Client } fails { prefect.Problem } {
+    let pds=bisk_pds(did)?
+    bisk_pages("$pds/xrpc/com.atproto.repo.listRecords?repo=${bisk_param(did)}&collection=$collection&limit=100")?
+}
+
+@derive(std.Json)
+struct BiskProfile { did:str, handle:str, displayName:std.json.Value, avatar:std.json.Value, followers:u64 }
+
+fn bisk_queries(ids:Vec<str>,path:str,key:str) -> Vec<str> {
+    let queries:Vec<str>=[]
+    let start=0u64
+    while start<ids.len() {
+        let end=std.num.min(start+25,ids.len())
+        let params:Vec<str>=[]
+        for i in start..end { params.push("$key=${bisk_param(ids[i])}") }
+        queries.push("$BISK_BSKY/$path?${std.text.join(params,"&")}")
+        start=end
+    }
+    queries
+}
+
+// Match the reference flow's best-effort policy for profile and feed HTTP
+// errors only. A successful malformed response still fails the task.
+fn bisk_optional(url:str) -> std.json.Value needs { http.Client } fails { prefect.Problem } {
+    bisk_get(url) catch { e => {
+        if e.message.starts_with("HTTP") { return std.json.Value.Null }
+        fail e
+    } }
+}
+
+fn bisk_profiles(ids:Vec<str>) -> Map<str,BiskProfile> needs { http.Client,std.tasks.Tasks } fails { prefect.Problem } {
+    let queries=bisk_queries(ids,"app.bsky.actor.getProfiles","actors")
+    let profiles=Map.new<str,BiskProfile>()
+    let offset=0u64
+    while offset<queries.len() {
+        let end=std.num.min(offset+8,queries.len())
+        let batch=std.tasks.par_map(queries[offset..end],{ url => try bisk_optional(url) })
+        for result in move batch {
+            let body=result?
+            if body.is_null() { continue }
+            for profile in items(val(body,"profiles"))? {
+                let did=prefect.field(profile,"did")?
+                profiles.insert(did.clone(),BiskProfile { did,handle:prefect.field(profile,"handle")?,
+                    displayName:val(profile,"displayName"),avatar:val(profile,"avatar"),followers:val(profile,"followersCount").as_u64() ?? 0u64 })
+            }
+        }
+        offset=end
+    }
+    profiles
+}
+
+fn bisk_pool() -> Vec<BiskProfile> needs { http.Client,std.tasks.Tasks,prefect.Report,std.sys.Clock } fails { prefect.Problem } {
+    let ids=Set.new<str>()
+    let _=ids.insert(BISK_DAVE.clone())
+    let backlinks=bisk_pages("$BISK_LINKS/blue.microcosm.links.getBacklinks?subject=${bisk_param(BISK_DAVE)}&source=app.bsky.graph.follow%3Asubject&limit=1000")?
+    for row in backlinks { let _=ids.insert(prefect.field(row,"did")?) }
+    for row in bisk_list(BISK_DAVE,"app.bsky.graph.follow")? { let _=ids.insert(prefect.field(val(row,"value"),"subject")?) }
+    let names:Vec<str>=[]
+    for id in ids.items_view() { names.push(id.clone()) }
+    names.sort()
+    let profiles=bisk_profiles(names)?
+    let pool:Vec<BiskProfile>=[]
+    for did in names {
+        if profiles.lookup(did) is .Some(p) && p.followers<10000 { pool.push(p) }
+    }
+    prefect.log(.None,20,"pool: ${pool.len()} under the Enhanced Grace Limit (EGL, 10,000 followers) of ${names.len()} in graph")?
+    pool
+}
+
+@derive(std.Json)
+struct BiskPost { uri:str, did:str, handle:str, avatar:std.json.Value, likes:u64 }
+
+fn bisk_posts(profile:BiskProfile,body:std.json.Value,start:f64) -> Vec<BiskPost> fails { prefect.Problem } {
+    let posts:Vec<BiskPost>=[]
+    if body.is_null() || val(body,"feed").is_null() { return posts }
+    for item in items(val(body,"feed"))? {
+        let post=val(item,"post")
+        if prefect.field(val(post,"author"),"did")?!=profile.did { continue }
+        let created=stamp(txt(val(post,"record"),"createdAt")) ?? continue
+        let likes=val(post,"likeCount").as_u64() ?? 0u64
+        if created<start || created>=start+86400.0 || likes<1 { continue }
+        posts.push(BiskPost { uri:prefect.field(post,"uri")?,did:profile.did.clone(),handle:profile.handle.clone(),avatar:profile.avatar.clone(),likes })
+    }
+    posts
+}
+
+fn bisk_feed(profile:BiskProfile,start:f64) -> Vec<BiskPost> needs { http.Client } fails { prefect.Problem } {
+    let url="$BISK_BSKY/app.bsky.feed.getAuthorFeed?actor=${bisk_param(profile.did)}&limit=60&filter=posts_no_replies"
+    bisk_posts(profile,bisk_optional(url)?,start)?
+}
+
+fn bisk_window(pool:Vec<BiskProfile>,now:f64) -> Vec<BiskPost> needs { http.Client,std.tasks.Tasks,prefect.Report,std.sys.Clock } fails { prefect.Problem } {
+    let start=bisk_round(now)
+    let posts:Vec<BiskPost>=[]
+    let authors=Set.new<str>()
+    let pos=0u64
+    while pos<pool.len() {
+        let end=std.num.min(pos+40,pool.len())
+        let results=std.tasks.par_map(pool[pos..end],{ p => try bisk_feed(p,start) })
+        for result in move results {
+            for entry in result? {
+                let _=authors.insert(entry.did.clone())
+                posts.push(entry.clone())
+            }
+        }
+        pos=end
+    }
+    posts.sort_by(|a:BiskPost,b:BiskPost| -> std.Ordering {
+        if a.likes>b.likes { return .Less }
+        if a.likes<b.likes { return .Greater }
+        .Equal
+    })
+    prefect.log(.None,20,"window: ${posts.len()} bisks (≥1 like) from ${authors.len()} chickens, UTC round ${iso(start)[0..10].clone()}")?
+    posts
+}
+
+@derive(std.Json)
+struct BiskWinner {
+    uri:str
+    did:str
+    likes:u64
+    crownedAt:str
+    handle:str=""
+    avatar:std.json.Value=.Null
+    postedAt:str=""
+}
+
+fn bisk_crown(value:std.json.Value) -> Option<BiskWinner> {
+    let text=txt(value,"text")
+    if !text.contains("New Top Chicken") { return .None }
+    let uri=txt(val(val(value,"embed"),"record"),"uri")
+    let parts=uri.split("/")
+    if parts.len()<3 || !uri.starts_with("at://") { return .None }
+    let pieces=text.split("got")
+    let raw=pieces[pieces.len()-1].split("likes")[0].replace(",","").trim()
+    let likes=std.num.parse_u64(raw) ?? return .None
+    .Some(BiskWinner { uri:uri.clone(),did:parts[2].clone(),likes,crownedAt:txt(value,"createdAt") })
+}
+
+fn bisk_coop() -> Vec<BiskWinner> needs { http.Client,std.tasks.Tasks,prefect.Report,std.sys.Clock } fails { prefect.Problem } {
+    let winners:Vec<BiskWinner>=[]
+    let ids=Set.new<str>()
+    let uris:Vec<str>=[]
+    for row in bisk_list(BISK_COOP,"app.bsky.feed.post")? {
+        if bisk_crown(val(row,"value")) is .Some(winner) {
+            let _=ids.insert(winner.did.clone())
+            uris.push(winner.uri.clone())
+            winners.push(winner)
+        }
+    }
+    let names:Vec<str>=[]
+    for id in ids.items_view() { names.push(id.clone()) }
+    let profiles=bisk_profiles(names)?
+    let posts=Map.new<str,std.json.Value>()
+    for url in bisk_queries(uris,"app.bsky.feed.getPosts","uris") {
+        let result=bisk_get(url)?
+        for post in items(val(result,"posts"))? { posts.insert(prefect.field(post,"uri")?,post.clone()) }
+    }
+    let kept:Vec<BiskWinner>=[]
+    for original in winners {
+        let post=posts.lookup(original.uri) ?? continue
+        let winner=original.clone()
+        let author=val(post,"author")
+        if profiles.lookup(winner.did) is .Some(profile) {
+            winner.handle=profile.handle.clone()
+            winner.avatar=profile.avatar.clone()
+        }
+        if winner.handle.is_empty() { winner.handle=prefect.field(author,"handle") ?? winner.did.clone() }
+        if winner.avatar.is_null() || winner.avatar.as_str()==.Some("") { winner.avatar=val(author,"avatar") }
+        winner.postedAt=prefect.field(val(post,"record"),"createdAt") ?? winner.crownedAt.clone()
+        kept.push(winner)
+    }
+    kept.sort_by(|a:BiskWinner,b:BiskWinner| -> std.Ordering { std.slice.cmp(std.bytes.of_str(b.crownedAt),std.bytes.of_str(a.crownedAt)) })
+    prefect.log(.None,20,"coop: ${kept.len()} viewable crownings (${winners.len()-kept.len()} dropped: gone/deactivated)")?
+    kept
+}
+
+test "Bisk overtime excludes next-day posts, reposts and zero likes" {
+    let midnight=stamp("2027-01-01T00:00:00Z")?
+    assert bisk_round(midnight+21599.0)==midnight-86400.0
+    assert bisk_round(midnight+21600.0)==midnight
+    let p=BiskProfile { did:"d",handle:"h",avatar:.Null,displayName:.Null,followers:1 }
+    let body=prefect.parse(r#"{"feed":[
+        {"post":{"author":{"did":"d"},"record":{"createdAt":"2026-12-31T18:00:00-06:00"},"uri":"inside","likeCount":1}},
+        {"post":{"author":{"did":"x"},"record":{"createdAt":"2027-01-01T00:00:00Z"},"uri":"repost","likeCount":9}},
+        {"post":{"author":{"did":"d"},"record":{"createdAt":"2027-01-02T00:00:00Z"},"uri":"next","likeCount":8}},
+        {"post":{"author":{"did":"d"},"record":{"createdAt":"2027-01-01T12:00:00Z"},"uri":"zero","likeCount":0}}
+    ]}"#)?
+    let kept=bisk_posts(p,body,midnight)?
+    assert kept.len()==1 && kept[0].uri=="inside"
+    let crown=bisk_crown(prefect.parse(r#"{"text":"New Top Chicken got 1,234 likes","embed":{"record":{"uri":"at://d/post/1"}}}"#)?) ?? fail prefect.problem("missing winner")
+    assert crown.did=="d" && crown.likes==1234
+}
+
+fn bisk_publish(body:str) -> str needs { prefect.Api,prefect.Settings,std.sys.Fs,std.sys.Process } fails { prefect.Problem } {
+    if prefect.Settings.var_non_empty("BISK_OUT") is .Some(path) {
+        std.sys.Fs.write_atomic(path,std.bytes.of_str(body)) catch { _ => fail prefect.problem("cannot save Bisk preview") }
+        return path
+    }
+    let endpoint=block_token("bisk-r2-endpoint")?
+    let access=block_token("bisk-r2-access-key-id")?
+    let secret=block_token("bisk-r2-secret-access-key")?
+    if !endpoint.starts_with("https://") { fail prefect.problem("invalid Bisk R2 endpoint") }
+    let env:Vec<str>=["RCLONE_CONFIG=/dev/null","PATH=/usr/bin:/bin",
+        "RCLONE_CONFIG_BISK_TYPE=s3","RCLONE_CONFIG_BISK_PROVIDER=Cloudflare","RCLONE_CONFIG_BISK_REGION=auto",
+        "RCLONE_CONFIG_BISK_ENDPOINT=$endpoint","RCLONE_CONFIG_BISK_ACCESS_KEY_ID=$access",
+        "RCLONE_CONFIG_BISK_SECRET_ACCESS_KEY=$secret","RCLONE_CONFIG_BISK_NO_CHECK_BUCKET=true"]
+    let _=rclone_transfer(env,["rcat","bisk:bisk/bisk.json","--size","${body.len()}",
+        "--s3-no-head","--header","Cache-Control: public, max-age=60",
+        "--retries","1","--low-level-retries","1"],body)?
+    "s3://bisk/bisk.json"
+}
+
+fn bisk_snapshot() needs { prefect.Api,prefect.Settings,prefect.Report,http.Client,std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random,std.tasks.Tasks } fails { prefect.Problem } {
+    let read=prefect.Retry { delays:[5,10,20],jitter:true }
+    let pool=read.step("build_pool",{ => try bisk_pool() })?
+    let at=prefect.now().replace("Z","+00:00")
+    let live=read.join(pool.input("pool"),"window_bisks",{ => try bisk_window(pool.value,epoch()) })?
+    let coop=read.step("all_time_coop",{ => try bisk_coop() })?
+    let profiles:Vec<std.json.Value>=[]
+    for p in pool.value {
+        let profile=std.json.object()
+        profile.push("did",.Str(p.did.clone()))
+        profile.push("handle",.Str(p.handle.clone()))
+        profile.push("displayName",p.displayName.clone())
+        profiles.push(profile.finish())
+    }
+    let result=std.json.object()
+    result.push("generatedAt",.Str(at))
+    result.push("graceLimit",prefect.parse("10000")?)
+    result.push("pool",prefect.parse(prefect.json(profiles))?)
+    result.push("live",prefect.parse(prefect.json(live.value))?)
+    result.push("coop",prefect.parse(prefect.json(coop.value))?)
+    let body=result.finish().encode()
+    let sources=pool.input("snapshot").also(live).also(coop)
+    let write=prefect.Retry { delays:[5,10],jitter:true }
+    let location=write.join(sources,"publish",{ => try bisk_publish(body) })?.value
+    prefect.log(.None,20,"published $location (${whole(body.len().to_f64()/1024.0)} KB)")?
+}
+
+fn bisk_flow() -> prefect.Finish needs { prefect.Api,prefect.Settings,prefect.Report,std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random,std.tasks.Tasks,std.sys.Net,std.sys.Poll,std.sys.TlsRoots,http.HostLookup } fails { prefect.Problem } {
+    let result=with_timeout(std.time.seconds(540)) {
+        provide { http.ClientFetch(http.ClientFetchConfig {}) } { try bisk_snapshot() }
+    } catch { _ => fail prefect.Problem { cause:.TimedOut,message:"Flow run exceeded timeout of 540 seconds" } }
+    let _=result?
+    prefect.Finish {}
+}

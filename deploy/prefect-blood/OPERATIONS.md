@@ -158,3 +158,27 @@ Split at inode changes and account for restarts via the journal. Never sum
 lifetime peaks as a concurrent peak. The energy_report model uses 3 W per
 busy core and 0.392 W per decimal GB. Anonymous memory is a proxy. Report
 these estimates separately from measured energy.
+
+## Native billing and Bisk snapshots
+
+Both flows require the HeavyPad installation of rclone at
+`/home/stoat/.local/bin/rclone`. Each child gets only its own remote configuration.
+The worker passes object bodies on stdin and keeps the child in the run's process
+group for cancellation.
+
+* Costs uses the existing backup remote in `~/.config/prefect-home/r2.env`.
+  Preserve the Fly and Voyage daily observations under `billing/` across
+  rollbacks. A dry run still retains observations. It skips the PDS publication.
+  Check all eight collection tasks. A provider failure after retries blocks the
+  write. A successful run named `Incomplete` publishes a lower bound and
+  lists the gaps. The deployed Cloudflare account, domain and plan charges
+  live in `pilot/cost_cloudflare.blood`.
+* Bisk uses the separate `bisk-r2-endpoint`, `bisk-r2-access-key-id` and
+  `bisk-r2-secret-access-key` blocks. Its publish task takes all three upstream
+  results. Verify the single PUT of `bisk/bisk.json`, JSON content type and
+  60-second cache policy. Trading resets at 06:00 UTC. Compare the pool,
+  live entries and viewable crownings against recent runs in the same round.
+
+Use `checks/native/run.sh` for replay checks. It builds a disposable worker
+with loopback providers and separate storage. Keep the production schedule
+as the only source of live publications.

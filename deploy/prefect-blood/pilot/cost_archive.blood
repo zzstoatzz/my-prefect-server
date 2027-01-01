@@ -22,26 +22,6 @@ fn billing_archive(prefix:str) -> BillingArchive needs { std.sys.Fs } fails { pr
     BillingArchive { root:"r2:$bucket/$prefix",env }
 }
 
-fn BillingArchive.exec(store:BillingArchive,args:Vec<str>,input:str) -> str needs { std.sys.Process } fails { prefect.Problem } {
-    let cmd=std.sys.command("/home/stoat/.local/bin/rclone")
-    cmd.env=.Some(store.env.clone())
-    for arg in args { std.sys.arg(mut cmd,arg) }
-    std.sys.timeout(mut cmd,120000000000)
-    let opts=std.sys.SpawnOptions.piped()
-    opts.own_group=false
-    let child=std.sys.spawn_io(cmd,opts) catch { _ => fail prefect.problem("cannot launch billing archive transfer") }
-    if !input.is_empty() {
-        if (try child.write_all(std.bytes.of_str(input))) is .Err {
-            child.abort()
-            fail prefect.problem("cannot send billing observation")
-        }
-    }
-    child.close_stdin()
-    let out=child.close() catch { _ => fail prefect.problem("billing archive timed out") }
-    if out.status is .Code { code } && code==0 { return out.stdout }
-    fail prefect.problem("billing archive transfer failed")
-}
-
 fn billing_hash(text:str) -> str {
     let out=""
     for b in std.crypto.sha256(text) { out.push(std.text.fmt_hex_u64(b.to_u64(),2)) }
@@ -51,7 +31,7 @@ fn billing_hash(text:str) -> str {
 fn BillingArchive.retain(store:BillingArchive,month:str,observations:Vec<str>) -> Vec<std.json.Value> needs { std.sys.Process } fails { prefect.Problem } {
     let result:Vec<std.json.Value>=[]
     let keys=Set.new<str>()
-    let archived=store.exec(["cat",store.root.clone(),"--separator","\n","--include","$month-*/**","--checkers","2"],"")?
+    let archived=rclone_transfer(store.env,["cat",store.root.clone(),"--separator","\n","--include","$month-*/**","--checkers","2"],"")?
     for line in archived.split("\n") {
         if line.trim().is_empty() { continue }
         let value=prefect.parse(line)?
@@ -67,7 +47,7 @@ fn BillingArchive.retain(store:BillingArchive,month:str,observations:Vec<str>) -
         let day=prefect.field(value,"day")?
         if day.len()!=10 || !day.starts_with("$month-") || day.contains("/") { fail prefect.problem("invalid observation day") }
         let _=stamp("${day}T00:00:00Z")?
-        let _=store.exec(["rcat","${store.root}$day/$digest.json","--size","${body.len()}","--header-upload","Content-Type: application/json"],body)?
+        let _=rclone_transfer(store.env,["rcat","${store.root}$day/$digest.json","--size","${body.len()}","--header-upload","Content-Type: application/json"],body)?
         result.push(value)
     }
     result

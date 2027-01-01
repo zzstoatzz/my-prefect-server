@@ -1,0 +1,22 @@
+namespace pilot
+
+// Pipe object bytes on stdin and pass only the per-remote environment.
+fn rclone_transfer(env:Vec<str>,args:Vec<str>,input:str) -> str needs { std.sys.Process } fails { prefect.Problem } {
+    let cmd=std.sys.command("/home/stoat/.local/bin/rclone")
+    cmd.env=.Some(env.clone())
+    for arg in args { std.sys.arg(mut cmd,arg) }
+    std.sys.timeout(mut cmd,120000000000)
+    let opts=std.sys.SpawnOptions.piped()
+    opts.own_group=false
+    let child=std.sys.spawn_io(cmd,opts) catch { _ => fail prefect.problem("cannot launch object storage transfer") }
+    if !input.is_empty() {
+        if (try child.write_all(std.bytes.of_str(input))) is .Err {
+            child.abort()
+            fail prefect.problem("cannot send object body")
+        }
+    }
+    child.close_stdin()
+    let out=child.close() catch { _ => fail prefect.problem("object storage timed out") }
+    if out.status is .Code { code } && code==0 { return out.stdout }
+    fail prefect.problem("object storage transfer failed")
+}

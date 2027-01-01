@@ -35,6 +35,7 @@ sed -i 's|https://logfire-us.pydantic.dev/v2/query|http://127.0.0.1:24974/query|
 sed -i '/^    let doc=prefect.Api.get.*operator-atproto-creds/c\    let doc=prefect.parse(r#"{"data":{"value":{"handle":"zzstoatzz.io","password":"fixture"}}}"#)?' pilot/pds.blood
 ! grep -Eq 'logfire-us.pydantic.dev|operator-atproto-creds' pilot/{traffic,pds}.blood || exit 1
 uv run --offline --no-project python "$base/checks/native/prepare_costs.py"
+uv run --offline --no-project python "$base/checks/native/prepare_bisk.py"
 blood build pilot -o fake
 container=$(docker run --pull=never --rm -d -p 127.0.0.1:24970:4200 --memory 512m --cpus 1 "$image")
 curl -fsS --noproxy '*' --retry-all-errors --retry 6 --retry-delay 1 http://127.0.0.1:24970/api/health >/dev/null
@@ -47,3 +48,4 @@ uv run --offline --no-project python "$base/checks/native/transform.py"
 uv run --offline --no-project python "$base/checks/native/energy.py"
 uv run --offline --no-project python "$base/checks/native/traffic.py"
 uv run --offline --no-project python "$base/checks/native/costs.py"
+uv run --offline --no-project python "$base/checks/native/bisk.py"

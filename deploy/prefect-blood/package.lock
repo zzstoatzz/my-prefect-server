@@ -15,8 +15,8 @@ Lock {
       name: "prefect"
       url: "https://knotless.dev/zzstoatzz.io/prefect-blood"
       version: "0.1.0"
-      commit: "ca738a559e8575c309fe509fc1272f9a09bd82da"
-      hash: "blake3:54ff8c66d5c70d1f1ec312dc033aff944dab5024f2f4ae15f175614d82f7cc08"
+      commit: "e399bb4b0db05c5eeb20fcc5fa325445a455ac74"
+      hash: "blake3:1117ef80b172d6a1923b017330837637281db5d2e20c7aea2d3693cb579daf7a"
       path: "prefect"
       deps: ["http"]
       caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
