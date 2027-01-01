@@ -40,6 +40,13 @@ fn backup_form() -> prefect.Form<BackupFreshness> { prefect.Form { defaults: Bac
 ] } }
 
 fn workflow(name: str, params: std.json.Value, host: HostInputs) -> prefect.Finish needs { std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, prefect.Api, prefect.Report, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, http.HostLookup, http.Client, std.tasks.Tasks } fails { prefect.Problem } {
+    if phi_deployment(name) {
+        let options = phi_params(params)?
+        let result = with_timeout(std.time.seconds(120)) { try trigger_phi(options) } catch { _ =>
+            fail prefect.Problem { cause: .TimedOut, message: "Flow run exceeded timeout of 120 seconds" }
+        }
+        return result?
+    }
     match name {
         "mcp-fleet-health" => mcp_health(prefect.bind(mcp_form(),params)?)?,
         "status-page-bluesky" => publish_changes(name,status_watch(status_options(params)?)?)?,
@@ -57,6 +64,7 @@ fn workflow(name: str, params: std.json.Value, host: HostInputs) -> prefect.Fini
 }
 
 fn form_schema(name: str) -> str fails { prefect.Problem } {
+    if phi_deployment(name) { return prefect.schema(phi_form())? }
     match name {
         "archive-key-watch" => prefect.schema(archive_form())?,
         "mcp-fleet-health" => prefect.schema(mcp_form())?,

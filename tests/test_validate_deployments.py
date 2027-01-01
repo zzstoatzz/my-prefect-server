@@ -246,3 +246,27 @@ def test_trio_keeps_one_native_route_and_schedule(config):
         assert dep["concurrency_options"] == {"collision_strategy": "CANCEL_NEW"}
         cron = "12 * * * *" if mcp else "*/5 * * * *"
         assert dep["schedules"] == [{"schedule": {"cron": cron, "timezone": "UTC"}, "active": True}]
+
+
+def test_phi_slots_preserve_trigger_and_schedule_policies(config):
+    policies = {d["name"]: d for d in config["blood_deployments"]}
+    for slot, cron in {
+        "curation": "0 3 * * 1",
+        "likes-review": "0 20 * * 0",
+        "editorial": "0 15 * * *",
+        "character-retro": "0 17 1 * *",
+        "chicken-scout": "0 18 * * *",
+        "chicken-precheck": "0 4 * * *",
+        "pull-review": None,
+    }.items():
+        dep = policies["phi-" + slot]
+        assert dep["parameters"] == {"slot": slot}
+        assert dep["concurrency_limit"] == 1
+        assert dep["concurrency_options"]["collision_strategy"] == (
+            "CANCEL_NEW" if cron else "ENQUEUE"
+        )
+        assert dep["schedules"] == (
+            [{"schedule": {"cron": cron, "timezone": "UTC"}, "active": True}] if cron else []
+        )
+    policies["phi-pull-review"]["schedules"] = policies["phi-curation"]["schedules"]
+    assert any("trigger-only" in error for error in check(config)[0])

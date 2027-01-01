@@ -4,6 +4,13 @@ fn deployment(policy: std.json.Value, current: std.json.Value, version: str) -> 
     let name = prefect.field(policy, "name")?
     let form = form_schema(name)?
     let params = prefect.member(policy, "parameters")?
+    if phi_deployment(name) {
+        let options = phi_params(params)?
+        if name != "phi-${options.slot}" || options.validate_only || !options.material.is_empty() {
+            fail prefect.problem("wrong default Phi slot")
+        }
+        return prefect.deployment(policy, current, version, "heavypad-pool", form)?
+    }
     match name {
         "diagnostics" => { let _ = prefect.bind(diagnostics_form(), params)? }
         "backup-freshness" => { let _ = prefect.bind(backup_form(), params)? }
@@ -23,7 +30,7 @@ fn register(raw: str, version: str, apply: bool) needs { prefect.Api, std.sys.St
     let policy = prefect.parse(raw)?
     let name = prefect.field(policy, "name")?
     let _ = form_schema(name)?
-    let current = if name=="status-page-bluesky" { prefect.lookup("status-page",name)? } else { prefect.existing(name)? }
+    let current = if phi_deployment(name) { prefect.lookup("phi-trigger", name)? } else if name=="status-page-bluesky" { prefect.lookup("status-page",name)? } else { prefect.existing(name)? }
     let body = deployment(policy, current, version)?
     if !apply { return prefect.output(body)? }
     let id = prefect.register(current, body)?

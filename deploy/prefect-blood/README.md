@@ -22,3 +22,9 @@ The schema command prints the form Prefect uses for manual runs. With cached pac
 Run the [fixture sweep](FLEET.md) before changing alerts. Follow [release and rollback](OPERATIONS.md#release-and-rollback) for live changes.
 
 See [ecosystem monitoring](ECOSYSTEM.md) for the private project watcher and its backfill policy.
+
+## Phi and migration checks
+
+[Phi](pilot/phi.blood) runs one definition for seven slots. Six use their original UTC clocks. Pull review is trigger-only. Use `bash checks/phi/run.sh` with cached packages and the local Zig image to exercise actual retry decisions and a loopback control endpoint. Never probe a real slot by sending a regular trigger. The live validation parameter checks health and a reserved nonexistent slot, returning Validated without starting a pass.
+
+The [migration order and safety checks](MIGRATIONS.md) cover the remaining pools. The older Python Phi function remains available to offline reference tests and direct callers including the drift audit.

@@ -103,10 +103,14 @@ def validate_deployments(config: dict, *, root: Path, release_pin: str | None = 
             "schedules",
             "concurrency_limit",
             "concurrency_options",
+            "description",
         }:
             errors.append(f"{name}: unexpected Blood policy field")
         schedules = dep.get("schedules")
-        if (
+        if name == "phi-pull-review":
+            if schedules != []:
+                errors.append(f"{name}: trigger-only deployment must have no schedules")
+        elif (
             not isinstance(schedules, list)
             or len(schedules) != 1
             or not isinstance(schedules[0], dict)

@@ -11,6 +11,67 @@ pull:
 # The Blood CLI supplies entrypoints and OpenAPI schemas from its typed flows.
 # Only the Python list below is consumed by prefect deploy --all.
 blood_deployments:
+  - name: phi-curation
+    tags: [phi, heavypad]
+    description: "Trigger phi's named pass `slot` via the bot's control API."
+    parameters: {slot: curation}
+    concurrency_limit: 1
+    concurrency_options: {collision_strategy: CANCEL_NEW}
+    schedules:
+      - schedule: {cron: '0 3 * * 1', timezone: UTC}
+        active: true
+  - name: phi-likes-review
+    tags: [phi, heavypad]
+    description: "Trigger phi's named pass `slot` via the bot's control API."
+    parameters: {slot: likes-review}
+    concurrency_limit: 1
+    concurrency_options: {collision_strategy: CANCEL_NEW}
+    schedules:
+      - schedule: {cron: '0 20 * * 0', timezone: UTC}
+        active: true
+  - name: phi-editorial
+    tags: [phi, heavypad]
+    description: "Trigger phi's named pass `slot` via the bot's control API."
+    parameters: {slot: editorial}
+    concurrency_limit: 1
+    concurrency_options: {collision_strategy: CANCEL_NEW}
+    schedules:
+      - schedule: {cron: '0 15 * * *', timezone: UTC}
+        active: true
+  - name: phi-character-retro
+    tags: [phi, heavypad]
+    description: "Trigger phi's named pass `slot` via the bot's control API."
+    parameters: {slot: character-retro}
+    concurrency_limit: 1
+    concurrency_options: {collision_strategy: CANCEL_NEW}
+    schedules:
+      - schedule: {cron: '0 17 1 * *', timezone: UTC}
+        active: true
+  - name: phi-chicken-scout
+    tags: [phi, heavypad]
+    description: "Trigger phi's named pass `slot` via the bot's control API."
+    parameters: {slot: chicken-scout}
+    concurrency_limit: 1
+    concurrency_options: {collision_strategy: CANCEL_NEW}
+    schedules:
+      - schedule: {cron: '0 18 * * *', timezone: UTC}
+        active: true
+  - name: phi-chicken-precheck
+    tags: [phi, heavypad]
+    description: "Trigger phi's named pass `slot` via the bot's control API."
+    parameters: {slot: chicken-precheck}
+    concurrency_limit: 1
+    concurrency_options: {collision_strategy: CANCEL_NEW}
+    schedules:
+      - schedule: {cron: '0 4 * * *', timezone: UTC}
+        active: true
+  - name: phi-pull-review
+    tags: [phi, heavypad]
+    description: "phi reviews a gardener pull and comments a VERDICT line"
+    parameters: {slot: pull-review}
+    concurrency_limit: 1
+    concurrency_options: {collision_strategy: ENQUEUE}
+    schedules: []
   - name: ecosystem-watch
     tags: [watch, heavypad, ecosystem]
     parameters: {}
@@ -150,99 +211,6 @@ deployments:
         env:
           MPS_PIN: "{{ $MPS_PIN }}"
           PRESENCE_HUE_ENV_FILE: /home/stoat/.config/presence/hue-env.json
-
-  - name: phi-curation
-    entrypoint: flows/phi_trigger.py:phi_trigger
-    tags: [phi, heavypad]
-    work_pool: &heavypad_phi
-      name: heavypad-pool
-      job_variables:
-        command: >-
-          uv run --no-project --with prefect==3.9.3
-          --with 'mps @ git+https://github.com/zzstoatzz/my-prefect-server.git{{ $MPS_PIN }}#subdirectory=packages/mps'
-          prefect flow-run execute
-        env:
-          MPS_PIN: "{{ $MPS_PIN }}"
-          PREFECT_LOCAL_STORAGE_PATH: /home/stoat/.local/share/prefect-home/results
-    parameters:
-      slot: curation
-    concurrency_limit:
-      limit: 1
-      collision_strategy: CANCEL_NEW
-    schedules:
-      - cron: "0 3 * * 1"
-        timezone: UTC
-        active: true
-
-  - name: phi-likes-review
-    entrypoint: flows/phi_trigger.py:phi_trigger
-    tags: [phi, heavypad]
-    work_pool: *heavypad_phi
-    parameters:
-      slot: likes-review
-    concurrency_limit:
-      limit: 1
-      collision_strategy: CANCEL_NEW
-    schedules:
-      - cron: "0 20 * * 0"
-        timezone: UTC
-        active: true
-
-  - name: phi-editorial
-    entrypoint: flows/phi_trigger.py:phi_trigger
-    tags: [phi, heavypad]
-    work_pool: *heavypad_phi
-    parameters:
-      slot: editorial
-    concurrency_limit:
-      limit: 1
-      collision_strategy: CANCEL_NEW
-    schedules:
-      - cron: "0 15 * * *"
-        timezone: UTC
-        active: true
-
-  - name: phi-character-retro
-    entrypoint: flows/phi_trigger.py:phi_trigger
-    tags: [phi, heavypad]
-    work_pool: *heavypad_phi
-    parameters:
-      slot: character-retro
-    concurrency_limit:
-      limit: 1
-      collision_strategy: CANCEL_NEW
-    schedules:
-      - cron: "0 17 1 * *"
-        timezone: UTC
-        active: true
-
-  - name: phi-chicken-scout
-    entrypoint: flows/phi_trigger.py:phi_trigger
-    tags: [phi, heavypad]
-    work_pool: *heavypad_phi
-    parameters:
-      slot: chicken-scout
-    concurrency_limit:
-      limit: 1
-      collision_strategy: CANCEL_NEW
-    schedules:
-      - cron: "0 18 * * *"
-        timezone: UTC
-        active: true
-
-  - name: phi-chicken-precheck
-    entrypoint: flows/phi_trigger.py:phi_trigger
-    tags: [phi, heavypad]
-    work_pool: *heavypad_phi
-    parameters:
-      slot: chicken-precheck
-    concurrency_limit:
-      limit: 1
-      collision_strategy: CANCEL_NEW
-    schedules:
-      - cron: "0 4 * * *"
-        timezone: UTC
-        active: true
 
   - name: mcp-atlas
     entrypoint: flows/mcp_atlas/crawl.py:mcp_atlas
@@ -831,27 +799,6 @@ deployments:
       active: true
 
   # Remaining cohorts: clocks inactive until qualification and caller handoff.
-  - name: phi-pull-review
-    tags:
-    - phi
-    - heavypad
-    description: phi reviews a gardener pull and comments a VERDICT line
-    entrypoint: flows/phi_trigger.py:phi_trigger
-    work_pool:
-      name: heavypad-pool
-      job_variables:
-        command: env PREFECT_PLUGINS_ENABLED=true PREFECT_PLUGINS_ALLOW=mps-secrets PREFECT_LOCAL_STORAGE_PATH=/home/stoat/prefect-analytics/storage
-          uv run --no-project --with prefect==3.9.3 --with 'my-prefect-server @ git+https://github.com/zzstoatzz/my-prefect-server.git{{
-          $MPS_PIN }}' prefect flow-run execute
-        env:
-          MPS_PIN: '{{ $MPS_PIN }}'
-          PREFECT_UI_URL: https://prefect-server.waow.tech
-    parameters:
-      slot: pull-review
-    schedules: []
-    concurrency_limit:
-      limit: 1
-      collision_strategy: ENQUEUE
   - name: pi-agent
     pull:
     - prefect.deployments.steps.run_shell_script:

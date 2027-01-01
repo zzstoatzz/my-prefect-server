@@ -44,7 +44,7 @@ def test_approved_argv_and_identity(tmp_path):
     assert routes["bisk-snapshot"]["program"] == "/usr/bin/env"
     assert UV in routes["bisk-snapshot"]["args"]
     assert routes["home"]["program"] == UV
-    assert any("mps @ git+" in v and "a" * 40 in v for v in routes["phi-curation"]["args"])
+    assert "phi-curation" in NATIVE.values() and "phi-curation" not in routes
     dest = tmp_path / "routes.json"
     publish(dest, routes)
     assert "redacted" not in dest.read_text()

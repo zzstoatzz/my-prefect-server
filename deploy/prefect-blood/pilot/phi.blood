@@ -1,0 +1,72 @@
+namespace pilot
+
+@derive(std.Json)
+struct PhiOptions { slot: str = "", material: str = "", validate_only: bool = false }
+
+fn phi_form() -> prefect.Form<PhiOptions> {
+    prefect.Form { defaults: PhiOptions {}, fields: [
+        prefect.Field { name: "slot", kind: .RequiredText },
+        prefect.Field { name: "material", kind: .Text },
+    ] }
+}
+
+fn phi_deployment(name: str) -> bool {
+    match name {
+        "phi-curation" | "phi-likes-review" | "phi-editorial" | "phi-character-retro" |
+        "phi-chicken-scout" | "phi-chicken-precheck" | "phi-pull-review" => true,
+        _ => false,
+    }
+}
+
+fn phi_params(params: std.json.Value) -> PhiOptions fails { prefect.Problem } {
+    let options = prefect.bind(phi_form(), params)?
+    if !prefect.valid_name(options.slot) { fail prefect.problem("invalid Phi slot") }
+    options
+}
+
+fn phi_body(material: str) -> str {
+    if material.is_empty() { return "" }
+    let body = std.json.object()
+    body.push("material", .Str(material.clone()))
+    body.finish().encode()
+}
+
+fn trigger_phi(options: PhiOptions) -> prefect.Finish
+    needs { prefect.Api, prefect.Report, http.Client, std.sys.Clock } fails { prefect.Problem } {
+    let token = block_token("phi-control-token")?
+    let base = "https://phi.zzstoatzz.io"
+    let headers = plain_headers("Authorization", "Bearer $token")
+    if options.validate_only {
+        let health = request_web(.Get, "$base/health", .Null, "", 30000, false)?
+        if health.status < 200 || health.status >= 300 ||
+            txt(std.json.Value.parse_bytes(health.body) catch { _ => fail prefect.problem("invalid health response") }, "status") != "healthy" {
+            fail prefect.problem("Phi is not healthy")
+        }
+        let probe = request_web(.Post, "$base/api/control/trigger/__prefect_validate__", headers, "", 30000, false)?
+        if probe.status != 404 { fail prefect.problem("unexpected Phi validation HTTP ${probe.status}") }
+        let data = std.json.Value.parse_bytes(probe.body) catch { _ => fail prefect.problem("invalid validation response") }
+        for slot in items(val(data, "slots"))? {
+            if slot.as_str() == .Some(options.slot.clone()) {
+                return prefect.Finish { name: "Validated", message: "Authenticated Phi slot ${options.slot}; no pass started" }
+            }
+        }
+        fail prefect.problem("Phi does not advertise slot ${options.slot}")
+    }
+    let body = phi_body(options.material)
+    if !body.is_empty() { headers = put(headers, "Content-Type", .Str("application/json"))? }
+    let r = request_web(.Post, "$base/api/control/trigger/${options.slot}", headers, body, 30000, false)?
+    if r.status < 200 || r.status >= 300 { fail prefect.problem("Phi returned HTTP ${r.status}") }
+    let result = std.json.Value.parse_bytes(r.body) catch { _ => fail prefect.problem("invalid Phi trigger response") }
+    prefect.log(.None, 20, "triggered: ${result.encode()}")?
+    prefect.Finish {}
+}
+
+test "Phi clock slots omit a body and review material remains one JSON string" {
+    assert phi_body("") == ""
+    let material = "at://x/sh.tangled.repo.pull/1\n\"quoted\""
+    assert prefect.field(prefect.parse(phi_body(material))?, "material")? == material
+    let options = phi_params(prefect.parse(r#"{"slot":"curation"}"#)?)?
+    assert !options.validate_only && options.material.is_empty()
+    assert (try phi_params(prefect.parse(r#"{"slot":"../other"}"#)?)) is .Err
+    assert (try phi_params(prefect.parse(r#"{"slot":"x","validate_only":"true"}"#)?)) is .Err
+}

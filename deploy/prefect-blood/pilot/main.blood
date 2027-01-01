@@ -1,5 +1,12 @@
 namespace pilot
 
+fn attempt(run: prefect.Run, token: str, host: HostInputs)
+    needs { std.sys.Host, prefect.Settings, prefect.Api, http.Client, http.HostLookup, std.tasks.Tasks } fails { prefect.Problem } {
+    provide { prefect.Buffered, prefect.Reporter(run.id, run.attempt) } {
+        prefect.execute(run, token, { => try workflow(run.name, run.params, host) })?
+    }
+}
+
 fn start(args: Vec<str>, token: str) needs { std.sys.Host, prefect.Settings, prefect.Api, http.Client, http.HostLookup, std.tasks.Tasks } fails { prefect.Problem } {
     if args.len() == 2 && args[0] == "lifecycle" { return prefect.lifecycle(args[1], token)? }
     if args.len() == 3 && (args[0] == "register" || args[0] == "plan") { return register(args[2], args[1], args[0] == "register")? }
@@ -50,10 +57,9 @@ fn start(args: Vec<str>, token: str) needs { std.sys.Host, prefect.Settings, pre
     if args.len() == 1 && args[0] == "inspect" { return inspect_host(home)? }
     if args.len() == 2 && args[0] == "run" {
         let host = host_inputs(home)
-        let run = prefect.begin(args[1])?
-        provide { prefect.Buffered, prefect.Reporter(run.id, run.attempt) } {
-            return prefect.execute(run, token, { => try workflow(run.name, run.params, host) })?
-        }
+        return prefect.drive(args[1], { name => if phi_deployment(name) { 2u64 } else { 0u64 } }, { run =>
+            try attempt(run, token, host)
+        })?
     }
     if args.len() == 1 && args[0] == "serve" { return prefect.serve(token)? }
     fail prefect.problem("expected schema NAME, plan|register VERSION JSON, inspect, serve or run UUID")
