@@ -14,50 +14,13 @@ struct Sweep {
 
 fn fleet_form() -> prefect.Form<FleetHealth> { prefect.Form { defaults: FleetHealth {} } }
 
-// Each probe is a plain program. Keep API credentials out of its environment
-// and pass only the Fly token to the two consumers over the input pipe.
-fn probe(name: str, checks: str) -> std.json.Value needs { std.sys.Process, prefect.Report, prefect.Api } fails { prefect.Problem } {
-    let request = "{\"name\":${prefect.json(name)},\"run\":${prefect.json(prefect.Report.flow_id())},\"checks\":$checks"
-    if name == "fly" || name == "zds" {
-        let block = prefect.Api.get("/block_types/slug/secret/block_documents/name/fly-api-token?include_secrets=true")?
-        let token = prefect.field(prefect.member(block, "data")?, "value")?
-        request.push(",\"token\":${prefect.json(token)}")
-    }
-    if name == "zds" {
-        let cursor = prefect.Api.get("/variables/name/zds-follow-notified") catch { e => {
-            if !e.missing { fail e }
-            std.json.Value.Null
-        } }
-        request.push(",\"notified\":${prefect.json(prefect.field(cursor, "value") ?? "")}")
-    }
-    request.push("}")
-    let cmd = std.sys.command("./fleet/.venv/bin/python")
-    std.sys.arg(mut cmd, "-B")
-    std.sys.arg(mut cmd, "-m")
-    std.sys.arg(mut cmd, "flows.fleet_probe")
-    cmd.env = .Some(["PYTHONPATH=fleet:fleet/packages/mps/src", "PYTHONUTF8=1"])
-    std.sys.timeout(mut cmd, 60_000_000_000)
-    let opts = std.sys.SpawnOptions.piped()
-    opts.own_group = false
-    let child = std.sys.spawn_io(cmd, opts) catch { _ => fail prefect.problem("could not start $name") }
-    child.write_all(std.bytes.of_str(request)) catch { _ => {
-        child.abort()
-        fail prefect.problem("could not send input to $name")
-    } }
-    let out = child.close() catch { _ => fail prefect.problem("$name timed out or failed") }
-    if out.status != (std.sys.Exit.Code { code: 0 }) { fail prefect.problem("$name exited unsuccessfully") }
-    let value = std.json.Value.parse(out.stdout) catch { _ => fail prefect.problem("invalid reply from $name") }
-    if value.get_view("error") is .Some(err) { fail prefect.problem(err.as_str() ?? "probe failed") }
-    value
-}
-
-fn fleet_check(name: str) -> std.json.Value needs { prefect.Report, std.sys.Clock, std.sys.Random, std.sys.Process, prefect.Api } {
+fn fleet_check(name: str) -> std.json.Value needs { prefect.Report, std.sys.Clock, std.sys.Random, http.Client, prefect.Api } {
     let delays: Vec<u64> = match name {
         "stream" => [15],
         "evergreen" | "fly" | "zds" => [2, 5, 10],
         _ => [],
     }
-    let result = try prefect.retry_task(name, .None, delays, delays.len() > 1, { _ => try probe(name, "{}") })
+    let result = try prefect.retry_task(name, .None, delays, delays.len() > 1, { _ => try probe(name) })
     match result {
         .Ok(item) => item.value,
         .Err(e) => {
@@ -68,16 +31,15 @@ fn fleet_check(name: str) -> std.json.Value needs { prefect.Report, std.sys.Cloc
     }
 }
 
-fn sweep() -> Sweep needs { prefect.Report, std.sys.Clock, std.sys.Random, std.sys.Process, prefect.Api, std.tasks.Tasks } fails { prefect.Problem } {
+fn sweep() -> Sweep needs { prefect.Report, std.sys.Clock, std.sys.Random, http.Client, prefect.Api, std.tasks.Tasks } fails { prefect.Problem } {
     let names: Vec<str> = ["stream", "evergreen", "fly", "zds", "relay-eval", "jetstream.waow.tech", "hub", "pull-comment-bridge", "noti sync"]
     let results = std.tasks.par_map(names, { name => fleet_check(name) })
     let checks = std.json.object()
     for i in 0..names.len() { checks.push(names[i], results[i]) }
-    let report = probe("report", checks.finish().encode())?
-    std.json.decode<Sweep>(report.encode()) catch { _ => fail prefect.problem("invalid sweep report") }
+    report_sweep(checks.finish(),run_link())?
 }
 
-fn fleet_health() -> prefect.Finish needs { prefect.Report, std.sys.Clock, std.sys.Random, std.sys.Process, prefect.Api, std.tasks.Tasks } fails { prefect.Problem } {
+fn fleet_health() -> prefect.Finish needs { prefect.Report, std.sys.Clock, std.sys.Random, http.Client, prefect.Api, std.tasks.Tasks } fails { prefect.Problem } {
     let report = sweep()?
     let data = std.text.join(report.rows, "\n")
     let _ = prefect.Api.post("/artifacts/", "{\"key\":\"fleet-health\",\"type\":\"markdown\",\"description\":\"latest fleet health sweep\",\"flow_run_id\":${prefect.json(prefect.Report.flow_id())},\"data\":${prefect.json(data)}}")?
@@ -97,7 +59,7 @@ fn fleet_health() -> prefect.Finish needs { prefect.Report, std.sys.Clock, std.s
     prefect.Finish { message: report.failure.clone(), failed: !report.failure.is_empty(), checkpoint }
 }
 
-fn preview_fleet() needs { std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, prefect.Api } fails { prefect.Problem } {
+fn preview_fleet() needs { std.sys.Clock, std.sys.Random, http.Client, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, prefect.Api } fails { prefect.Problem } {
     provide { prefect.Reporter("00000000-0000-4000-8000-000000000000", 1) } {
         let sample = sweep()?
         prefect.Report.close()

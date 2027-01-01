@@ -1,0 +1,81 @@
+namespace pilot
+
+fn val(o: std.json.Value, k: str) -> std.json.Value { o.get(k) ?? .Null }
+fn txt(o: std.json.Value, k: str) -> str { prefect.field(o,k) ?? "" }
+fn flag(o: std.json.Value, k: str) -> bool { val(o,k).as_bool() ?? false }
+fn num(o: std.json.Value, k: str) -> f64 fails { prefect.Problem } {
+    let n = val(o,k).as_f64() ?? fail prefect.problem("missing number $k")
+    if !(n > -1.0e100 && n < 1.0e100) { fail prefect.problem("invalid number $k") }
+    n
+}
+fn items(o: std.json.Value) -> Vec<std.json.Value> fails { prefect.Problem } {
+    if !o.is_array() { fail prefect.problem("expected array") }
+    let values: Vec<std.json.Value> = []
+    for i in 0..o.len() { values.push(o.at(i) catch { _ => fail prefect.problem("bad array") }) }
+    values
+}
+fn epoch() -> f64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_f64() / 1.0e9 }
+fn stamp(s: str) -> f64 fails { prefect.Problem } {
+    let t = std.time.parse_rfc3339(s) catch { _ => fail prefect.problem("invalid timestamp") }
+    t.ns.to_f64()/1.0e9
+}
+fn iso(t: f64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: (t*1.0e9).to_i64() }) }
+fn one(n: f64) -> str { std.text.fmt_f64_fixed_ties_even(n,1) }
+fn whole(n: f64) -> str { std.text.fmt_f64_fixed_ties_even(n,0) }
+
+fn event_id(seed: str) -> str {
+    // UUIDv5 with the URL namespace, identical to the existing event resources.
+    let b: Vec<u8> = [107,167,184,17,157,173,17,209,128,180,0,192,79,212,48,200]
+    for c in std.bytes.of_str(seed) { b.push(c) }
+    let digest = std.crypto.sha1(b)
+    let out = ""
+    for i in 0..16u64 {
+        if i == 4 || i == 6 || i == 8 || i == 10 { out.push("-") }
+        let v = digest[i].to_u64()
+        if i == 6 { v = (v & 15) | 80 }
+        if i == 8 { v = (v & 63) | 128 }
+        out.push(std.text.fmt_hex_u64(v,2))
+    }
+    out
+}
+
+fn request_web(method: http.Method, url: str, headers: std.json.Value, body: str, timeout: u64, redirects: bool)
+    -> http.ClientResponse needs { http.Client } fails { prefect.Problem } {
+    let req = http.ClientRequest.new(method,url)
+        .with_timeout(http.ClientTimeout { connect_ms: timeout, headers_ms: timeout, idle_ms: timeout, total_ms: timeout })
+        .with_max_response_bytes(4_194_304)
+        .with_header("User-Agent","fleet-health/1") catch { _ => fail prefect.problem("bad request") }
+    if !body.is_empty() { req = (move req).with_bytes_body(std.bytes.of_str(body)) }
+    if headers is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let s = values[i].as_str() ?? fail prefect.problem("invalid header")
+            req = (move req).with_header(keys[i],s) catch { _ => fail prefect.problem("invalid header") }
+        }
+    }
+    if redirects {
+        return http.execute_with_redirects(req,http.RedirectConfig {}) catch { e => fail prefect.problem("HTTP: ${e.describe()}") }
+    }
+    http.Client.execute(req) catch { e => fail prefect.problem("HTTP: ${e.describe()}") }
+}
+fn fetch(url: str, timeout: u64) -> str needs { http.Client } fails { prefect.Problem } {
+    let r = request_web(.Get,url,.Null,"",timeout,true)?
+    if r.status < 200 || r.status >= 300 { fail prefect.problem("HTTP ${r.status} on $url") }
+    std.text.from_utf8(r.body) catch { _ => fail prefect.problem("bad UTF-8") }
+}
+fn read_json(url: str) -> std.json.Value needs { http.Client } fails { prefect.Problem } { prefect.parse(fetch(url,20000)?)? }
+fn block_token(name: str) -> str needs { prefect.Api } fails { prefect.Problem } {
+    let block = prefect.Api.get("/block_types/slug/secret/block_documents/name/$name?include_secrets=true")?
+    prefect.field(val(block,"data"),"value")?
+}
+fn variable(name: str) -> std.json.Value needs { prefect.Api } fails { prefect.Problem } {
+    let result = prefect.Api.get("/variables/name/$name") catch { e => {
+        if e.missing { return .Null }
+        fail e
+    } }
+    prefect.member(result,"value")?
+}
+fn plain_headers(key: str, value: str) -> std.json.Value {
+    let h = std.json.object()
+    h.push(key,.Str(value.clone()))
+    h.finish()
+}

@@ -1,0 +1,124 @@
+namespace pilot
+
+@derive(std.Json)
+struct Tail { seq:f64, start:f64, reconnects:f64, seen:f64, at:f64 }
+struct Stats { sample:Tail, profile:std.json.Value, verdict:std.json.Value }
+
+fn read_stats() -> Stats needs { http.Client, std.sys.Clock } fails { prefect.Problem } {
+    let data=metrics_text()?
+    let sample=Tail {
+        seq:metric(data,"stream_upstream_seq")?, start:metric(data,"process_start_time_seconds")?,
+        reconnects:metric(data,"jetstream_livestream_reconnects_total")?,
+        seen:metric(data,"jetstream_livestream_last_seen_upstream_event_timestamp_seconds")?,at:epoch(),
+    }
+    Stats { sample, profile:read_json("https://relay-eval.waow.tech/api/rate-profile")?,verdict:relay_status()? }
+}
+fn expected_rate(profile: std.json.Value, first:f64, last:f64) -> f64 fails { prefect.Problem } {
+    let hours=items(val(profile,"hours"))?
+    let cursor=first
+    let total:f64=0.0
+    if !(last>first && first>0.0 && last-first<=900.0) { fail prefect.problem("invalid observation interval") }
+    while cursor<last {
+        let h=(cursor/3600.0).floor().to_i64()
+        let stop=std.num.min(last,(h+1).to_f64()*3600.0)
+        let rate:f64=0.0
+        for row in hours {
+            if num(row,"h")? == (h%24).to_f64() && num(row,"n")? >= 20.0 { rate=num(row,"med")? }
+        }
+        if rate<=0.0 { fail prefect.problem("insufficient hourly baseline") }
+        total+=rate*(stop-cursor)
+        cursor=stop
+    }
+    total/(last-first)
+}
+fn usable(verdict: std.json.Value, now:f64) -> (bool,str) fails { prefect.Problem } {
+    let healthy=true
+    let lines:Vec<str>=[]
+    let relays=items(val(verdict,"relays"))?
+    for host in ["stream.waow.tech","bsky.network"] {
+        let latest=std.json.Value.Null
+        for r in relays { if txt(r,"host")==host { latest=val(r,"latest") } }
+        let age=now-stamp(prefect.field(latest,"ts")?)?
+        let pct=num(latest,"coverage_pct")?
+        let ok=age >= -60.0 && age <= 4500.0 && pct >= 95.0 && flag(latest,"connected") && val(latest,"behind").as_bool()==.Some(false)
+        let label=if ok { "True" } else { "False" }
+        healthy=healthy && ok
+        lines.push("$host: coverage ${one(pct)}%, check ${whole(age/60.0)}m old, usable=$label")
+    }
+    (healthy,std.text.join(lines,"; "))
+}
+fn recent(p:Tail) -> bool { p.at-p.seen >= -10.0 && p.at-p.seen <= 60.0 }
+fn observe_activity(input: std.json.Value, stats:Stats) -> Changes fails { prefect.Problem } {
+    let p=stats.sample.clone()
+    let state=put(put(input,"pending",.Null)?,"sample",prefect.parse(prefect.json(p))?)?
+    let old=val(input,"sample")
+    let prev=if old.is_null() { p.clone() } else {
+        std.json.decode<Tail>(old.encode()) catch { _ => fail prefect.problem("invalid previous sample") }
+    }
+    let elapsed=p.at-prev.at
+    let (ok,health)=usable(stats.verdict,p.at)?
+    if !ok || elapsed < 240.0 || elapsed > 900.0 || p.start!=prev.start || p.reconnects!=prev.reconnects ||
+        prev.seq<=0.0 || p.seq<prev.seq || !recent(p) || !recent(prev) {
+        state=put(put(state,"high_since",.Null)?,"low_since",.Null)?
+        return Changes { state,events:[],report:"deferred: $health" }
+    }
+    let typical=expected_rate(stats.profile,prev.at,p.at)?
+    let rate=(p.seq-prev.seq)/elapsed
+    let ratio=rate/typical
+    let report="observed: $rate/s, baseline $typical/s, ratio $ratio"
+    if ratio>=2.0 {
+        let since=num(state,"high_since") ?? prev.at
+        state=put(put(state,"low_since",.Null)?,"high_since",numeric(since)?)?
+        if input.get_view("high_since") is .Some && txt(input,"active").is_empty() && p.at-since>=540.0 {
+            let id="stream-activity:${since.to_i64()}"
+            let msg="Observed ${iso(p.at)}. Upstream sequence advancement averaged ${whole(rate)}/s over ${whole(elapsed)}s, ${std.text.fmt_f64_fixed_ties_even(ratio,2)}x the hourly median (${whole(typical)}/s). Consecutive elevated windows since ${iso(since)}. No restart or reconnect between samples; upstream timestamps are current. Relay checks: $health. Cause unknown.\nStats: https://stream.waow.tech/stats\nBaseline: https://relay-eval.waow.tech/api/rate-profile\nRelay health: https://relay-eval.waow.tech/api/status"
+            state=put(state,"pending",prefect.parse("{\"event_id\":\"$id\",\"material\":${prefect.json(msg)}}")?)?
+        }
+    } else {
+        state=put(state,"high_since",.Null)?
+        if ratio<1.5 {
+            let since=num(input,"low_since") ?? prev.at
+            state=put(state,"low_since",numeric(since)?)?
+            if p.at-since>=540.0 { state=put(state,"active",.Null)? }
+        } else { state=put(state,"low_since",.Null)? }
+    }
+    Changes { state,events:[],report }
+}
+
+fn phi_delivery(event: std.json.Value) -> bool needs { prefect.Api,http.Client } fails { prefect.Problem } {
+    let token=block_token("phi-control-token")?
+    let headers=put(plain_headers("Authorization","Bearer $token"),"Content-Type",.Str("application/json"))?
+    let res=request_web(.Post,"https://phi.zzstoatzz.io/api/control/trigger/network-activity",headers,event.encode(),30000,false)?
+    if res.status<200 || res.status>=300 { fail prefect.problem("Phi returned HTTP ${res.status}") }
+    true
+}
+
+fn stream_watch(preview:bool) -> prefect.Finish needs { prefect.Api,prefect.Report,http.Client,std.sys.Clock,std.sys.Random,std.sys.Stdio } fails { prefect.Problem } {
+    let key="stream-activity-watch"
+    let state=load_state(key)?
+    if val(state,"pending").is_null() {
+        let result=prefect.retry_task("read_public_stats",.None,[2,5,10],true,{ _ => try read_stats() })?
+        let changes=observe_activity(state,result.value)?
+        state=changes.state.clone()
+        if preview { prefect.output(changes.report)? }
+        else {
+            prefect.Api.set_json_variable(key,state)?
+            prefect.log(.None,20,changes.report)?
+        }
+    }
+    let pending=val(state,"pending")
+    if !pending.is_null() && !preview {
+        let id=prefect.field(pending,"event_id")?
+        let _=prefect.retry_task("deliver",.None,[2,5,10],true,{ _ => try phi_delivery(pending) })?
+        state=put(put(state,"pending",.Null)?,"active",.Str(id.clone()))?
+        prefect.Api.set_json_variable(key,state)?
+        prefect.log(.None,20,"delivered $id")?
+    }
+    if preview { prefect.output(state.encode())? }
+    prefect.Finish {}
+}
+
+test "activity baseline weights both sides of UTC hour boundary" {
+    let hourly=prefect.parse(r#"{"hours":[{"h":0,"n":20,"med":100},{"h":1,"n":20,"med":250}]}"#)?
+    assert expected_rate(hourly,3500.0,3800.0)?==200.0
+}

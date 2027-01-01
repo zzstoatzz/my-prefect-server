@@ -31,13 +31,19 @@ def main():
             "deploy/prefect-blood/workspace.blood",
             "deploy/prefect-blood/ops/prefect-blood.service",
             "deploy/prefect-blood/ops/routes.json",
-            "deploy/prefect-blood/ops/prepare-fleet.sh",
-            "deploy/prefect-blood/ops/fleet-requirements.txt",
-            "deploy/prefect-blood/ops/fleet-sources.txt",
-            *Path("deploy/prefect-blood/ops/fleet-sources.txt").read_text().splitlines(),
+            "deploy/prefect-blood/ops/process-worker.conf",
         ],
         check=True,
     )
+    process = release.parent / "process"
+    drop_in = (
+        Path.home() / ".config/systemd/user/prefect-heavypad-worker.service.d/process-worker.conf"
+    )
+    if (
+        process.resolve(strict=True) != release
+        or drop_in.read_bytes() != Path("deploy/prefect-blood/ops/process-worker.conf").read_bytes()
+    ):
+        raise RuntimeError("Install the matching process worker and native routes first")
     config = yaml.safe_load(Path("prefect.heavypad.yaml").read_text())
     policies = config["blood_deployments"]
     if not policies:

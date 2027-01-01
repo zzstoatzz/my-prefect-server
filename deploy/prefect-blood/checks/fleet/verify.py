@@ -5,7 +5,6 @@ import os
 import subprocess
 import time
 import urllib.request
-from pathlib import Path
 
 
 def api(path, data=None):
@@ -31,8 +30,74 @@ def run():
             "parameters": {},
         },
     )
+    archive = api("flows/", {"name": "archive-key-watch"})
+    route = api(
+        "deployments/",
+        {
+            "flow_id": archive["id"],
+            "name": "archive-key-watch",
+            "work_pool_name": "blood-home",
+            "entrypoint": "blood:archive-key-watch",
+            "parameters": {},
+        },
+    )["id"]
+    api(
+        "variables/",
+        {
+            "name": "fixture-metrics",
+            "value": 'stream_archive_key_requests_total{key="makeworld"} 2',
+        },
+    )
+    api(
+        "variables/",
+        {
+            "name": "archive-key-watch",
+            "value": {
+                "makeworld": {
+                    "status": "idle",
+                    "last_change": 1000,
+                    "started": None,
+                    "bytes": 0,
+                    "requests": 1,
+                    "start_requests": 1,
+                    "start_bytes": 0,
+                }
+            },
+        },
+    )
+    for attempt in range(3):
+        rid = api(f"deployments/{route}/create_flow_run", {"parameters": {"keys": ["makeworld"]}})[
+            "id"
+        ]
+        path = "flow_runs/" + rid
+        api(path + "/set_state", {"state": {"type": "PENDING", "name": "Pending"}})
+        subprocess.run(
+            ["./worker", "run", rid],
+            env={
+                "HOME": os.environ["HOME"],
+                "PREFECT_API_AUTH_STRING": "offline",
+                "BLOOD_NATIVE_ROUTES": json.dumps({route: "archive-key-watch"}),
+                "BLOOD_API_PORT": "24848",
+            },
+            timeout=60,
+            check=attempt > 0,
+        )
+        if attempt == 0:
+            assert api(path)["state_type"] == "FAILED"
+            assert api("variables/name/archive-key-watch")["value"]["makeworld"]["status"] == "idle"
+            api("variables/", {"name": "block-events", "value": "no"})
+            continue
+        assert api(path)["state_type"] == "COMPLETED", api(path)["state"]["message"]
+        assert api("variables/name/archive-key-watch")["value"]["makeworld"]["status"] == "active"
+    result = api(
+        "events/filter",
+        {"filter": {"event": {"name": ["stream.archive-key.started"]}}, "limit": 50},
+    )
+    assert len([e for e in result["events"] if e["event"] == "stream.archive-key.started"]) == 1
+    print("archive delivery and checkpoint passed", flush=True)
     for scenario in ("down", "broken"):
-        Path("scenario").write_text(scenario)
+        if scenario == "broken":
+            api("variables/", {"name": "broken", "value": "yes"})
         rid = api("deployments/" + dep["id"] + "/create_flow_run", {"parameters": {}})["id"]
         path = "flow_runs/" + rid
         api(path + "/set_state", {"state": {"type": "PENDING", "name": "Pending"}})

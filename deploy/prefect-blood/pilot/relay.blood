@@ -1,0 +1,120 @@
+namespace pilot
+
+fn relay_status() -> std.json.Value needs { http.Client } fails { prefect.Problem } { read_json("https://relay-eval.waow.tech/api/status")? }
+fn watched(host: str) -> bool {
+    host=="zlay.waow.tech" || host=="relay.waow.tech" || host=="stream.waow.tech" || host=="jetstream.waow.tech"
+}
+fn history(hosts: Vec<str>) -> std.json.Value needs { http.Client } fails { prefect.Problem } {
+    let data = std.json.object()
+    for host in hosts {
+        let result = read_json("https://relay-eval.waow.tech/api/relays/history?name=$host&limit=6")?
+        data.push(host,prefect.member(result,"points")?)
+    }
+    data.finish()
+}
+fn trailing(points: std.json.Value, reference: std.json.Value) -> f64 fails { prefect.Problem } {
+    if points.is_null() || reference.is_null() { return 0.0 }
+    let gaps: Vec<f64> = []
+    let ref = items(reference)?
+    for p in items(points)? {
+        for r in ref {
+            if prefect.field(p,"ts")? == prefect.field(r,"ts")? {
+                gaps.push(num(r,"coverage_pct")?-num(p,"coverage_pct")?)
+                break
+            }
+        }
+    }
+    let n = gaps.len()
+    if n < 3 { return 0.0 }
+    let gap = std.num.min(gaps[n-1],std.num.min(gaps[n-2],gaps[n-3]))
+    if gap>3.0 { gap } else { 0.0 }
+}
+
+struct Verdict { host: str, firing: bool, at: str, summary: str }
+
+fn assess(status: std.json.Value, data: std.json.Value, now: f64) -> Vec<Verdict> fails { prefect.Problem } {
+    let site = "https://relay-eval.waow.tech"
+    let until = prefect.field(val(status,"window"),"until")?
+    let age = now-stamp(until)?
+    let stale = age>4500.0
+    let headline = if stale { "relay-eval has not completed an eval run since $until (${whole(age/60.0)} minutes); relay coverage is unmonitored. $site" }
+        else { "relay-eval is scoring relays again (latest run $until). $site" }
+    let out: Vec<Verdict> = [Verdict { host:"relay-eval", firing:stale, at:until, summary:headline }]
+    if stale { return out }
+    for relay in items(val(status,"relays"))? {
+        let host = prefect.field(relay,"host")?
+        if !watched(host) { continue }
+        let latest = val(relay,"latest")
+        let at = prefect.field(latest,"ts")?
+        let pct = num(latest,"coverage_pct")?
+        let gap = trailing(val(data,host),val(data,"bsky.network"))?
+        let disconnected = !flag(latest,"connected")
+        let behind = prefect.member(relay,"behind_lately")?.as_bool() == .Some(true)
+        let firing = disconnected || behind || gap>0.0
+        let path = "$site/api/relays/history?name=$host"
+        let detail = if disconnected { ", disconnected" } else { "" }
+        let msg = if behind || disconnected {
+            "$host is behind the network in ${whole(num(relay,"behind_runs")?)}/${whole(num(relay,"runs")?)} recent eval runs (average coverage ${whole(num(relay,"avg_coverage_pct")?)}%, latest ${whole(pct)}%$detail). $path"
+        } else if firing {
+            "$host trails bsky.network by at least ${one(gap)} points of coverage in each of the last 3 eval runs (latest ${one(pct)}%). $path"
+        } else { "$host is back in line with the network (latest coverage ${whole(pct)}% at $at)." }
+        out.push(Verdict { host, firing, at, summary:msg })
+    }
+    out
+}
+fn relay_changes(input: std.json.Value, verdicts: Vec<Verdict>, now: f64) -> Changes fails { prefect.Problem } {
+    let state = input.clone()
+    let sent = input.get("notified") ?? prefect.parse("{}")?
+    let events: Vec<std.json.Value> = []
+    for v in verdicts {
+        let host = v.host.clone()
+        let previous = txt(input,host)
+        let current = if v.firing { "firing" } else { "ok" }
+        state = put(state,host,.Str(current))?
+        let msg = v.summary.clone()
+        let seed = v.at.clone()
+        if !v.firing {
+            sent = put(sent,host,.Null)?
+            if previous.is_empty() || previous=="ok" { continue }
+        } else {
+            let last = num(sent,host) ?? now
+            if previous=="firing" {
+                if sent.get_view(host) is .None { sent = put(sent,host,numeric(now)?)? }
+                if now-last < 86400.0 { continue }
+                msg = "still unresolved after ${whole((now-last)/3600.0)}h: ${v.summary}"
+                seed.push(":reminder:${seed_time(last)}")
+            }
+            sent = put(sent,host,numeric(now)?)?
+        }
+        let kind = if !v.firing { "relay-eval.recovered" } else if host=="relay-eval" { "relay-eval.stale" } else { "relay-eval.behind" }
+        let resource = if host=="relay-eval" { host.clone() } else { "relay-eval.relay.$host" }
+        let payload = prefect.parse("{\"summary\":${prefect.json(msg)},\"verdict_at\":${prefect.json(v.at)}}")?
+        events.push(alert(resource,host,kind,seed,now,payload)?)
+    }
+    Changes { state:put(state,"notified",sent)?, events }
+}
+fn relay_watch() -> Changes needs { prefect.Api, prefect.Report, http.Client, std.sys.Clock, std.sys.Random } fails { prefect.Problem } {
+    let input = load_state("relay-health")?
+    let result = prefect.retry_task("read_status",.None,[2,5,10],true,{ _ => try relay_status() })?
+    let now=epoch()
+    let hosts: Vec<str> = ["bsky.network"]
+    for relay in items(val(result.value,"relays"))? {
+        let host = prefect.field(relay,"host")?
+        if watched(host) { hosts.push(host) }
+    }
+    let data = if hosts.len()>1 {
+        prefect.retry_task("read_history",.Some(result.producer.clone()),[2,5,10],true,{ _ => try history(hosts) })?.value
+    } else { prefect.parse("{}")? }
+    relay_changes(input,assess(result.value,data,now)?,now)?
+}
+
+test "relay reminders retain a day of quiet and recovery clears the timer" {
+    let bad: Vec<Verdict> = [Verdict {host:"relay-eval",firing:true,at:"now",summary:"stale"}]
+    let first=relay_changes(prefect.parse("{}")?,bad,100.0)?
+    assert first.events.len()==1
+    assert relay_changes(first.state,bad,86499.0)?.events.is_empty()
+    assert relay_changes(first.state,bad,86500.0)?.events.len()==1
+    let good=relay_changes(first.state,[Verdict {host:"relay-eval",firing:false,at:"later",summary:"ok"}],200.0)?
+    assert txt(good.events[0],"event")=="relay-eval.recovered"
+    assert val(good.state,"notified").len()==0
+}

@@ -1,0 +1,133 @@
+namespace pilot
+
+struct Changes { state: std.json.Value, events: Vec<std.json.Value>, report: str = "" }
+
+fn put(o: std.json.Value, k: str, v: std.json.Value) -> std.json.Value fails { prefect.Problem } {
+    let .Object { keys, values } = o else { fail prefect.problem("invalid checkpoint") }
+    let out = std.json.object()
+    for i in 0..keys.len() {
+        if keys[i] != k { out.push(keys[i],values[i].clone()) }
+    }
+    if !v.is_null() { out.push(k,v.clone()) }
+    out.finish()
+}
+fn numeric(x: f64) -> std.json.Value fails { prefect.Problem } { prefect.parse(prefect.json(x))? }
+fn load_state(name: str) -> std.json.Value needs { prefect.Api } fails { prefect.Problem } {
+    let value = variable(name)?
+    if value.is_null() { return prefect.parse("{}")? }
+    if !value.is_object() { fail prefect.problem("invalid $name checkpoint") }
+    value
+}
+
+fn alert(resource: str, label: str, kind: str, seed: str, at: f64, payload: std.json.Value) -> std.json.Value fails { prefect.Problem } {
+    let id = event_id("$resource:$kind:$seed")
+    let who = "{\"prefect.resource.id\":${prefect.json(resource)},\"prefect.resource.name\":${prefect.json(label)}}"
+    prefect.parse("{\"event\":\"$kind\",\"id\":\"$id\",\"occurred\":\"${iso(at)}\",\"resource\":$who,\"related\":[],\"payload\":${payload.encode()}}")?
+}
+fn publish_changes(key: str, result: Changes) -> prefect.Finish needs { prefect.Report, prefect.Api, std.sys.Clock, std.sys.Random } fails { prefect.Problem } {
+    if !result.events.is_empty() {
+        let _ = prefect.retry_task("deliver",.None,[2,5,10],true,{ _ => try verified_delivery(result.events) })?
+    }
+    prefect.Api.set_json_variable(key,result.state)?
+    let summaries: Vec<str> = []
+    for e in result.events { summaries.push(txt(val(e,"payload"),"summary")) }
+    prefect.log(.None,20,"{\"state\":${result.state.encode()},\"emitted\":${prefect.json(summaries)}}")?
+    prefect.Finish {}
+}
+fn metrics_text() -> str needs { http.Client } fails { prefect.Problem } { fetch("https://stream.waow.tech/metrics",20000)? }
+fn gb(bytes: f64) -> str { "${std.text.fmt_f64_fixed_ties_even(bytes/1.0e9,2)} GB" }
+fn minute(ts: f64) -> str { "${iso(ts)[0..16].clone().replace("T"," ")} UTC" }
+fn seed_time(ts: f64) -> str {
+    let s = prefect.json(ts)
+    if s.contains(".") { s.clone() } else { "$s.0" }
+}
+
+fn archive_step(input: std.json.Value, metrics: str, keys: Vec<str>, at: f64) -> Changes fails { prefect.Problem } {
+    let state = input.clone()
+    let events: Vec<std.json.Value> = []
+    for key in keys {
+        let .Ok(req) = (try metric(metrics,"stream_archive_key_requests_total{key=\"$key\"}")) else { continue }
+        let bytes = metric(metrics,"stream_archive_key_served_bytes_total{key=\"$key\"}") ?? 0.0
+        let old = val(input,key)
+        let requests = whole(req)
+        let sent = whole(bytes)
+        let status = if old.is_null() { "idle" } else { prefect.field(old,"status")? }
+        if old.is_null() || req < num(old,"requests")? {
+            let entry = prefect.parse("{\"requests\":$requests,\"bytes\":$sent,\"status\":\"$status\",\"last_change\":${seed_time(at)},\"start_requests\":$requests,\"start_bytes\":$sent,\"started\":${val(old,"started").encode()}}")?
+            state = put(state,key,entry)?
+            continue
+        }
+        let prev = num(old,"requests")?
+        let last = num(old,"last_change")?
+        let entry = put(put(old,"requests",prefect.parse(requests)?)?,"bytes",prefect.parse(sent)?)?
+        let summary = ""
+        let action = ""
+        if req > prev {
+            entry = put(entry,"last_change",numeric(at)?)?
+            if status == "idle" {
+                entry = put(put(entry,"started",numeric(at)?)?,"status",.Str("active"))?
+                entry = put(put(entry,"start_requests",val(old,"requests"))?,"start_bytes",val(old,"bytes"))?
+                action = "started"
+                summary = "archive key $key started pulling from stream: ${whole(req-prev)} requests, ${gb(bytes-num(old,"bytes")?)} since ${minute(last)} (lifetime $requests requests, ${gb(bytes)})."
+            }
+        } else if status == "active" && at-last >= 900.0 {
+            entry = put(entry,"status",.Str("idle"))?
+            action = "stopped"
+            summary = "archive key $key stopped pulling: no requests since ${minute(last)}. this session ${whole(req-num(old,"start_requests")?)} requests, ${gb(bytes-num(old,"start_bytes")?)} (lifetime $requests requests, ${gb(bytes)})."
+        }
+        state = put(state,key,entry)?
+        if !action.is_empty() {
+            let payload = prefect.parse("{\"summary\":${prefect.json(summary)},\"requests\":$requests,\"bytes\":$sent}")?
+            events.push(alert("stream.archive-key.$key",key,"stream.archive-key.$action",seed_time(if action=="started" {at} else {last}),at,payload)?)
+        }
+    }
+    Changes { state,events }
+}
+fn archive_keys(params: std.json.Value) -> Vec<str> fails { prefect.Problem } {
+    if !params.is_object() || params.len()>1 || params.len()==1 && params.get_view("keys") is .None { fail prefect.problem("expected only keys") }
+    let list = val(params,"keys")
+    if list.is_null() || list.is_array() && list.len()==0 { return ["makeworld"] }
+    std.json.decode<Vec<str>>(list.encode()) catch { _ => fail prefect.problem("expected key names") }
+}
+fn archive_watch(keys: Vec<str>) -> Changes needs { prefect.Report, prefect.Api, http.Client, std.sys.Clock, std.sys.Random } fails { prefect.Problem } {
+    let state = load_state("archive-key-watch")?
+    let metrics = prefect.retry_task("read_metrics",.None,[2,5,10],true,{ _ => try metrics_text() })?.value
+    for k in keys {
+        if !metrics.contains("stream_archive_key_requests_total{key=\"$k\"}") { prefect.log(.None, 30, "no counters on stream for $k")? }
+    }
+    archive_step(state,metrics,keys,epoch())?
+}
+
+test "archive counter resets are silent and a quiet session closes once" {
+    let a = "stream_archive_key_requests_total{key=\"test\"} 10"
+    let b = "stream_archive_key_requests_total{key=\"test\"} 11"
+    let keys: Vec<str> = ["test"]
+    let initial = archive_step(prefect.parse("{}")?,a,keys,1000.0)?
+    let active = archive_step(initial.state,b,keys,1500.0)?
+    assert active.events.len()==1 && initial.events.is_empty()
+    assert archive_step(active.state,a,keys,3000.0)?.events.is_empty()
+    assert archive_step(active.state,b,keys,2399.0)?.events.is_empty()
+    assert archive_step(active.state,b,keys,2400.0)?.events.len()==1
+}
+
+// Zig may reply to an accepted batch with an ambiguously framed 204.
+// Confirm each deterministic event ID before advancing a durable cursor.
+fn verified_delivery(events: Vec<std.json.Value>) -> bool needs { prefect.Api,std.sys.Clock } fails { prefect.Problem } {
+    let _ = prefect.Api.post("/events",prefect.json(events)) ?? std.json.Value.Null
+    for event in events {
+        let id=prefect.field(event,"id")?
+        let resource=prefect.field(val(event,"resource"),"prefect.resource.id")?
+        let filter="{\"filter\":{\"resource\":{\"id\":[${prefect.json(resource)}]}},\"limit\":100}"
+        let saved=false
+        for i in 0..6 {
+            if i>0 { std.sys.Clock.sleep(std.time.millis(300)) }
+            let page=prefect.Api.post("/events/filter",filter)?
+            for row in items(val(page,"events"))? {
+                if txt(row,"id")==id && txt(row,"event")==txt(event,"event") { saved=true; break }
+            }
+            if saved { break }
+        }
+        if !saved { fail prefect.problem("event $id not confirmed") }
+    }
+    true
+}

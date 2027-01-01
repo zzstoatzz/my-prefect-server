@@ -4,7 +4,7 @@ The [deployment manifest](../../prefect.heavypad.yaml) schedules diagnostics, ba
 
 The client and process worker live in [prefect-blood](https://knotless.dev/zzstoatzz.io/prefect-blood). Its README has a runnable hello world. This application [imports the package](pilot/package.blood) and supplies [flow definitions](pilot/definitions.blood), [routing policy](ops/prefect-blood.service) and [registration](pilot/register.blood).
 
-See the [default process pool](PROCESS.md) for the Python launcher policy and rollback procedure.
+The [default process pool](PROCESS.md) runs watch-stream, relay-health and archive-key-watch natively alongside the remaining Python deployments.
 
 ## check a build
 

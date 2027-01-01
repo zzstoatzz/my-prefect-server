@@ -5,9 +5,13 @@ fn deployment(policy: std.json.Value, current: std.json.Value, version: str) -> 
     let form = form_schema(name)?
     let params = prefect.member(policy, "parameters")?
     if name == "diagnostics" { let _ = prefect.bind(diagnostics_form(), params)? }
-    else if name == "fleet-health" { let _ = prefect.bind(fleet_form(), params)? }
+    else if name == "archive-key-watch" { let _ = archive_keys(params)? }
+    else if name == "fleet-health" || name == "relay-health" || name == "watch-stream" { let _ = prefect.bind(fleet_form(), params)? }
     else { let _ = prefect.bind(backup_form(), params)? }
-    prefect.deployment(policy, current, version, "blood-home", form)?
+    let owner = if name == "archive-key-watch" || name == "relay-health" || name == "watch-stream" {
+        "heavypad-pool"
+    } else { "blood-home" }
+    prefect.deployment(policy, current, version, owner, form)?
 }
 
 fn register(raw: str, version: str, apply: bool) needs { prefect.Api, std.sys.Stdio } fails { prefect.Problem } {

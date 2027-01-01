@@ -1,0 +1,124 @@
+namespace pilot
+
+fn fly_get(url: str, token: str) -> std.json.Value needs { http.Client } fails { prefect.Problem } {
+    let auth = if token.starts_with("FlyV1 ") { token.clone() } else { "FlyV1 $token" }
+    let res = request_web(.Get,url,plain_headers("Authorization",auth),"",5000,false)?
+    if res.status != 200 { fail prefect.problem("Fly returned HTTP ${res.status}") }
+    std.json.Value.parse_bytes(res.body) catch { _ => fail prefect.problem("invalid Fly response") }
+}
+fn fly_part(name: str) -> str fails { prefect.Problem } {
+    if name.is_empty() { fail prefect.problem("missing Fly name") }
+    for c in std.bytes.of_str(name) {
+        if c != 45 && !(c >= 48 && c <= 57 || c >= 97 && c <= 122) { fail prefect.problem("invalid Fly name") }
+    }
+    name.clone()
+}
+fn machines(app: str, token: str) -> Vec<std.json.Value> needs { http.Client } fails { prefect.Problem } {
+    items(fly_get("https://api.machines.dev/v1/apps/${fly_part(app)?}/machines",token)?)?
+}
+
+fn memory_report(v: std.json.Value, app: str, machine: str, now: f64) -> str fails { prefect.Problem } {
+    let data = val(v,"data")
+    if txt(v,"status") != "success" || flag(v,"isPartial") || txt(data,"resultType") != "vector" { fail prefect.problem("incomplete Fly memory data") }
+    let free: f64 = -1.0
+    let total: f64 = -1.0
+    for row in items(val(data,"result"))? {
+        let metric = val(row,"metric")
+        let values = items(val(row,"value"))?
+        if txt(metric,"app") != app || txt(metric,"instance") != machine || values.len() != 2 { fail prefect.problem("mismatched Fly memory sample") }
+        let age = now - (values[0].as_f64() ?? fail prefect.problem("missing metric timestamp"))
+        let n = std.num.parse_f64(values[1].as_str() ?? "") ?? fail prefect.problem("invalid Fly memory value")
+        if age < -30.0 || age > 180.0 || !(n >= 0.0 && n < 1.0e25) { fail prefect.problem("invalid or stale memory sample") }
+        let key = txt(metric,"__name__")
+        if key == "fly_instance_memory_mem_available" && free < 0.0 { free = n }
+        else if key == "fly_instance_memory_mem_total" && total < 0.0 { total = n }
+        else { fail prefect.problem("unexpected or duplicate series") }
+    }
+    if free < 0.0 || total < 0.0 { return "unknown" }
+    if total <= 0.0 || free > total { fail prefect.problem("invalid memory capacity") }
+    "${one(free/1048576.0)} MiB (${one(free/total*100.0)}%)"
+}
+
+@derive(std.Json)
+struct FlyRow { app: str, row: str, recovery: std.json.Value, failed_at: f64 }
+
+fn fly_row(project: str, app: str, machine: std.json.Value, events: Vec<std.json.Value>, mem: str, now: f64, link: str) -> FlyRow fails { prefect.Problem } {
+    let id = fly_part(txt(machine,"id"))?
+    let state = prefect.field(machine,"state")?
+    let coverage = "Fly's retained machine events; not a complete restart history"
+    if state != "started" { coverage.push("; memory not sampled for a non-running machine") }
+    else if mem == "unknown" { coverage.push("; current memory unknown") }
+    let failures: Vec<str> = []
+    let newest = 0.0
+    let latest = std.json.Value.Null
+    for e in events {
+        let at = num(e,"timestamp")?/1000.0
+        if at > now+30.0 { fail prefect.problem("future Fly event") }
+        if at > newest { newest = at; latest = e.clone() }
+        if txt(e,"type") != "exit" || at < now-86400.0 { continue }
+        let exit = val(val(e,"request"),"exit_event")
+        if !exit.is_object() { fail prefect.problem("missing Fly exit details") }
+        let code = num(exit,"exit_code") ?? 0.0
+        let reason = if flag(exit,"oom_killed") { "OOM kill" }
+            else if flag(exit,"requested_stop") { continue }
+            else if code != 0.0 { "process exit ${whole(code)}" }
+            else if flag(exit,"restarting") && val(exit,"requested_stop").as_bool() == .Some(false) { "unrequested restart" }
+            else { continue }
+        failures.push("${iso(at)}: $reason (event ${prefect.field(e,"id")?})")
+    }
+    failures.sort()
+    let notes = if failures.is_empty() { "none in retained events" } else { std.text.join(failures,"; ") }
+    let row = "| $project / $app / $id | $state | $mem | $notes | $coverage |"
+    let recovery = std.json.Value.Null
+    let restart = val(val(machine,"config"),"restart")
+    let limit = num(restart,"max_retries") ?? 0.0
+    let req = val(latest,"request")
+    let count = num(req,"restart_count") ?? 0.0
+    let exit = val(req,"exit_event")
+    let oom = flag(exit,"oom_killed")
+    if app == "zzstoatzz-cellar" && state == "stopped" && txt(restart,"policy") == "on-failure" &&
+        limit > 0.0 && count >= limit && newest >= now-86400.0 && newest <= now &&
+        txt(latest,"type") == "exit" && txt(latest,"source") == "flyd" && txt(latest,"status") == "stopped" &&
+        !flag(exit,"requested_stop") && !flag(exit,"restarting") && (oom || (num(exit,"exit_code") ?? 0.0) != 0.0) {
+        let key = event_id("fleet-recovery.cellar/$id/${prefect.field(latest,"id")?}")
+        let payload = "{\"machine\":\"$id\",\"release\":${val(machine,"version").encode()},\"attempts\":${whole(count)},\"exit_code\":${val(exit,"exit_code").encode()},\"oom_killed\":$oom,\"failed_at\":\"${iso(newest)}\",\"sweep_url\":\"$link\"}"
+        recovery = prefect.parse("{\"event\":\"incident.recovery_failed\",\"resource\":{\"prefect.resource.id\":\"fleet-recovery.cellar\"},\"id\":\"$key\",\"payload\":$payload}")?
+    }
+    FlyRow { row, app: app.clone(), recovery, failed_at: newest }
+}
+
+fn observe_fly(token: str, link: str) -> std.json.Value needs { std.sys.Clock, http.Client } fails { prefect.Problem } {
+    let out: Vec<FlyRow> = []
+    let seen: Vec<str> = []
+    let projects = inventory()?
+    let now = epoch()
+    for p in projects {
+        let project = prefect.field(p,"name")?
+        if val(p,"resources").is_null() { continue }
+        for r in items(val(p,"resources"))? {
+            let app = txt(r,"name")
+            let is_app = txt(r,"provider")=="fly" && txt(r,"kind")=="app"
+            if txt(r,"monitoring") != "observe" && !(project=="cellar" && app=="zzstoatzz-cellar" && is_app) { continue }
+            if !is_app || seen.contains(app) { fail prefect.problem("invalid monitoring target") }
+            seen.push(app.clone())
+            let list = machines(app,token)?
+            if list.is_empty() {
+                out.push(FlyRow { app: app.clone(), row: "| $project / $app / none | no machines | unknown | none in retained events | No current machines; destroyed-machine history was not queried |", recovery: .Null, failed_at: 0.0 })
+            }
+            for m in list {
+                let id = fly_part(txt(m,"id"))?
+                let events = items(fly_get("https://api.machines.dev/v1/apps/$app/machines/$id/events",token)?)?
+                let mem = "unknown"
+                if txt(m,"state") == "started" {
+                    let url = "https://api.fly.io/prometheus/personal/api/v1/query?query=%7B__name__%3D~%22fly_instance_memory_mem_%28available%7Ctotal%29%22%2Capp%3D%22$app%22%2Cinstance%3D%22$id%22%7D"
+                    mem = memory_report(fly_get(url,token)?,app,id,now)?
+                }
+                out.push(fly_row(project,app,m,events,mem,now,link)?)
+            }
+        }
+    }
+    prefect.parse(prefect.json(out))?
+}
+test "UUIDv5 events retain Python-compatible identities" {
+    assert event_id("example") == "f8b72323-0e40-5a08-bd7f-039dfb85a9b2"
+}

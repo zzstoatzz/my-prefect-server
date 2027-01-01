@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from scripts.process_routes import UV, check_live, contracts, overlapping, publish
+from scripts.process_routes import NATIVE, UV, check_live, contracts, overlapping, publish
 
 
 def fixture(pin):
@@ -21,6 +21,18 @@ def fixture(pin):
         }
         for key, (d, route) in expected.items()
     ]
+    rows.extend(
+        {
+            "id": key,
+            "name": name,
+            "entrypoint": "blood:" + name,
+            "work_pool_name": "heavypad-pool",
+            "work_queue_name": "default",
+            "job_variables": {},
+            "pull_steps": [],
+        }
+        for key, name in NATIVE.items()
+    )
     return expected, rows
 
 
@@ -32,7 +44,7 @@ def test_approved_argv_and_identity(tmp_path):
     assert routes["bisk-snapshot"]["program"] == "/usr/bin/env"
     assert UV in routes["bisk-snapshot"]["args"]
     assert routes["home"]["program"] == UV
-    assert any("mps @ git+" in v and "a" * 40 in v for v in routes["relay-health"]["args"])
+    assert any("mps @ git+" in v and "a" * 40 in v for v in routes["phi-curation"]["args"])
     dest = tmp_path / "routes.json"
     publish(dest, routes)
     assert "redacted" not in dest.read_text()
@@ -52,6 +64,9 @@ def test_partial_release_keeps_only_known_active_and_next_commands():
     retry = overlapping(third, staged, partial)
     for row in partial:
         key = row["id"]
+        if key in NATIVE:
+            assert key not in retry
+            continue
         policy = retry[key]
         choices = policy if isinstance(policy, list) else [policy]
         assert {r["command"] for r in choices} == {
@@ -63,3 +78,17 @@ def test_partial_release_keeps_only_known_active_and_next_commands():
         overlapping(third, staged, partial)
     with pytest.raises(ValueError):
         overlapping(third, staged, partial[1:])
+
+
+def test_native_cutover_requires_the_prior_approved_route():
+    expected, rows = fixture("a")
+    row = rows[-1]
+    row.update(
+        entrypoint="flows/archive_key_watch.py:archive_key_watch", job_variables={"command": "old"}
+    )
+    with pytest.raises(ValueError):
+        check_live(expected, rows)
+    with pytest.raises(ValueError):
+        overlapping(expected, {}, rows)
+    old = {"command": "old"}
+    assert overlapping(expected, {row["id"]: old}, rows)[row["id"]] == old

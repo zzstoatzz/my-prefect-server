@@ -1,6 +1,6 @@
 # default process pool
 
-The target is one process worker in `heavypad-pool` alongside the existing worker in `blood-home`. Keep both capacity budgets. Leave the background, build, gardener and interactive services alone. The [drop-in](ops/process-worker.conf) replaces the default worker executable in the existing systemd unit. Removing it restores the Python launcher. Keep the Python CLI and runtime installed for registration and flow execution.
+HeavyPad runs one process worker in `heavypad-pool` alongside the existing worker in `blood-home`. Keep both capacity budgets. Leave the background, build, gardener and interactive services alone. The [drop-in](ops/process-worker.conf) replaces the default worker executable in the existing systemd unit. The Python launcher alone cannot handle native entrypoints. Keep the Python CLI and runtime installed for registration and flow execution.
 
 ## policy
 
@@ -10,7 +10,7 @@ Use the trusted host's registration environment and checkout. After green regist
 
 ## cutover and rollback
 
-1. Verify both queues, all launch contracts, the exact release, cached dependencies and the previous executable. Pin the tested application release separately at `~/.local/share/prefect-home/blood/process`. Keep it stable through native worker upgrades.
+1. Verify both queues, all launch contracts, the exact release, cached dependencies and the previous executable. Pin the tested application release separately at `~/.local/share/prefect-home/blood/process`. Use the same tested revision for both services before registration.
 2. Keep the [base service](../heavypad-prefect/worker.service) intact. Wait for an idle window. Hold both queues for the switch, preserving any existing pauses. Check again for Pending, Running or Cancelling runs and child processes after the last poll. Do not interrupt a submitted run.
 3. Install the drop-in under `prefect-heavypad-worker.service.d`, reload systemd and restart only that unit. Confirm the worker channel and heartbeat. Restore only the queue states held for the switch. Verify the manual canary, artifact, labels, infrastructure PID and upcoming scheduled runs. Check trigger-only deployments without replaying effects.
-4. If verification fails, hold the same queues, drain again and check for the default.active receipt. Resolve outstanding claims with the owning worker before switching. Remove only the process-worker drop-in, reload, restart and verify the Python worker before restoring the queues. Retain policy and logs for diagnosis.
+4. If verification fails, hold the same queues, drain again and check for the default.active receipt. Resolve outstanding claims with the owning worker before switching. Restore the prior binary and matching drop-in, reload and restart. Before reverting to a Python-only launcher, restore the three Python deployment definitions, commands and pull steps from 018668b and verify all 22 routes under the registration lock. Maintain the same checkpoint variables. Verify the worker before restoring the queues. Retain policy and logs for diagnosis.

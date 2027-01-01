@@ -6,7 +6,7 @@ both run parameters and the UI schema. Steps return typed values and
 `after` records their dependency automatically. Context attaches log lines and artifacts
 to the current task. The compiled worker also supplies the CLI.
 
-* `worker schema NAME` works offline for diagnostics, backup-freshness and fleet-health.
+* `worker schema NAME` works offline for all six native flows.
 * `worker plan VERSION POLICY_JSON` resolves an existing HeavyPad deployment
   and prints its proposed registration. `worker register VERSION POLICY_JSON`
   upserts that deployment by name and flow ID. Both refuse paused deployments. Registration requires the blood-home pool. These commands target the local Zig API on HeavyPad.
@@ -18,7 +18,7 @@ to the current task. The compiled worker also supplies the CLI.
   The separate Cloud recovery rehearsal retains a standalone Python probe.
 
 The worker uses a local deployment-ID allowlist.
-The worker never passes a server-provided command to a shell. Diagnostics and backup freshness need no Python runtime. [Fleet health](FLEET.md) uses Python for probes. Python deployments use an operator-approved process route.
+The worker never passes a server-provided command to a shell. Diagnostics and backup freshness need no Python runtime. [Fleet health](FLEET.md) and the three stream monitors run entirely in Blood. Python deployments use an operator-approved process route.
 
 ## Execution
 
@@ -98,9 +98,8 @@ allows room for the Python supervisor and engine and is not reserved RAM.
   with type blood, concurrency_limit 1, default queue and an empty job template.
   Verify the IDs in ops/prefect-blood.service against the live deployments.
 * From deploy/prefect-blood in an archive of the pushed main revision on
-  HeavyPad with Blood 0.0.19, the locked packages, clang, LLD, uv and the
-  [cached probe dependencies](FLEET.md), run `bash ops/install.sh FULL_SHA`. Inspect the unit, heartbeats and logs.
-  For upgrades drain the pool first. Use the trusted green-main registration
+  HeavyPad with Blood 0.0.19, the locked packages, clang, LLD and uv, run `bash ops/install.sh FULL_SHA`. Inspect the unit, heartbeats and logs.
+  For upgrades drain the pool first. Upgrade the [process worker](PROCESS.md) to the same binary before registration. Use the trusted green-main registration
   procedure for the manifest. Check queued runs as well as the deployment pool.
 * Use `just prefect deployment run diagnostics/diagnostics` and the analogous
   backup-freshness command. Verify both task histories, the input edge, logs,
@@ -108,7 +107,7 @@ allows room for the Python supervisor and engine and is not reserved RAM.
   worker cgroup and omits command arguments. Backup paths are pinned to the
   installed defaults. Cache scans accept 1–180 seconds.
 * For a binary rollback, drain the service, verify that no receipt remains,
-  and restore the prior release with its matching unit, routes and probes.
+  and restore the prior release with its matching unit, routes and any matching dependencies.
   Verify that it supports every assigned deployment first.
 * To return deployments to the Python pool, follow the [fleet](FLEET.md)
   and [MCP](#python-process-route) instructions separately. The old

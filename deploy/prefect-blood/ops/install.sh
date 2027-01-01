@@ -12,7 +12,6 @@ blood check
 blood test pilot
 blood build pilot -o worker
 mkdir "$root/$1"
-bash ops/prepare-fleet.sh "$root/$1/fleet"
 install -m 755 worker "$root/$1/worker"
 install -m 644 ops/routes.json "$root/$1/routes.json"
 install -m 644 ops/prefect-blood.service "$root/$1/prefect-blood.service"

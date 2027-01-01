@@ -1,0 +1,19 @@
+namespace pilot
+fn fixture_probe(name:str) -> std.json.Value needs { prefect.Api } fails { prefect.Problem } {
+    if name=="evergreen" {
+        if variable("broken")?.as_str()==.Some("yes") { fail prefect.problem("stale inventory") }
+        if variable("retried")?.is_null() {
+            prefect.Api.set_variable("retried","yes")?
+            fail prefect.problem("transient")
+        }
+        return prefect.parse("[]")?
+    }
+    if name=="fly" { fail prefect.problem("optional collection unavailable") }
+    if name=="zds" {
+        return zds_notice("pds","1.1.0","1.2.3",1.0,100000.0,variable("zds-follow-notified")?.as_str() ?? "","link")?
+    }
+    finding(name,name!="hub","test")?
+}
+fn fixture_metrics() -> str needs { prefect.Api } fails { prefect.Problem } {
+    prefect.field(prefect.Api.get("/variables/name/fixture-metrics")?, "value")?
+}

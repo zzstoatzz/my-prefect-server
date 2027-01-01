@@ -1,0 +1,81 @@
+namespace pilot
+
+fn newer(left: str, right: str) -> bool fails { prefect.Problem } {
+    let a = left.split(".")
+    let b = right.split(".")
+    if a.len()!=3 || b.len()!=3 { fail prefect.problem("invalid version") }
+    let cmp = 0i64
+    for i in 0..3u64 {
+        let x = std.num.parse_u64(a[i]) ?? fail prefect.problem("invalid release")
+        let y = std.num.parse_u64(b[i]) ?? fail prefect.problem("invalid release")
+        if cmp == 0 && x != y { cmp = if x > y { 1 } else { -1 } }
+    }
+    cmp > 0
+}
+
+@derive(std.Json)
+struct Follow { row: str, events: Vec<std.json.Value>, update: Option<str> }
+
+fn follow_event(kind: str, summary: str, version: str) -> std.json.Value fails { prefect.Problem } {
+    let extra = if version.is_empty() { "" } else { ",\"version\":${prefect.json(version)}" }
+    prefect.parse("{\"event\":\"zds.$kind\",\"resource\":{\"prefect.resource.id\":\"zds-follow\"},\"payload\":{\"summary\":${prefect.json(summary)}$extra}}")?
+}
+
+fn zds_notice(host: str, current: str, next: str, started: f64, now: f64, notified: str, link: str) -> std.json.Value fails { prefect.Problem } {
+    let events: Vec<std.json.Value> = []
+    let update: Option<str> = .None
+    let sent = notified.clone()
+    if (try newer(sent,current)) is .Ok(false) {
+        events.push(follow_event("recovered","$host now runs zds $current.","")?)
+        update = .Some("")
+        sent = ""
+    }
+    let mark = "ok"
+    if (newer(next,current) ?? false) && started > 0.0 && now-started >= 86400.0 && sent != next {
+        let hours = ((now-started)/3600.0).floor().to_i64()
+        let message = "pds.zat.dev has run zds $next for ${hours}h; $host still runs $current.\nroll it when you're ready: cd ~/tangled.org/zzstoatzz.io/pds-infra && just zds-upgrade $next\nrun: $link"
+        events.push(follow_event("behind",message,next)?)
+        update = .Some(next.clone())
+        mark = "**ROLL AVAILABLE**"
+    }
+    let since = if started > 0.0 { "${iso(started)[0..16]}+00:00" } else { "unknown" }
+    let row = "| zds follow | $mark | $host runs $current; pds.zat.dev runs $next since $since |"
+    prefect.parse(prefect.json(Follow { row, events, update }))?
+}
+
+fn zds(token: str, link: str) -> std.json.Value needs { http.Client, std.sys.Clock, prefect.Api } fails { prefect.Problem } {
+    let url = ""
+    let app = ""
+    for p in inventory()? {
+        if txt(p,"name") != "zds" { continue }
+        for s in items(val(p,"services"))? {
+            if txt(s,"url").ends_with("/xrpc/_health") { url = txt(s,"url"); break }
+        }
+        for r in items(val(p,"resources"))? {
+            if txt(r,"provider") == "fly" && txt(r,"kind") == "app" { app = txt(r,"name"); break }
+        }
+    }
+    let did = read_json("https://plc.directory/did:plc:xbtmt2zjwlrfegqvch7fboei")?
+    let base = ""
+    for s in items(val(did,"service"))? {
+        if txt(s,"id").ends_with("#atproto_pds") && txt(s,"type") == "AtprotoPersonalDataServer" { base = txt(s,"serviceEndpoint") }
+    }
+    if !base.starts_with("https://") || !url.starts_with("https://") { fail prefect.problem("missing PDS service") }
+    if base.ends_with("/") { base = base[0..base.len()-1].clone() }
+    let current = txt(read_json("$base/xrpc/_health")?,"version")
+    let next = txt(read_json(url)?,"version")
+    let started: f64 = 0.0
+    for m in machines(app,token)? {
+        if txt(m,"state") == "started" && !txt(m,"updated_at").is_empty() {
+            let at = stamp(txt(m,"updated_at"))?
+            if at > started { started = at }
+        }
+    }
+    let sent = variable("zds-follow-notified")?.as_str() ?? ""
+    zds_notice(base[8..],current,next,started,epoch(),sent,link)?
+}
+
+test "ZDS closes the previous version and alerts only after a full day" {
+    assert items(val(zds_notice("pds","1.2.0","1.10.0",1.0,86401.0,"1.2.0","link")?,"events"))?.len()==2
+    assert items(val(zds_notice("pds","1.2.0","1.10.0",1.0,86400.0,"","link")?,"events"))?.is_empty()
+}

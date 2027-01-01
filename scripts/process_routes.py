@@ -15,6 +15,13 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 OPS = ROOT / "deploy/prefect-blood/ops"
 POOL = "heavypad-pool"
+NATIVE = json.loads(
+    next(
+        line.removeprefix("Environment='BLOOD_NATIVE_ROUTES=").removesuffix("'")
+        for line in (OPS / "process-worker.conf").read_text().splitlines()
+        if line.startswith("Environment='BLOOD_NATIVE_ROUTES=")
+    )
+)
 UV = "/home/stoat/.local/bin/uv"
 EXTERNAL = "evergreen-timeline"
 # Separately registered by evergreen. Only authorize its reviewed launch contract.
@@ -79,6 +86,10 @@ def compile_route(job, pin):
 def contracts(pin):
     config = yaml.safe_load((ROOT / "prefect.heavypad.yaml").read_text())
     ids = json.loads((OPS / "default-deployments.json").read_text())
+    policies = {d["name"] for d in config["blood_deployments"]}
+    for key, name in NATIVE.items():
+        if name not in policies or ids.pop(name, None) != key:
+            raise ValueError("native route differs from approved deployment")
     rows = [d for d in config["deployments"] if d["work_pool"]["name"] == POOL]
     rows.append(EVERGREEN)
     if (
@@ -92,8 +103,18 @@ def contracts(pin):
 
 def check_live(expected, rows):
     live = {d["id"]: d for d in rows if d["work_pool_name"] == POOL}
-    if live.keys() != expected.keys():
+    if live.keys() != expected.keys() | NATIVE.keys():
         raise ValueError("default pool membership changed")
+    for key, name in NATIVE.items():
+        d = live[key]
+        if (
+            d["name"] != name
+            or d["entrypoint"] != "blood:" + name
+            or d["work_queue_name"] != "default"
+            or d["job_variables"] != {}
+            or d["pull_steps"] != []
+        ):
+            raise ValueError(f"native launch contract differs for {name}")
     for key, (definition, route) in expected.items():
         d = live[key]
         job = d["job_variables"]
@@ -124,9 +145,20 @@ def live_rows():
 def overlapping(expected, previous, rows):
     """Only carry forward the approved version actually live at registration time."""
     live = {d["id"]: d for d in rows if d["work_pool_name"] == POOL}
-    if live.keys() != expected.keys():
+    if live.keys() != expected.keys() | NATIVE.keys():
         raise ValueError("review default pool membership before registration")
+    # Keep the reviewed Python route until the native upsert is verified.
     result = {}
+    for key, name in NATIVE.items():
+        d = live[key]
+        if d["name"] != name or d["work_queue_name"] != "default":
+            raise ValueError(f"unexpected native deployment for {name}")
+        if d["entrypoint"] != "blood:" + name:
+            old = previous.get(key, [])
+            choices = old if isinstance(old, list) else [old]
+            if not any(p["command"] == d["job_variables"].get("command") for p in choices):
+                raise ValueError(f"unapproved migration for {name}")
+            result[key] = old
     for key, (definition, candidate) in expected.items():
         old = previous.get(key, [])
         choices = old if isinstance(old, list) else [old]

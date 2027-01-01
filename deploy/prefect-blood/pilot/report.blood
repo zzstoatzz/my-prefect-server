@@ -1,0 +1,89 @@
+namespace pilot
+
+fn run_link() -> str needs { prefect.Report } {
+    "https://prefect-server.waow.tech/runs/flow-run/${prefect.Report.flow_id()}"
+}
+
+fn probe(name: str) -> std.json.Value needs { std.sys.Clock, http.Client, prefect.Api, prefect.Report } fails { prefect.Problem } {
+    match name {
+        "evergreen" => evergreen()?,
+        "stream" => stream_deep()?,
+        "zds" => zds(block_token("fly-api-token")?,run_link())?,
+        "fly" => observe_fly(block_token("fly-api-token")?,run_link())?,
+        _ => shallow(name)?,
+    }
+}
+
+fn shorten(s: str, limit: u64) -> str {
+    if s.len() <= limit { return s.clone() }
+    s[0..s.floor_char_boundary(limit)].clone()
+}
+
+fn report_sweep(checks: std.json.Value, link: str) -> Sweep fails { prefect.Problem } {
+    let rows: Vec<str> = ["| target | state | detail |", "| --- | --- | --- |"]
+    let warnings: Vec<str> = []
+    let events: Vec<std.json.Value> = []
+    let issues: Vec<str> = []
+    let failed_at: f64 = 0.0
+    for key in ["stream","relay-eval","jetstream.waow.tech","hub","pull-comment-bridge","noti sync","evergreen"] {
+        let result = prefect.member(checks,key)?
+        if result.get_view("error") is .Some {
+            let name = match key { "stream" => "stream (deep)", "evergreen" => "Evergreen inventory", _ => key.clone() }
+            let err = txt(result,"error")
+            rows.push("| $name | **CHECK ERRORED** | $err |")
+            let action = match key {
+                "stream" => "open https://stream.waow.tech/status and /metrics. Tail advance, seals, and compaction were not checked this sweep.",
+                "evergreen" => "compare Evergreen's live results (https://evergreen-proxy.n8-3e9.workers.dev/status) with its published inventory (https://nate.tngl.io/services.json). No Evergreen endpoint was checked this sweep.",
+                _ => "open the run below and read the task's logs.",
+            }
+            issues.push("\n$name errored: $err\nNext: $action")
+            continue
+        }
+        let list: Vec<std.json.Value> = if key == "evergreen" { items(result)? } else { [result.clone()] }
+        for x in list {
+            let name = prefect.field(x,"name")?
+            let detail = prefect.field(x,"detail")?
+            let ok = flag(x,"healthy")
+            let mark = if ok { "ok" } else { "**DOWN**" }
+            rows.push("| $name | $mark | $detail |")
+            if !ok {
+                warnings.push("$name: $detail")
+                if name == "pollz/pollz backend" { failed_at = num(x,"checked")? }
+            }
+        }
+    }
+    let follow = val(checks,"zds")
+    if follow.get_view("row") is .Some {
+        rows.push(txt(follow,"row"))
+        for e in items(val(follow,"events"))? { events.push(e.clone()) }
+    } else { rows.push("| zds follow | **CHECK ERRORED** | ${txt(follow,"error")} |") }
+    let fly = val(checks,"fly")
+    if !fly.is_array() || fly.len() > 0 {
+        for line in ["","## Fly operational observations","","Observation only; these findings do not emit alerts. VM headroom is not process RSS.","",
+            "| project / app / machine | state | available VM memory | retained failures (24h) | coverage |","| --- | --- | --- | --- | --- |"] { rows.push(line.clone()) }
+        if !fly.is_array() {
+            rows.push("| Fly observations | **UNKNOWN** | unknown | unknown | Collection failed; see task logs |")
+        } else {
+            let cellar = 0u64
+            let recovery = std.json.Value.Null
+            for r in items(fly)? {
+                rows.push(prefect.field(r,"row")?)
+                if txt(r,"app")=="zzstoatzz-cellar" {
+                    cellar += 1
+                    if failed_at >= num(r,"failed_at")? && failed_at > 0.0 { recovery = val(r,"recovery") }
+                }
+            }
+            if cellar == 1 && !recovery.is_null() { events.push(recovery.clone()) }
+        }
+    }
+    if !warnings.is_empty() {
+        let tail = "\nrun: $link"
+        let summary = shorten(std.text.join(warnings,"\n"),1800-tail.len())
+        summary.push(tail)
+        events.push(prefect.parse("{\"event\":\"fleet-health.unhealthy\",\"resource\":{\"prefect.resource.id\":\"fleet-health\"},\"payload\":{\"unhealthy\":${prefect.json(warnings)},\"summary\":${prefect.json(summary)}}}")?)
+    }
+    let failure = if issues.is_empty() { "" } else {
+        shorten("Sweep incomplete: ${issues.len()} check(s) errored, so their targets went unchecked.\n${std.text.join(issues,"\n")}",1600)
+    }
+    Sweep { rows, warnings, events, failure, update: val(follow,"update").as_str() }
+}

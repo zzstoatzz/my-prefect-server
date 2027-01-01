@@ -1,0 +1,75 @@
+namespace pilot
+
+fn inventory() -> Vec<std.json.Value> needs { http.Client } fails { prefect.Problem } {
+    items(prefect.parse(fetch("https://nate.tngl.io/services.json",45000)?)?)?
+}
+fn confirm_here(service: std.json.Value) -> str needs { http.Client } fails { prefect.Problem } {
+    let check = val(service,"check")
+    let method: http.Method = match txt(check,"method") {
+        "" | "GET" => .Get, "HEAD" => .Head, "POST" => .Post,
+        _ => fail prefect.problem("unknown inventory probe method"),
+    }
+    let url = prefect.field(service,"url")?
+    let response = request_web(method,url,val(check,"headers"),txt(check,"body"),10000,true)?
+    "HTTP ${response.status}"
+}
+
+fn validate_inventory(projects: Vec<std.json.Value>, status: std.json.Value, now: f64) -> std.json.Value fails { prefect.Problem } {
+    let labels = std.json.object()
+    let services = std.json.object()
+    let names: Vec<str> = []
+    let urls: Vec<str> = []
+    for p in projects {
+        let project = prefect.field(p,"name")?
+        if project.is_empty() || names.contains(project) { fail prefect.problem("empty or duplicate project") }
+        names.push(project.clone())
+        for s in items(val(p,"services"))? {
+            let url = prefect.field(s,"url")?
+            let name = prefect.field(s,"name")?
+            if !url.starts_with("https://") || name.is_empty() || urls.contains(url) { fail prefect.problem("invalid or duplicate Evergreen URL") }
+            urls.push(url.clone())
+            labels.push(url,.Str("$project/$name"))
+            services.push(url,s.clone())
+        }
+    }
+    let expected = labels.finish()
+    let age = now-stamp(prefect.field(status,"checkedAt")?)?
+    if age < -30.0 || age > 180.0 { fail prefect.problem("Evergreen status timestamp is stale or invalid") }
+    let results = items(val(status,"results"))?
+    if urls.is_empty() || urls.len() != results.len() { fail prefect.problem("Evergreen result count differs from inventory") }
+    let seen: Vec<str> = []
+    for r in results {
+        let url = prefect.field(r,"url")?
+        let name = "${prefect.field(r,"project")?}/${prefect.field(r,"name")?}"
+        if seen.contains(url) || txt(expected,url) != name { fail prefect.problem("duplicate or mismatched result $name") }
+        seen.push(url.clone())
+        let code = val(r,"status").as_u64() ?? fail prefect.problem("invalid status")
+        if code > 599 || val(r,"ok").as_bool() != .Some(code >= 200 && code < 300) || num(r,"ms")? < 0.0 {
+            fail prefect.problem("invalid Evergreen result for $name")
+        }
+    }
+    services.finish()
+}
+
+fn evergreen() -> std.json.Value needs { http.Client, std.sys.Clock } fails { prefect.Problem } {
+    let projects = inventory()?
+    let status = prefect.parse(fetch("https://evergreen-proxy.n8-3e9.workers.dev/status",45000)?)?
+    let services = validate_inventory(projects,status,epoch())?
+    let found: Vec<Finding> = []
+    for r in items(val(status,"results"))? {
+        let url = txt(r,"url")
+        let code = num(r,"status")?
+        let seen = "HTTP ${whole(code)}"
+        if !txt(r,"error").is_empty() { seen.push(" (${txt(r,"error")})") }
+        let detail = "$seen ($url)"
+        let ok = flag(r,"ok")
+        if !ok {
+            let here = confirm_here(val(services,url)) catch { e => e.message.clone() }
+            ok = here.starts_with("HTTP 2")
+            detail = if ok { "$here from heavypad; Evergreen's Worker saw $seen ($url)" }
+                else { "$seen from Evergreen's Worker; $here from heavypad ($url)" }
+        }
+        found.push(Finding { name: "${txt(r,"project")}/${txt(r,"name")}", healthy: ok, detail, checked: epoch() })
+    }
+    prefect.parse(prefect.json(found))?
+}

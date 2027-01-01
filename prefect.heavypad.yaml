@@ -34,6 +34,30 @@ blood_deployments:
       # Keep clear of the stream evaluation and hourly ingest windows.
       - schedule: {cron: '3,18,33,48 * * * *', timezone: UTC}
         active: true
+  - name: watch-stream
+    tags: [phi, watch, heavypad]
+    parameters: {}
+    concurrency_limit: 1
+    concurrency_options: {collision_strategy: CANCEL_NEW}
+    schedules:
+      - schedule: {cron: '*/5 * * * *', timezone: UTC}
+        active: true
+  - name: relay-health
+    tags: [watch, heavypad]
+    parameters: {}
+    concurrency_limit: 1
+    concurrency_options: {collision_strategy: CANCEL_NEW}
+    schedules:
+      - schedule: {cron: '*/5 * * * *', timezone: UTC}
+        active: true
+  - name: archive-key-watch
+    tags: [watch, heavypad]
+    parameters: {keys: [makeworld]}
+    concurrency_limit: 1
+    concurrency_options: {collision_strategy: CANCEL_NEW}
+    schedules:
+      - schedule: {cron: '*/5 * * * *', timezone: UTC}
+        active: true
 
 deployments:
   - name: phone-presence
@@ -115,47 +139,6 @@ deployments:
       collision_strategy: CANCEL_NEW
     schedules:
       - cron: "0 3 * * 1"
-        timezone: UTC
-        active: true
-
-  - name: watch-stream
-    entrypoint: flows/watch_stream.py:watch_stream
-    tags: [phi, watch, heavypad]
-    description: Detect sustained firehose activity above twice the hourly median and wake Phi
-    work_pool: *heavypad_phi
-    concurrency_limit:
-      limit: 1
-      collision_strategy: CANCEL_NEW
-    schedules:
-      - cron: "*/5 * * * *"
-        timezone: UTC
-        active: true
-
-  - name: relay-health
-    entrypoint: flows/relay_health.py:relay_health
-    tags: [watch, heavypad]
-    description: Emit alert events when a watched relay falls behind the network or relay-eval stops scoring
-    work_pool: *heavypad_phi
-    concurrency_limit:
-      limit: 1
-      collision_strategy: CANCEL_NEW
-    schedules:
-      - cron: "*/5 * * * *"
-        timezone: UTC
-        active: true
-
-  - name: archive-key-watch
-    entrypoint: flows/archive_key_watch.py:archive_key_watch
-    tags: [watch, heavypad]
-    description: Emit alert events when a stream archive key starts or stops pulling
-    work_pool: *heavypad_phi
-    parameters:
-      keys: [makeworld]
-    concurrency_limit:
-      limit: 1
-      collision_strategy: CANCEL_NEW
-    schedules:
-      - cron: "*/5 * * * *"
         timezone: UTC
         active: true
 

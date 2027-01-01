@@ -1,0 +1,111 @@
+namespace pilot
+
+fn metric(text: str, key: str) -> f64 fails { prefect.Problem } {
+    for line in text.lines() {
+        if line.starts_with("$key ") || line.starts_with("$key{") {
+            let parts = line.split_whitespace()
+            let n = std.num.parse_f64(parts[parts.len()-1]) ?? fail prefect.problem("invalid metric $key")
+            if !(n >= 0.0 && n < 1.0e100) { fail prefect.problem("invalid metric $key") }
+            return n
+        }
+    }
+    fail prefect.problem("missing metric $key")
+}
+
+fn status_label(body: str, label: str) -> str {
+    for raw in body.lines() {
+        let line = raw.trim()
+        if line.starts_with(label) { return line[label.len()..].trim() }
+    }
+    "?"
+}
+fn sequence(body: str) -> i64 {
+    let digits = ""
+    let label = status_label(body,"upstream seq")
+    for i in 0..label.len() {
+        if label.byte(i) >= 48 && label.byte(i) <= 57 { digits.push(label[i..i+1]) }
+    }
+    std.num.parse_i64(digits) ?? -1
+}
+fn uptime(text: str) -> i64 {
+    let n = 0i64
+    let total = 0i64
+    let has = false
+    if text.is_empty() { return -1 }
+    for c in std.bytes.of_str(text) {
+        if c == 32 { continue }
+        if c >= 48 && c <= 57 {
+            if n > 100000000 { return -1 }
+            n = n*10 + c.to_i64() - 48
+            has = true
+        } else {
+            if !has { return -1 }
+            let mul = match c { 100 => 86400i64, 104 => 3600i64, 109 => 60i64, 115 => 1i64, _ => return -1 }
+            total += n*mul
+            n = 0
+            has = false
+        }
+    }
+    if has { -1 } else { total }
+}
+
+@derive(std.Json)
+struct Finding { name: str, healthy: bool, detail: str, checked: f64 = 0.0 }
+fn finding(name: str, ok: bool, detail: str) -> std.json.Value fails { prefect.Problem } {
+    prefect.parse(prefect.json(Finding { name: name.clone(), healthy: ok, detail: detail.clone() }))?
+}
+fn deep(a: str, b: str, metrics: str) -> std.json.Value fails { prefect.Problem } {
+    let first = sequence(a)
+    let last = sequence(b)
+    let up = status_label(b,"uptime")
+    let phase = status_label(b,"phase")
+    let issues: Vec<str> = []
+    let msg = "seq +${last-first}/20s, phase $phase, uptime $up"
+    if first < 0 || last < 0 { issues.push("could not parse upstream seq from /status") }
+    else if last <= first {
+        if uptime(up) >= 0 && uptime(up) < 360 { msg = "starting (tail held for startup rebuild): $msg" }
+        else { issues.push("tail not advancing: seq $first -> $last over 20s") }
+    }
+    let sum = metric(metrics,"jetstream_segment_seal_duration_seconds_sum") ?? 0.0
+    let count = metric(metrics,"jetstream_segment_seal_duration_seconds_count") ?? 0.0
+    if count > 0.0 && sum/count > 10.0 { issues.push("mean seal duration ${one(sum/count)}s (> 10.0s) this process") }
+    let lag = metric(metrics,"jetstream_compaction_watermark_lag_seconds") ?? 0.0
+    if lag > 172800.0 { issues.push("compaction watermark lag ${one(lag/3600.0)}h (> 48h)") }
+    if !issues.is_empty() { msg = std.text.join(issues,"; ") }
+    finding("stream (deep)",issues.is_empty(),msg)?
+}
+
+fn stream_deep() -> std.json.Value needs { http.Client, std.sys.Clock } fails { prefect.Problem } {
+    let first = fetch("https://stream.waow.tech/status",10000)?
+    std.sys.Clock.sleep(std.time.seconds(20))
+    let last = fetch("https://stream.waow.tech/status",10000)?
+    deep(first,last,fetch("https://stream.waow.tech/metrics",10000)?)?
+}
+
+fn shallow(name: str) -> std.json.Value needs { http.Client, std.sys.Clock } fails { prefect.Problem } {
+    let url = match name {
+        "relay-eval" => "https://relay-eval.waow.tech/api/latest",
+        "jetstream.waow.tech" => "https://jetstream.waow.tech/",
+        "hub" => "https://hub.waow.tech/api/costs.json",
+        "pull-comment-bridge" => "http://127.0.0.1:8791/health",
+        "noti sync" => "https://noti.waow.tech/health/sync",
+        _ => fail prefect.problem("unknown target"),
+    }
+    let detail = ""
+    for i in 0..2 {
+        if i == 1 { std.sys.Clock.sleep(std.time.seconds(15)) }
+        detail = match (try request_web(.Get,url,.Null,"",10000,true)) {
+            .Ok(r) => "HTTP ${r.status}",
+            .Err(e) => e.message.clone(),
+        }
+        if detail == "HTTP 200" { break }
+    }
+    finding(name,detail=="HTTP 200",detail)?
+}
+
+test "startup grace, stalled sequence and seal cost" {
+    let status = "upstream seq 1,234\nphase live\nuptime 5m"
+    assert flag(deep(status,status,"")?,"healthy")
+    assert !flag(deep(status,status.replace("5m","6m"),"")?,"healthy")
+    assert !flag(deep(status,status,"jetstream_segment_seal_duration_seconds_sum 11\njetstream_segment_seal_duration_seconds_count 1")?,"healthy")
+}
