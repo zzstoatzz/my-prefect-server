@@ -74,11 +74,25 @@ fn bisk_queries(ids:Vec<str>,path:str,key:str) -> Vec<str> {
 
 // Match the reference flow's best-effort policy for profile and feed HTTP
 // errors only. A successful malformed response still fails the task.
-fn bisk_optional(url:str) -> std.json.Value needs { http.Client } fails { prefect.Problem } {
-    bisk_get(url) catch { e => {
-        if e.message.starts_with("HTTP") { return std.json.Value.Null }
-        fail e
-    } }
+fn bisk_batch(urls:[str],limit:u64) -> Vec<Result<http.ClientResponse,http.ClientError>>
+    needs { http.Client } fails { prefect.Problem } {
+    let requests:Vec<http.ClientRequest>=[]
+    for url in urls {
+        let req=http.ClientRequest.new(.Get,url)
+            .with_timeout(http.ClientTimeout { connect_ms:30000,headers_ms:30000,idle_ms:30000,total_ms:30000 })
+            .with_max_response_bytes(4194304)
+            .with_header("User-Agent","bisk-snapshot (zzstoatzz.io)") catch { _ => fail prefect.problem("bad Bisk request") }
+        requests.push(move req)
+    }
+    provide { http.Client.Redirects(http.RedirectConfig {}) } {
+        http.Client.execute_all(requests,limit)
+    }
+}
+
+fn bisk_optional(response:Result<http.ClientResponse,http.ClientError>) -> std.json.Value fails { prefect.Problem } {
+    let r=match response { .Ok(value) => value, .Err(_) => return std.json.Value.Null }
+    if r.status<200 || r.status>=300 { return std.json.Value.Null }
+    std.json.Value.parse_bytes(r.body) catch { _ => fail prefect.problem("invalid Bisk response") }
 }
 
 fn bisk_profiles(ids:Vec<str>) -> Map<str,BiskProfile> needs { http.Client,std.tasks.Tasks } fails { prefect.Problem } {
@@ -87,9 +101,9 @@ fn bisk_profiles(ids:Vec<str>) -> Map<str,BiskProfile> needs { http.Client,std.t
     let offset=0u64
     while offset<queries.len() {
         let end=std.num.min(offset+8,queries.len())
-        let batch=std.tasks.par_map(queries[offset..end],{ url => try bisk_optional(url) })
+        let batch=bisk_batch(queries[offset..end],8)?
         for result in move batch {
-            let body=result?
+            let body=bisk_optional(result)?
             if body.is_null() { continue }
             for profile in items(val(body,"profiles"))? {
                 let did=prefect.field(profile,"did")?
@@ -137,11 +151,6 @@ fn bisk_posts(profile:BiskProfile,body:std.json.Value,start:f64) -> Vec<BiskPost
     posts
 }
 
-fn bisk_feed(profile:BiskProfile,start:f64) -> Vec<BiskPost> needs { http.Client } fails { prefect.Problem } {
-    let url="$BISK_BSKY/app.bsky.feed.getAuthorFeed?actor=${bisk_param(profile.did)}&limit=60&filter=posts_no_replies"
-    bisk_posts(profile,bisk_optional(url)?,start)?
-}
-
 fn bisk_window(pool:Vec<BiskProfile>,now:f64) -> Vec<BiskPost> needs { http.Client,std.tasks.Tasks,prefect.Report,std.sys.Clock } fails { prefect.Problem } {
     let start=bisk_round(now)
     let posts:Vec<BiskPost>=[]
@@ -149,9 +158,14 @@ fn bisk_window(pool:Vec<BiskProfile>,now:f64) -> Vec<BiskPost> needs { http.Clie
     let pos=0u64
     while pos<pool.len() {
         let end=std.num.min(pos+40,pool.len())
-        let results=std.tasks.par_map(pool[pos..end],{ p => try bisk_feed(p,start) })
-        for result in move results {
-            for entry in result? {
+        let urls:Vec<str>=[]
+        for p in pool[pos..end] {
+            urls.push("$BISK_BSKY/app.bsky.feed.getAuthorFeed?actor=${bisk_param(p.did)}&limit=60&filter=posts_no_replies")
+        }
+        let results=bisk_batch(urls,40)?
+        for i in 0..results.len() {
+            let body=bisk_optional(results[i])?
+            for entry in bisk_posts(pool[pos+i],body,start)? {
                 let _=authors.insert(entry.did.clone())
                 posts.push(entry.clone())
             }
@@ -293,7 +307,12 @@ fn bisk_snapshot() needs { prefect.Api,prefect.Settings,prefect.Report,http.Clie
 
 fn bisk_flow() -> prefect.Finish needs { prefect.Api,prefect.Settings,prefect.Report,std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random,std.tasks.Tasks,std.sys.Net,std.sys.Poll,std.sys.TlsRoots,http.HostLookup } fails { prefect.Problem } {
     let result=with_timeout(std.time.seconds(540)) {
-        provide { http.ClientFetch(http.ClientFetchConfig {}) } { try bisk_snapshot() }
+        // Bound HTTP concurrency independently of the worker thread count.
+        provide { http.Client.Reactor(http.ClientReactorConfig { max_conns_per_host:40,max_idle_per_host:40,max_idle_total:48 }) } {
+            let outcome=try bisk_snapshot()
+            let _=try prefect.log(.None,20,"Bisk HTTP: ${http.ClientReactorCtrl.dials()} dials, ${http.ClientReactorCtrl.reuses()} reused connections")
+            outcome
+        }
     } catch { _ => fail prefect.Problem { cause:.TimedOut,message:"Flow run exceeded timeout of 540 seconds" } }
     let _=result?
     prefect.Finish {}

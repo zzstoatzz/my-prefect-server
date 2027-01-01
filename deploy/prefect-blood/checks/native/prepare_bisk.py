@@ -9,8 +9,8 @@ for base in ("constellation.microcosm.blue", "slingshot.microcosm.blue", "public
     s = s.replace("https://" + base, "http://127.0.0.1:24976")
 s = s.replace('starts_with("https://")', 'starts_with("http://127.0.0.1:24976")')
 s = s.replace(
-    "http.ClientFetchConfig {}",
-    "http.ClientFetchConfig { allow_http: true, allow_private_ips: true }",
+    "http.ClientReactorConfig {",
+    "http.ClientReactorConfig { allow_http: true, allow_private_ips: true,",
 )
 s = s.replace('block_token("bisk-r2-endpoint")?', '"http://127.0.0.1:24976"')
 s = s.replace('block_token("bisk-r2-access-key-id")?', '"test"')

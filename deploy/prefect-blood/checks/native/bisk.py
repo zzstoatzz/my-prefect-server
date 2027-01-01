@@ -22,16 +22,32 @@ pages = []
 mode = ""
 
 
+class Fixture(ThreadingHTTPServer):
+    request_queue_size = 100
+
+
+actors = [f"did:plc:test{i:04d}" for i in range(781)]
+ports = set()
+lock = threading.Lock()
+active = peak = 0
+
+
 class Server(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
+
     def log_message(self, *args):
         pass
 
     def send(self, data, status=200):
+        payload = json.dumps(data).encode()
         self.send_response(status)
+        self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
-        self.wfile.write(json.dumps(data).encode())
+        self.wfile.write(payload)
 
     def do_GET(self):
+        global active, peak
         url = urlsplit(self.path)
         method = url.path.split(".")[-1]
         params = parse_qs(url.query)
@@ -45,7 +61,8 @@ class Server(BaseHTTPRequestHandler):
             assert pages[-1] == "a+b="
             if mode == "failed" or len(pages) == 2:
                 return self.send({}, 502)
-            return self.send({"records": [{"did": excluded}]})
+            extra = actors if mode == "scale" else []
+            return self.send({"records": [{"did": d} for d in [excluded, *extra]]})
         if method == "listRecords":
             if params["repo"] == [dave]:
                 return self.send({"records": [{"value": {"subject": actor}}]})
@@ -77,6 +94,25 @@ class Server(BaseHTTPRequestHandler):
                 }
             )
         if method == "getAuthorFeed":
+            if mode == "scale" and params["actor"][0] in actors:
+                did = params["actor"][0]
+                with lock:
+                    ports.add(self.client_address[1])
+                    active += 1
+                    peak = max(peak, active)
+                try:
+                    time.sleep(0.02)
+                    post = {
+                        "uri": f"at://{did}/post/a",
+                        "author": {"did": did},
+                        "record": {"createdAt": stamp, "text": "x" * 512},
+                        "likeCount": 1,
+                    }
+                    old = {**post, "likeCount": 0}
+                    return self.send({"feed": [{"post": post}] + [{"post": old}] * 59})
+                finally:
+                    with lock:
+                        active -= 1
             if params["actor"] == [dave]:
                 return self.send({}, 503)
             assert params["actor"] == [actor]
@@ -120,6 +156,7 @@ class Server(BaseHTTPRequestHandler):
         if len(writes) == 1:
             return self.send({}, 403)
         self.send_response(200)
+        self.send_header("Content-Length", "0")
         self.send_header("ETag", '"' + hashlib.md5(data, usedforsecurity=False).hexdigest() + '"')
         self.end_headers()
 
@@ -176,7 +213,7 @@ def run(case):
     assert parents == {by[k]["id"] for k in ("build_pool", "window_bisks", "all_time_coop")}
 
 
-with ThreadingHTTPServer(("127.0.0.1", 24976), Server) as server:
+with Fixture(("127.0.0.1", 24976), Server) as server:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     run("failed")
     run("retry")
@@ -200,4 +237,21 @@ with ThreadingHTTPServer(("127.0.0.1", 24976), Server) as server:
             "crownedAt": stamp,
         }
     ]
+    writes.clear()
+    start = time.monotonic()
+    run("scale")
+    print(
+        "783 authors",
+        round(time.monotonic() - start, 2),
+        "seconds, peak",
+        peak,
+        "concurrent,",
+        len(ports),
+        "feed sockets",
+    )
+    assert 8 <= peak <= 40 and len(ports) <= 48
+    assert len(writes) == 2 and writes[0] == writes[1]
+    snapshot = json.loads(writes[0])
+    assert len(snapshot["pool"]) == 783
+    assert sorted(p["did"] for p in snapshot["live"]) == sorted([actor, *actors])
     server.shutdown()
