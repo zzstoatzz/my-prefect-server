@@ -8,8 +8,7 @@ def install(root):
         raise AssertionError("network in fixture")
 
     socket.socket.connect = offline
-    import numpy as np
-    from mps import morning, phi_atlas as atlas
+    from mps import morning
 
     def mode():
         return (root / "mode").read_text()
@@ -39,12 +38,16 @@ def install(root):
             raise PermissionError()
         (root / "published").write_bytes(raw)
 
-    atlas.fetch_tpuf_points = memory
-    atlas.fetch_pds_points = list
-    atlas.fetch_cosmik_connections = list
-    atlas.embed_points = lambda pts, key: pts
-    atlas.label_clusters = labels
-    atlas.upload_atlas_to_pds = upload
+    if mode() in {"dry", "fail", "publish"}:
+        import numpy as np
+        from mps import phi_atlas as atlas
+
+        atlas.fetch_tpuf_points = memory
+        atlas.fetch_pds_points = list
+        atlas.fetch_cosmik_connections = list
+        atlas.embed_points = lambda pts, key: pts
+        atlas.label_clusters = labels
+        atlas.upload_atlas_to_pds = upload
 
     async def merges(*args, **kwargs):
         record("merges")
