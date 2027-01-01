@@ -92,3 +92,68 @@ def test_native_cutover_requires_the_prior_approved_route():
         overlapping(expected, {}, rows)
     old = {"command": "old"}
     assert overlapping(expected, {row["id"]: old}, rows)[row["id"]] == old
+
+
+def test_special_routes_isolated_and_overlap():
+    from scripts.process_routes import DAGSTER, SPECIAL, compile_route, pool_name
+
+    assert set(SPECIAL) == {"background", "build", "interactive", "gardener"}
+    seen = set(NATIVE) | set(contracts("@" + "a" * 40))
+    rows = []
+    for kind in SPECIAL:
+        current = contracts("@" + "a" * 40, kind)
+        assert current and not seen.intersection(current)
+        seen.update(current)
+        for key, (d, route) in current.items():
+            rows.append(
+                {
+                    "id": key,
+                    "name": d["name"],
+                    "work_pool_name": pool_name(kind),
+                    "work_queue_name": "default",
+                    "entrypoint": d["entrypoint"],
+                    "job_variables": {
+                        "command": route["command"],
+                        "env": dict.fromkeys(route["env_keys"], "redacted"),
+                    },
+                }
+            )
+            if d["name"] == "transform":
+                assert route["program"] == DAGSTER
+                assert route["args"] == ["flow-run", "execute"]
+            if d["name"] == "merge-approved":
+                assert d["pull"] == []
+                assert route["args"][-4:] == ["python", "-I", "-m", "prefect.engine"]
+    for kind in SPECIAL:
+        current = contracts("@" + "a" * 40, kind)
+        check_live(current, rows, kind)
+        new = contracts("@" + "b" * 40, kind)
+        staged = overlapping(new, {k: r for k, (_, r) in current.items()}, rows, kind)
+        assert staged.keys() == current.keys()
+        assert "redacted" not in json.dumps(staged)
+        wrong = [r for r in rows if r["id"] != next(iter(current))]
+        with pytest.raises(ValueError):
+            check_live(current, wrong, kind)
+        with pytest.raises(ValueError):
+            overlapping(new, staged, wrong, kind)
+    for cmd in [DAGSTER + " flow-run execute --extra", "/tmp/prefect flow-run execute"]:
+        with pytest.raises(ValueError):
+            compile_route({"command": cmd, "env": {}}, "@" + "a" * 40, transform=True)
+
+
+def test_bootstrap_special_routes_only_from_verified_pin(tmp_path):
+    from scripts.process_routes import previous_routes
+
+    path = tmp_path / "build-routes.json"
+    receipt = tmp_path / "registered-sha"
+    with pytest.raises(FileNotFoundError):
+        previous_routes(path, "build")
+    receipt.write_text("bad")
+    with pytest.raises(ValueError):
+        previous_routes(path, "build")
+    receipt.write_text("a" * 40 + "\n")
+    assert previous_routes(path, "build") == {
+        k: r for k, (_, r) in contracts("@" + "a" * 40, "build").items()
+    }
+    publish(path, {"saved": []})
+    assert previous_routes(path, "build") == {"saved": []}

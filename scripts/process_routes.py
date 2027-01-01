@@ -15,6 +15,8 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 OPS = ROOT / "deploy/prefect-blood/ops"
 POOL = "heavypad-pool"
+SPECIAL = json.loads((OPS / "special-deployments.json").read_text())
+DAGSTER = "/home/stoat/dagster-hub/current/.venv/bin/prefect"
 NATIVE = json.loads(
     next(
         line.removeprefix("Environment='BLOOD_NATIVE_ROUTES=").removesuffix("'")
@@ -43,14 +45,18 @@ EVERGREEN = {
 }
 
 
-def compile_route(job, pin):
+def compile_route(job, pin, *, transform=False):
     if not re.fullmatch(r"@[0-9a-f]{40}", pin):
         raise ValueError("expected a full release pin")
     command = job["command"].replace("{{ $MPS_PIN }}", pin)
     if "{{" in command or set(job) != {"command", "env"}:
         raise ValueError("unsupported job variables")
     argv = shlex.split(command)
-    if argv[0] == "env":
+    if transform:
+        if argv != [DAGSTER, "flow-run", "execute"]:
+            raise ValueError("unexpected Dagster launcher")
+        program = DAGSTER
+    elif argv[0] == "env":
         program = "/usr/bin/env"
         index = argv.index("uv")
         for entry in argv[1:index]:
@@ -66,9 +72,13 @@ def compile_route(job, pin):
         index = 0
     else:
         raise ValueError("expected uv or env")
-    if argv[index + 1] != "run" or argv[-3:] not in (
-        ["prefect", "flow-run", "execute"],
-        ["-I", "-m", "prefect.engine"],
+    if not transform and (
+        argv[index + 1] != "run"
+        or argv[-3:]
+        not in (
+            ["prefect", "flow-run", "execute"],
+            ["-I", "-m", "prefect.engine"],
+        )
     ):
         raise ValueError("unexpected flow launcher")
     return {
@@ -83,29 +93,50 @@ def compile_route(job, pin):
     }
 
 
-def contracts(pin):
+def pool_name(kind):
+    return POOL if kind == "default" else f"heavypad-{kind}-pool"
+
+
+def contracts(pin, kind="default"):
     config = yaml.safe_load((ROOT / "prefect.heavypad.yaml").read_text())
-    ids = json.loads((OPS / "default-deployments.json").read_text())
+    ids = (
+        json.loads((OPS / "default-deployments.json").read_text())
+        if kind == "default"
+        else SPECIAL[kind].copy()
+    )
+    native = NATIVE if kind == "default" else {}
     policies = {d["name"] for d in config["blood_deployments"]}
-    for key, name in NATIVE.items():
+    for key, name in native.items():
         if name not in policies or ids.pop(name, None) != key:
             raise ValueError("native route differs from approved deployment")
-    rows = [d for d in config["deployments"] if d["work_pool"]["name"] == POOL]
-    rows.append(EVERGREEN)
+    rows = [d for d in config["deployments"] if d["work_pool"]["name"] == pool_name(kind)]
+    if kind == "default":
+        rows.append(EVERGREEN)
     if (
         len(ids) != len(rows)
         or len(set(ids.values())) != len(ids)
         or set(ids) != {d["name"] for d in rows}
     ):
-        raise ValueError("review the default pool deployment allowlist")
-    return {ids[d["name"]]: (d, compile_route(d["work_pool"]["job_variables"], pin)) for d in rows}
+        raise ValueError(f"review the {kind} pool deployment allowlist")
+    return {
+        ids[d["name"]]: (
+            d,
+            compile_route(
+                d["work_pool"]["job_variables"],
+                pin,
+                transform=kind == "background" and d["name"] == "transform",
+            ),
+        )
+        for d in rows
+    }
 
 
-def check_live(expected, rows):
-    live = {d["id"]: d for d in rows if d["work_pool_name"] == POOL}
-    if live.keys() != expected.keys() | NATIVE.keys():
-        raise ValueError("default pool membership changed")
-    for key, name in NATIVE.items():
+def check_live(expected, rows, kind="default"):
+    native = NATIVE if kind == "default" else {}
+    live = {d["id"]: d for d in rows if d["work_pool_name"] == pool_name(kind)}
+    if live.keys() != expected.keys() | native.keys():
+        raise ValueError(f"{kind} pool membership changed")
+    for key, name in native.items():
         d = live[key]
         if (
             d["name"] != name
@@ -142,14 +173,15 @@ def live_rows():
         return json.load(r)
 
 
-def overlapping(expected, previous, rows):
+def overlapping(expected, previous, rows, kind="default"):
     """Only carry forward the approved version actually live at registration time."""
-    live = {d["id"]: d for d in rows if d["work_pool_name"] == POOL}
-    if live.keys() != expected.keys() | NATIVE.keys():
-        raise ValueError("review default pool membership before registration")
+    native = NATIVE if kind == "default" else {}
+    live = {d["id"]: d for d in rows if d["work_pool_name"] == pool_name(kind)}
+    if live.keys() != expected.keys() | native.keys():
+        raise ValueError(f"review {kind} pool membership before registration")
     # Keep the reviewed Python route until the native upsert is verified.
     result = {}
-    for key, name in NATIVE.items():
+    for key, name in native.items():
         d = live[key]
         if d["name"] != name or d["work_queue_name"] != "default":
             raise ValueError(f"unexpected native deployment for {name}")
@@ -190,23 +222,43 @@ def publish(path, routes):
     Path(f.name).replace(path)
 
 
+def previous_routes(path, kind):
+    if path.exists():
+        return json.loads(path.read_text())
+    # Bootstrap the specialized pools from the last successful registration.
+    # Only the local reviewed manifest can supply argv, never the API.
+    if kind != "default":
+        pin = "@" + (path.parent / "registered-sha").read_text().strip()
+        return {key: route for key, (_, route) in contracts(pin, kind).items()}
+    return {}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--stage", action="store_true")
     args = parser.parse_args()
-    expected = contracts(os.environ["MPS_PIN"])
+    if args.stage and not args.output:
+        parser.error("--stage requires --output")
     rows = live_rows()
-    if args.stage:
-        if not args.output:
-            parser.error("--stage requires --output")
-        previous = json.loads(args.output.read_text()) if args.output.exists() else {}
-        publish(args.output, overlapping(expected, previous, rows))
-        return
-    check_live(expected, rows)
-    print(f"Verified {len(expected)} process routes")
-    if args.output:
-        publish(args.output, {key: route for key, (_, route) in expected.items()})
+    pending = {}
+    for kind in ("default", *SPECIAL):
+        expected = contracts(os.environ["MPS_PIN"], kind)
+        path = args.output
+        if path and kind != "default":
+            path = path.with_name(f"{kind}-routes.json")
+        if args.stage:
+            previous = previous_routes(path, kind)
+            pending[path] = overlapping(expected, previous, rows, kind)
+        else:
+            check_live(expected, rows, kind)
+            print(f"Verified {len(expected)} {kind} process routes")
+            if path:
+                pending[path] = {key: route for key, (_, route) in expected.items()}
+    if args.output and len(pending) != 1 + len(SPECIAL):
+        parser.error("default output collides with a specialized route file")
+    for path, routes in pending.items():
+        publish(path, routes)
 
 
 if __name__ == "__main__":

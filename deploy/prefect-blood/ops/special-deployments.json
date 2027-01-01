@@ -1,0 +1,30 @@
+{
+  "background": {
+    "analytics-maintenance": "af58f68b-265c-46b5-82ff-b646d6d4848c",
+    "atproto-docs": "ce5013af-8401-417c-b189-e359c3d4b903",
+    "brief": "3ce724a1-2c7a-4cda-8671-a60740a78345",
+    "classify-emails": "9e5a00f0-751d-46b9-93b2-8a9c224879c0",
+    "docket": "7242289f-3822-4073-8acb-1673062c78ef",
+    "email-sweep": "ee4b3278-aa30-4548-94af-09990c7827dc",
+    "ingest": "f5959783-a226-4734-abb7-66096c305649",
+    "phi-atlas": "b35e93ef-44a9-40eb-917d-66711669d485",
+    "phi-tag-maintenance": "fab797b2-e506-4651-9935-4ea2c7255917",
+    "strata-hourly": "25b8694f-c057-4c1c-8555-2357bf47d2f0",
+    "transform": "94738309-b61e-43fa-8713-b610c2604a63"
+  },
+  "build": {
+    "atevals-daily": "d21b16ad-c103-49c1-bfad-9a4584b7c9f8",
+    "pub-search-atlas": "523cae24-b78f-4b67-b2d2-a5f8b80b03dd",
+    "pub-search-snapshot": "04d53dd8-8567-47dc-bce3-d3c7bca0ae9c",
+    "stream-admission": "583bb4f9-89b2-4c8c-8436-5fd5c11ac5a5"
+  },
+  "gardener": {
+    "merge-approved": "de0dda96-256f-48d5-b18f-c6082a502e5c",
+    "pi-agent": "ffc051a0-40f6-498c-a77e-b66053161eb4"
+  },
+  "interactive": {
+    "albedo-alert-check": "173c44a1-a7a3-4158-8d3d-69c8eca5d490",
+    "email-backlog": "b3f1e43e-451c-4587-bb47-eaf63f45e777",
+    "email-triage": "f952bb35-d8eb-4a81-a0a5-94fb4f0b08eb"
+  }
+}
