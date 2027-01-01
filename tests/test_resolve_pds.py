@@ -3,9 +3,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
+from mps import ingest
 from mps.atproto import resolve_handle_pds, resolve_pds
 
-from flows import bufo_traffic, costs, ingest
+from flows import bufo_traffic, costs
 
 DID = "did:plc:xbtmt2zjwlrfegqvch7fboei"
 PLC_FETCH = "atproto_identity.did.resolvers.plc_resolver.DidPlcResolver.resolve_without_validation"
@@ -67,9 +68,8 @@ def test_likes_ingest_reads_from_the_resolved_pds():
     with (
         patch.object(ingest, "resolve_pds", return_value="https://pds.test") as resolve,
         patch.object(ingest, "fetch_likes", _capture_base_url(seen, [])),
-        patch.object(ingest, "get_run_logger", return_value=MagicMock()),
     ):
-        ingest.fetch_nate_likes.fn()
+        ingest.fetch_nate_likes()
     resolve.assert_called_once_with(ingest.LIKES_DID)
     assert seen == [httpx.URL("https://pds.test")]
 
@@ -80,9 +80,8 @@ def test_tangled_ingest_reads_from_the_resolved_pds():
         patch.object(ingest, "resolve_pds", return_value="https://pds.test") as resolve,
         patch.object(ingest, "fetch_repo_at_uris", _capture_base_url(seen, {})),
         patch.object(ingest, "fetch_items", _capture_base_url(seen, [])),
-        patch.object(ingest, "get_run_logger", return_value=MagicMock()),
     ):
-        ingest.fetch_all_tangled_items.fn()
+        ingest.fetch_all_tangled_items()
     resolve.assert_called_once_with(ingest.TANGLED_DID)
     assert set(seen) == {httpx.URL("https://pds.test")}
 

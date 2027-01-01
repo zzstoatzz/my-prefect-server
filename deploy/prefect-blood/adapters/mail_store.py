@@ -59,10 +59,10 @@ def save(rows, items):
     path = path_for(rows)
     values = verify(rows, items)
     data = [{"__class__": kind, "data": v.model_dump()} for v in values]
-    return save_json(path,data,dt.timedelta(hours=24))
+    return save_json(path, data, dt.timedelta(hours=24))
 
 
-def save_json(path,data,ttl):
+def save_json(path, data, ttl):
     expiry = dt.datetime.now(dt.UTC) + ttl
     meta = {
         "storage_key": str(path),
