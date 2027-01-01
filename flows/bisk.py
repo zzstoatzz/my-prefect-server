@@ -3,7 +3,7 @@
 bisk.social is a ball pit of bisks (posts) sized by likes. the live race must be
 the same for everyone and must not depend on any one browser's session — so we
 compute the current standings here and publish a static snapshot the static site
-adopts (the pub-search builder pattern; see flows/pub_search_snapshot.py for
+adopts (the pub-search builder pattern; see deploy/prefect-blood/pilot/snapshot.blood for
 the sibling R2-snapshot flow).
 
   - pool  = dave's follows ∪ dave's followers, under the Enhanced Grace Limit

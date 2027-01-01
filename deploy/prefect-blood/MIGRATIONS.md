@@ -29,3 +29,9 @@ Each row groups implementations that can share evidence or infrastructure. Revie
 - Measure worker PSS and CPU separately from child CPU and peak memory. Report external compute, traffic and disk separately where material. Keep the same input and output contract. Allocation counters do not measure energy.
 - Keep prior approved routes through registration. Require green CI, drain each affected worker, check receipts and cgroups, restore only holds taken for this release. Verify heartbeat, installed binary, limits, registered IDs and the next safe run. Keep the previous pin for rollback.
 - After each switch record discrepancies before proceeding. Treat schedules, manual jobs and intentionally dormant definitions as separate categories. Never activate a paused deployment to obtain a measurement.
+
+## Pub-search snapshot
+
+The build worker runs the native clone, build and publish tasks. The existing Zig builder owns validation, upload and channel promotion. Only the builder receives Turso and R2 secrets. The build unit selects production explicitly with `PUB_SEARCH_CHANNEL=prod`. An unset channel selects staging. Staging and `SKIP_UPLOAD` runs never replace the Atlas input.
+
+The fixture in `checks/native/run.sh` uses a temporary home, fake tools and synthetic credentials. It exercises fallback after an incomplete clone, a failed publication, a successful retry, staging, skipped upload and atomic replacement. On the next normal run, check the three task states, upload completion and the new replica under `~/prefect-analytics/pub-search-snapshot`. Keep the 10M bandwidth limit and the private Zig cache on the build volume.

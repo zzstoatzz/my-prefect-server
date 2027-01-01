@@ -51,6 +51,7 @@ fn workflow(name: str, params: std.json.Value, host: HostInputs) -> prefect.Fini
         "costs" => costs_flow(costs_model().resolve(params)?)?,
         "bufo-traffic" => traffic_flow(traffic_model().resolve(params)?)?,
         "energy-report" => energy_flow(prefect.bind(energy_form(),params)?)?,
+        "pub-search-snapshot" => snapshot(prefect.bind(snapshot_form(),params)?)?,
         "stream-admission" => { let _ = stream_admission(prefect.bind(admission_form(),params)?)?; prefect.Finish {} }
         "bisk-snapshot" => { let _ = prefect.bind(fleet_form(),params)?; bisk_flow()? }
         "transform" => { let _ = prefect.bind(fleet_form(),params)?; transform()? }
@@ -92,6 +93,7 @@ fn form_schema(name: str) -> str fails { prefect.Problem } {
         "costs" => costs_model().schema()?,
         "bufo-traffic" => traffic_model().schema()?,
         "energy-report" => prefect.schema(energy_form())?,
+        "pub-search-snapshot" => prefect.schema(snapshot_form())?,
         "stream-admission" => prefect.schema(admission_form())?,
         "bisk-snapshot" | "transform" | "mcp-atlas" | "watch-tangled-pulls" | "canary" | "spindle-ci-watch" | "ecosystem-watch" | "watch-stream" | "relay-health" | "fleet-health" => prefect.schema(fleet_form())?,
         "diagnostics" => prefect.schema(diagnostics_form())?,

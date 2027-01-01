@@ -11,6 +11,15 @@ pull:
 # The Blood CLI supplies entrypoints and OpenAPI schemas from its typed flows.
 # Only the Python list below is consumed by prefect deploy --all.
 blood_deployments:
+  - name: pub-search-snapshot
+    tags: [publish, heavypad]
+    description: "None"
+    parameters: {}
+    concurrency_limit: 1
+    concurrency_options: {collision_strategy: CANCEL_NEW}
+    schedules:
+      - schedule: {cron: '40 6 * * *', timezone: UTC}
+        active: true
   - name: bisk-snapshot
     tags: [publish, heavypad]
     description: "None"
@@ -632,39 +641,6 @@ deployments:
     schedules:
     - cron: 0 */6 * * *
       active: true
-  - name: pub-search-snapshot
-    tags:
-    - publish
-    - heavypad
-    entrypoint: flows/pub_search_snapshot.py:pub_search_snapshot
-    work_pool:
-      name: heavypad-build-pool
-      job_variables:
-        command: env PREFECT_LOCAL_STORAGE_PATH=/home/stoat/prefect-analytics/storage PREFECT_PLUGINS_ENABLED=true
-          PREFECT_PLUGINS_ALLOW=mps-secrets uv run --no-project --with prefect==3.9.3 --with 'my-prefect-server @
-          git+https://github.com/zzstoatzz/my-prefect-server.git{{ $MPS_PIN }}' prefect flow-run execute
-        env:
-          MPS_PIN: '{{ $MPS_PIN }}'
-          PREFECT_PLUGINS_ENABLED: 'true'
-          PREFECT_PLUGINS_ALLOW: mps-secrets
-          TURSO_URL: prefect-block://turso-url
-          TURSO_TOKEN: prefect-block://turso-token
-          INDEX_R2_ENDPOINT: prefect-block://leaflet-index-r2-endpoint
-          INDEX_R2_BUCKET: prefect-block://leaflet-index-r2-bucket
-          INDEX_R2_ACCESS_KEY_ID: prefect-block://leaflet-index-r2-access-key-id
-          INDEX_R2_SECRET_ACCESS_KEY: prefect-block://leaflet-index-r2-secret-access-key
-          BUILDER_HOME: /home/stoat/pub-search-snapshot
-          BUILDER_CHANNEL: prod
-          BUILDER_ALLOW_PROD: '1'
-          RCLONE_BWLIMIT: 10M
-          PREFECT_LOCAL_STORAGE_PATH: /home/stoat/prefect-analytics/storage
-          PREFECT_UI_URL: https://prefect-server.waow.tech
-    concurrency_limit: *id001
-    schedules:
-    - cron: 40 6 * * *
-      timezone: UTC
-      active: true
-
   # Remaining cohorts: clocks inactive until qualification and caller handoff.
   - name: pi-agent
     pull:

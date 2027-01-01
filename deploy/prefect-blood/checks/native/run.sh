@@ -36,6 +36,8 @@ sed -i '/^    let doc=prefect.Api.get.*operator-atproto-creds/c\    let doc=pref
 ! grep -Eq 'logfire-us.pydantic.dev|operator-atproto-creds' pilot/{traffic,pds}.blood || exit 1
 uv run --offline --no-project python "$base/checks/native/prepare_costs.py"
 uv run --offline --no-project python "$base/checks/native/prepare_bisk.py"
+sed -i 's/block_token(name)?/name.clone()/;s/delays:\[60,60\]/delays:[0,0]/;s/delays:\[30\]/delays:[0]/;s/delays:\[10,20\]/delays:[0,0]/;s|https://tangled.org/zzstoatzz.io/pub-search.git|/nonexistent/primary|;s|https://github.com/zzstoatzz/pub-search.git|/nonexistent/fallback|' pilot/snapshot.blood
+! grep -Eq 'https://|block_token' pilot/snapshot.blood || exit 1
 blood build pilot -o fake
 container=$(docker run --pull=never --rm -d -p 127.0.0.1:24970:4200 --memory 512m --cpus 1 "$image")
 curl -fsS --noproxy '*' --retry-all-errors --retry 6 --retry-delay 1 http://127.0.0.1:24970/api/health >/dev/null
@@ -49,3 +51,4 @@ uv run --offline --no-project python "$base/checks/native/energy.py"
 uv run --offline --no-project python "$base/checks/native/traffic.py"
 uv run --offline --no-project python "$base/checks/native/costs.py"
 uv run --offline --no-project python "$base/checks/native/bisk.py"
+uv run --offline --no-project python "$base/checks/native/snapshot.py"

@@ -1,0 +1,124 @@
+namespace pilot
+
+@derive(std.Json)
+struct SnapshotOptions { ref: Option<str> = .None }
+
+fn snapshot_form() -> prefect.Form<SnapshotOptions> {
+    prefect.Form { defaults: SnapshotOptions {}, fields: [prefect.Field { name:"ref", kind:.NullableText }] }
+}
+
+fn pub_clone(t: Tools, root: str, branch: Option<str>) -> str
+    needs { std.sys.Process, std.sys.Fs, prefect.Report, std.sys.Clock } fails { prefect.Problem } {
+    let repo = "$root/repo"
+    let _ = t.run("/",["mkdir","-p","--",root.clone()])?
+    for url in ["https://tangled.org/zzstoatzz.io/pub-search.git","https://github.com/zzstoatzz/pub-search.git"] {
+        if std.sys.Fs.exists(repo) ?? false {
+            std.sys.Fs.remove_tree(repo) catch { _ => fail prefect.problem("cannot clean pub-search checkout") }
+        }
+        let args: Vec<str> = ["git","clone","--depth","1"]
+        if branch is .Some(value) && !value.is_empty() {
+            args.push("--branch")
+            args.push(value.clone())
+        }
+        args.push(url.clone())
+        args.push(repo.clone())
+        if (try t.run("/",args)) is .Ok(_) {
+            prefect.log(.None,20,"cloned $url")?
+            return repo
+        }
+        prefect.log(.None,30,"clone failed for $url")?
+    }
+    fail prefect.problem("clone failed from both tangled and github")
+}
+
+fn pub_zig(root: str, backend: str) -> str needs { std.sys.Fs } {
+    let zon = std.sys.Fs.read_text("$backend/build.zig.zon") ?? ""
+    for line in zon.lines() {
+        let parts = line.split("=")
+        if parts.len()!=2 || parts[0].trim()!=".minimum_zig_version" { continue }
+        let version = fragment(line,"\"","\"")
+        if version.is_empty() || version.contains("/") { break }
+        let bin = "$root/.local/opt/zig-x86_64-linux-$version/zig"
+        if std.sys.Fs.exists(bin) ?? false { return bin }
+    }
+    "zig"
+}
+
+struct Replica { dir: str, version: str }
+
+fn pub_build(t: Tools, home: str, repo: str) -> Replica
+    needs { std.sys.Process, std.sys.Fs, prefect.Report, std.sys.Clock } fails { prefect.Problem } {
+    let backend = "$repo/backend"
+    let zig = pub_zig(home,backend)
+    prefect.log(.None,20,"building with $zig")?
+    t.stream(backend,[zig,"build","-Doptimize=ReleaseSafe"],1200)?
+    let dir = "$backend/zig-out/bin"
+    if !(std.sys.Fs.exists("$dir/pub-search") ?? false) { fail prefect.problem("build did not produce pub-search") }
+    Replica { dir, version:t.run(repo,["git","rev-parse","HEAD"])? }
+}
+
+fn pub_publish(t: Tools, binary: Replica, scratch: str, home: str, channel: str, skip: bool) -> str
+    needs { std.sys.Process, std.sys.Clock, prefect.Report, prefect.Api } fails { prefect.Problem } {
+    let env: Vec<(str,str)> = [
+        ("BUILDER_MODE","1"),("BUILDER_CHANNEL",channel.clone()),
+        ("BUILDER_VERSION",binary.version.clone()),("BUILD_DIR",scratch.clone()),
+        ("RCLONE","$home/.local/bin/rclone"),("RCLONE_BWLIMIT","10M"),
+        ("BUILDER_TIMEOUT_SECS","6000"),("BUILDER_STALL_SECS","600"),
+    ]
+    if channel == "prod" { env.push(("BUILDER_ALLOW_PROD","1")) }
+    if skip { env.push(("SKIP_UPLOAD","1")) }
+    for (key,name) in [
+        ("TURSO_URL","turso-url"),("TURSO_TOKEN","turso-token"),
+        ("INDEX_R2_ENDPOINT","leaflet-index-r2-endpoint"),("INDEX_R2_BUCKET","leaflet-index-r2-bucket"),
+        ("INDEX_R2_ACCESS_KEY_ID","leaflet-index-r2-access-key-id"),
+        ("INDEX_R2_SECRET_ACCESS_KEY","leaflet-index-r2-secret-access-key"),
+    ] { env.push((key.clone(),block_token(name)?)) }
+    prefect.log(.None,20,"BUILDER_MODE=1 channel=$channel version=${binary.version}")?
+    t.stream(binary.dir,["${binary.dir}/pub-search"],6000,env)?
+    "$scratch/replica.db"
+}
+
+fn snapshot_run(options: SnapshotOptions)
+    needs { prefect.Settings,prefect.Api,prefect.Report,std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random } fails { prefect.Problem } {
+    let base = prefect.Settings.snapshot()
+    let home = base.get("HOME") ?? fail prefect.problem("no builder home")
+    let t = build_tools(base)?
+    let channel = base.get("PUB_SEARCH_CHANNEL") ?? "staging"
+    if channel != "prod" && channel != "staging" { fail prefect.problem("invalid snapshot channel") }
+    let skip = base.get("SKIP_UPLOAD") is .Some(_)
+    let promote = channel == "prod" && !skip
+    let handoff = "$home/prefect-analytics/pub-search-snapshot"
+    if promote { let _ = t.run("/",["mkdir","-m","700","-p",handoff.clone()])? }
+    let clone = prefect.Retry { delays:[10,20],jitter:true }
+    let build = prefect.Retry { delays:[30] }
+    let publish = prefect.Retry { delays:[60,60] }
+    let repo = clone.step("clone_repo",{ => try pub_clone(t,"$home/pub-search-snapshot",options.ref) })?
+    let binary = build.join(repo.input("repo_dir"),"build_binary",{ => try pub_build(t,home,repo.value) })?
+    let parent = if promote { handoff.clone() } else { base.get("TMPDIR") ?? "/tmp" }
+    let scratch = t.run("/",["mktemp","-d","$parent/build-XXXXXXXX"])?
+    let result = try publish.join(binary.input("binary"),"run_builder",{ => try pub_publish(t,binary.value,scratch,home,channel,skip) })
+    let file = match result {
+        .Ok(output) => output.value,
+        .Err(e) => {
+            let _ = try std.sys.Fs.remove_tree(scratch)
+            fail e
+        }
+    }
+    if promote {
+        std.sys.Fs.rename(file,"$handoff/replica.db") catch { _ => {
+            let _ = try std.sys.Fs.remove_tree(scratch)
+            fail prefect.problem("could not replace Atlas snapshot")
+        } }
+        prefect.log(.None,20,"Published local snapshot for Atlas")?
+    }
+    let _ = try std.sys.Fs.remove_tree(scratch)
+}
+
+fn snapshot(options: SnapshotOptions) -> prefect.Finish
+    needs { prefect.Settings,prefect.Api,prefect.Report,std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random,std.tasks.Tasks } fails { prefect.Problem } {
+    let result = with_timeout(std.time.seconds(9000)) {
+        try snapshot_run(options)
+    } catch { _ => fail prefect.Problem { cause:.TimedOut,message:"Snapshot exceeded 9000 seconds" } }
+    let _ = result?
+    prefect.Finish {}
+}

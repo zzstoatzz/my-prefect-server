@@ -341,3 +341,19 @@ def test_stream_admission_stays_manual_serial_and_no_build(config):
         policy[field] = changed
         assert any("stream-admission" in e for e in check(config)[0])
         policy[field] = original
+
+
+def test_snapshot_runs_on_build_worker_once_daily(config):
+    from scripts.process_routes import SPECIAL, contracts, native_routes
+
+    name = "pub-search-snapshot"
+    policy = next(d for d in config["blood_deployments"] if d["name"] == name)
+    key = SPECIAL["build"][name]
+    assert native_routes("build")[key] == name
+    assert key not in contracts("@" + "a" * 40, "build")
+    assert policy["schedules"] == [
+        {"schedule": {"cron": "40 6 * * *", "timezone": "UTC"}, "active": True}
+    ]
+    assert policy["concurrency_limit"] == 1
+    assert policy["concurrency_options"] == {"collision_strategy": "CANCEL_NEW"}
+    assert policy["parameters"] == {}

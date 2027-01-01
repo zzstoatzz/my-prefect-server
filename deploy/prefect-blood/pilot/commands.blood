@@ -1,0 +1,87 @@
+namespace pilot
+
+struct Tools { env: std.sys.EnvMap }
+
+// timeout supervises the entire command group. Parent death also terminates it
+// when the worker cancels a flow while a long build is running.
+fn Tools.command(g: Tools, cwd: str, args: Vec<str>, seconds: u64, extra: Vec<(str,str)>) -> std.sys.Command fails { prefect.Problem } {
+    let cmd = std.sys.command("/usr/bin/setpriv")
+    for arg in ["--pdeathsig","TERM","/usr/bin/timeout","-k","10","$seconds"] { std.sys.arg(mut cmd,arg) }
+    for arg in args { std.sys.arg(mut cmd,arg) }
+    std.sys.in_dir(mut cmd,cwd)
+    let env = g.env.clone()
+    for (key,value) in extra {
+        env = (move env).set(key,value) catch { _ => fail prefect.problem("invalid command setting") }
+    }
+    let entries: Vec<str> = []
+    for pair in env.entries_bytes() {
+        let key = pair.key.to_str() ?? fail prefect.problem("invalid environment key")
+        let value = pair.value.to_str() ?? fail prefect.problem("invalid environment value")
+        entries.push("$key=$value")
+    }
+    cmd.env = .Some(entries)
+    cmd
+}
+
+fn Tools.run(g: Tools, cwd: str, args: Vec<str>, seconds: u64 = 3600, extra: Vec<(str,str)> = []) -> str needs { std.sys.Process } fails { prefect.Problem } {
+    let cmd = g.command(cwd,args,seconds,extra)?
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stderr = .MergeStdout
+    let child = std.sys.spawn_io(cmd,opts) catch { _ => fail prefect.problem("cannot start ${args[0]}") }
+    child.close_stdin()
+    let out = child.close() catch { _ => fail prefect.problem("cannot collect ${args[0]}") }
+    if out.status is .Code { code } && code == 0 { return out.stdout.trim() }
+    fail prefect.problem("${args[0]} failed: ${shorten(out.stdout,2000)}")
+}
+
+// Keep log memory bounded even when a compiler emits an unterminated line.
+// The supervising timeout runs independently of stdout activity.
+fn Tools.stream(t: Tools, cwd: str, args: Vec<str>, seconds: u64, extra: Vec<(str,str)> = [])
+    needs { std.sys.Process, std.sys.Clock, prefect.Report } fails { prefect.Problem } {
+    let cmd = t.command(cwd,args,seconds,extra)?
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stderr = .MergeStdout
+    let child = std.sys.spawn_io(cmd,opts) catch { _ => fail prefect.problem("could not launch build process") }
+    child.close_stdin()
+    let buf = std.bytes.Bytes.zeroed(8192)
+    let pending = std.bytes.Bytes.new()
+    loop {
+        let count = child.read_stdout_some(mut buf) catch { _ => {
+            child.abort()
+            fail prefect.problem("build log read failed")
+        } }
+        if count == 0 { break }
+        for b in buf.view_range(0,count) {
+            if b != 10 { pending.push_byte(b) }
+            if b == 10 || pending.len() >= 8192 {
+                let _ = try prefect.log(.None,20,pending.to_str() ?? "[non-UTF8 build output]")
+                pending.clear()
+            }
+        }
+    }
+    if pending.len() > 0 { let _ = try prefect.log(.None,20,pending.to_str() ?? "[non-UTF8 build output]") }
+    let status = child.close_exit() catch { _ => fail prefect.problem("build did not exit cleanly") }
+    match status {
+        .Code { code } => if code != 0 { fail prefect.problem("${args[0]} exited $code") },
+        .Signal { number } => fail prefect.problem("${args[0]} stopped by signal $number"),
+        .Unknown => fail prefect.problem("unknown child status"),
+    }
+}
+
+// Preserve the build pool's disk placement without forwarding Prefect credentials.
+fn build_tools(base: std.sys.EnvMap) -> Tools fails { prefect.Problem } {
+    let env = std.sys.EnvMap.empty()
+    for key in ["HOME","PATH","TMPDIR","LANG","XDG_CACHE_HOME","ZIG_GLOBAL_CACHE_DIR","UV_CACHE_DIR","npm_config_cache"] {
+        if base.get(key) is .Some(value) {
+            env = (move env).set(key,value) catch { _ => fail prefect.problem("invalid build setting") }
+        }
+    }
+    Tools { env }
+}
+
+test "build tools use the assigned cache without Prefect credentials" {
+    let base = std.sys.EnvMap.empty().set("ZIG_GLOBAL_CACHE_DIR","/data/cache")?.set("PREFECT_API_AUTH_STRING","offline")?
+    let t = build_tools(base)?
+    assert t.env.get("ZIG_GLOBAL_CACHE_DIR") == .Some("/data/cache")
+    assert t.env.get("PREFECT_API_AUTH_STRING") is .None
+}
