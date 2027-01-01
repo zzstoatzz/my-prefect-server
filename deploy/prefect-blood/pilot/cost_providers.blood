@@ -1,0 +1,153 @@
+namespace pilot
+
+fn cost_round(n:f64) -> i64 fails { prefect.Problem } {
+    std.num.parse_i64(whole(n)) ?? fail prefect.problem("invalid amount")
+}
+
+// Convert decimal dollars to cents without introducing binary rounding at half cents.
+fn cost_cents(raw:str) -> i64 fails { prefect.Problem } {
+    let s=raw.trim()
+    let negative=s.starts_with("-")
+    let magnitude=if negative || s.starts_with("+") { s[1..].clone() } else { s.clone() }
+    let parts=std.text.lower(magnitude).split("e")
+    if parts.len()>2 { fail prefect.problem("bad exponent") }
+    let exponent=if parts.len()==2 { std.num.parse_i64(parts[1]) ?? fail prefect.problem("invalid exponent") } else { 0i64 }
+    if exponent>16 || exponent< -100 { fail prefect.problem("amount out of range") }
+    let decimal=parts[0].split(".")
+    if decimal.len()>2 { fail prefect.problem("invalid amount") }
+    let digits=if decimal.len()==2 { "${decimal[0]}${decimal[1]}" } else { decimal[0].clone() }
+    if digits.is_empty() { fail prefect.problem("empty amount") }
+    let point=decimal[0].len().to_i64()+2+exponent
+    let cents=0i64
+    let half=false
+    let up=false
+    for i in 0..digits.len() {
+        let digit=std.num.parse_i64(digits[i..i+1]) ?? fail prefect.problem("invalid digit")
+        if i.to_i64()<point {
+            if cents>900000000000000000 { fail prefect.problem("amount overflow") }
+            cents=cents*10+digit
+        } else if i.to_i64()==point { half=digit==5; up=digit>5 }
+        else if half && digit!=0 { up=true }
+    }
+    let n=digits.len().to_i64()
+    while n<point {
+        if cents>900000000000000000 { fail prefect.problem("amount overflow") }
+        cents*=10
+        n+=1
+    }
+    if up || (half && cents%2==1) { cents+=1 }
+    if negative { -cents } else { cents }
+}
+
+fn cost_commas(n:i64) -> str {
+    let s="$n"
+    let out=""
+    for i in 0..s.len() {
+        if i>0 && (s.len()-i)%3==0 { out.push(",") }
+        out.push(s[i..i+1])
+    }
+    out
+}
+
+fn turso_cost(plan:str,override:Option<str>,configured:Option<str>) -> CostReport fails { prefect.Problem } {
+    let cents=match override {
+        .Some(raw) => cost_cents(raw)?,
+        .None => match plan {
+            "free" => 0i64, "developer" => 599, "scaler" => 2900, "pro" => 49900,
+            _ => fail prefect.problem("unknown Turso plan; set TURSO_PLAN_USD"),
+        },
+    }
+    let out=CostReport {}
+    if cents!=0 {
+        out.lines.push(CostLine { provider:"turso",project:"shared",service:"$plan-plan",amount:cents,estimated:true,
+            usage:"$plan plan",note:"Monthly organization subscription. Usage is separate." })
+    }
+    if plan=="developer" {
+        let reads=std.num.parse_i64(configured ?? "7652743573") ?? fail prefect.problem("invalid monthly reads")
+        if reads<0 { fail prefect.problem("negative monthly reads") }
+        if reads>2500000000 {
+            let blocks=(reads-2500000001)/1000000000+1
+            let source=if configured is .Some { "Configured forecast" } else { "December 2026 baseline" }
+            out.lines.push(CostLine { provider:"turso",project:"shared",service:"developer-read-estimate",amount:blocks*100,estimated:true,
+                usage:"$source at ${cost_commas(reads)} rows read per month",
+                note:r#"Forecast at $1 per started billion above 2.5 billion included reads."# })
+        }
+    }
+    out
+}
+
+fn coral_cost(stats:std.json.Value,now:f64) -> CostReport fails { prefect.Problem } {
+    let ms=num(stats,"usage_since_ms")?
+    if ms<=0.0 || ms.floor()!=ms { fail prefect.problem("invalid Coral usage window") }
+    let window=now-ms/1000.0
+    let out=CostReport {}
+    if window<3600.0 {
+        out.issues.push("coral usage window is ${whole(window/60.0)} min, under 60")
+        return out
+    }
+    for block in ["curator_llm","jev"] {
+        let meter=val(stats,block)
+        let usd=val(meter,"usd_since_start")
+        let price=std.num.parse_f64(usd.as_str() ?? usd.encode()) ?? fail prefect.problem("missing Coral meter")
+        let amount=cost_round(price*(2592000.0/window)*100.0)?
+        if amount==0 { continue }
+        let provider=if block=="jev" { "typesafe" } else { "anthropic" }
+        let service=if block=="jev" { "coral:jev" } else { "coral:curator" }
+        let model=prefect.field(meter,"model") ?? block.clone()
+        let calls=if (try meter.get("calls_today")) is .Ok(value) { value.encode() } else { "0" }
+        out.lines.push(CostLine { provider,service,amount,estimated:true,
+            usage:"$model, $calls calls today",note:"coral's metered list-price spend over the last ${one(window/3600.0)}h (since process start), scaled to 30 days" })
+    }
+    out
+}
+
+test "cost meters preserve decimal ties, plan boundaries and short windows" {
+    assert cost_cents("1.005")?==100
+    assert cost_cents("-1.015")?== -102
+    assert cost_cents("3e-3")?==0
+    assert cost_cents("0.00501")?==1
+    assert turso_cost("developer",.None,.None)?.total()==1199
+    assert turso_cost("developer",.None,.Some("2500000000"))?.total()==599
+    assert turso_cost("developer",.None,.Some("2500000001"))?.total()==699
+    assert cost_commas(7652743573)=="7,652,743,573"
+    let stats=prefect.parse(r#"{"usage_since_ms":1000,"curator_llm":{"usd_since_start":1},"jev":{"usd_since_start":0}}"#)?
+    assert coral_cost(stats,3600.0)?.issues.len()==1
+    assert coral_cost(stats,3601.0)?.total()==72000
+}
+
+fn cost_get(url:str,token:str) -> std.json.Value needs { http.Client } fails { prefect.Problem } {
+    let headers=plain_headers("Authorization","Bearer $token")
+    let res=request_web(.Get,url,headers,"",20000,false)?
+    if res.status<200 || res.status>=300 { fail prefect.problem("HTTP ${res.status} on $url") }
+    prefect.parse(std.text.from_utf8(res.body) ?? "")?
+}
+
+fn neon_cost(token:str) -> CostReport needs { http.Client } fails { prefect.Problem } {
+    let orgs=cost_get("https://console.neon.tech/api/v2/users/me/organizations",token)?
+    let report=CostReport {}
+    for org in items(val(orgs,"organizations"))? {
+        let name=prefect.field(org,"name")?
+        let plan=prefect.field(org,"plan") ?? "unknown"
+        report.issues.push("$name ($plan plan): usage-based billing is not reconciled; retired plan minimums and equal project allocations are excluded")
+    }
+    report
+}
+
+fn router_cost(data:std.json.Value) -> CostReport fails { prefect.Problem } {
+    let usage=val(data,"usage_monthly")
+    let raw=usage.as_str() ?? usage.encode()
+    let dollars=std.num.parse_f64(raw) ?? fail prefect.problem("missing OpenRouter usage")
+    if !(dollars>=0.0 && dollars<1.0e16) { fail prefect.problem("invalid OpenRouter usage") }
+    let amount=cost_cents(raw)?
+    let currency=r#"$"#
+    let line=CostLine { provider:"openrouter",project:"shared",service:"deepseek:api-key",amount,estimated:false,
+        month_to_date:true,usage:"$currency$raw provider-reported spend this UTC month",
+        note:"Provider-reported current UTC month-to-date spend; not a monthly forecast. Current configured key only; Includes all models used by this key; excludes other keys, BYOK upstream charges and credit-purchase fees." }
+    CostReport { lines:[line] }
+}
+
+test "OpenRouter is month to date even at zero and negative spend is invalid" {
+    let report=router_cost(prefect.parse(r#"{"usage_monthly":"0.005"}"#)?)?
+    assert report.lines[0].month_to_date && report.total()==0
+    assert (try router_cost(prefect.parse(r#"{"usage_monthly":-0.001}"#)?)) is .Err
+}

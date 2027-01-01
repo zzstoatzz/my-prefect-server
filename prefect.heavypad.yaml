@@ -11,6 +11,15 @@ pull:
 # The Blood CLI supplies entrypoints and OpenAPI schemas from its typed flows.
 # Only the Python list below is consumed by prefect deploy --all.
 blood_deployments:
+  - name: costs
+    tags: [watch, heavypad]
+    description: Collect infra costs from all connectors and snapshot them to PDS.
+    parameters: {config: {dry_run: false}}
+    concurrency_limit: 1
+    concurrency_options: {collision_strategy: CANCEL_NEW}
+    schedules:
+      - schedule: {cron: '0 8 * * *', timezone: UTC}
+        active: true
   - name: bufo-traffic
     tags: [watch, heavypad]
     description: Roll the trailing window of find-bufo.com requests into per-day PDS records.
@@ -367,32 +376,6 @@ deployments:
       - cron: "*/10 * * * *"
         timezone: UTC
         active: true
-
-  - name: costs
-    entrypoint: flows/costs.py:costs
-    tags: [watch, heavypad]
-    work_pool:
-      name: heavypad-pool
-      job_variables:
-        command: >-
-          uv run --no-project
-          --with 'mps @ git+https://github.com/zzstoatzz/my-prefect-server.git{{ $MPS_PIN }}#subdirectory=packages/mps'
-          --with prefect==3.9.3 prefect flow-run execute
-        env:
-          MPS_PIN: "{{ $MPS_PIN }}"
-          COSTS_PROVIDER_BLOCK_PREFIX: ''
-          PREFECT_LOCAL_STORAGE_PATH: /home/stoat/.local/share/prefect-home/results
-          CLOUDFLARE_ACCOUNT_ID: "3e9ba01cd687b3c4d29033908177072e"
-          CLOUDFLARE_FIXED_COSTS_JSON: '{"plyr.fm":{"amount":1.00,"project":"plyr.fm","note":"plyr.fm domain registration"},"workers-paid-plan":{"amount":5.00,"project":"shared","note":"Workers Paid public minimum, verified 2026-11-11; excludes usage overage"}}'
-    parameters:
-      config:
-        dry_run: false
-    concurrency_limit:
-      limit: 1
-      collision_strategy: CANCEL_NEW
-    schedules:
-      - cron: "0 8 * * *"
-        timezone: UTC
 
   - name: strata-hourly
     tags:

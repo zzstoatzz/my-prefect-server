@@ -48,6 +48,7 @@ fn workflow(name: str, params: std.json.Value, host: HostInputs) -> prefect.Fini
         return result?
     }
     match name {
+        "costs" => costs_flow(costs_model().resolve(params)?)?,
         "bufo-traffic" => traffic_flow(traffic_model().resolve(params)?)?,
         "energy-report" => energy_flow(prefect.bind(energy_form(),params)?)?,
         "stream-admission" => { let _ = stream_admission(prefect.bind(admission_form(),params)?)?; prefect.Finish {} }
@@ -87,6 +88,7 @@ fn form_schema(name: str) -> str fails { prefect.Problem } {
         "archive-key-watch" => prefect.schema(archive_form())?,
         "mcp-fleet-health" => prefect.schema(mcp_form())?,
         "status-page-bluesky" => prefect.schema(status_form())?,
+        "costs" => costs_model().schema()?,
         "bufo-traffic" => traffic_model().schema()?,
         "energy-report" => prefect.schema(energy_form())?,
         "stream-admission" => prefect.schema(admission_form())?,

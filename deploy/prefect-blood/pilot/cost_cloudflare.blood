@@ -1,0 +1,131 @@
+namespace pilot
+
+priv const CF_BASE:str="https://api.cloudflare.com/client/v4"
+priv const CF_ACCOUNT:str="3e9ba01cd687b3c4d29033908177072e"
+priv const CF_QUERY:str=r#"query ($account: String!, $start: Time!, $end: Time!) {
+  viewer { accounts(filter: {accountTag: $account}) {
+    r2StorageAdaptiveGroups(limit: 1000 filter: {datetime_geq: $start, datetime_leq: $end}) {
+      dimensions { bucketName }
+      max { payloadSize metadataSize }
+    }
+  } }
+}"#
+
+priv fn r2_bytes(o:std.json.Value) -> i64 fails { prefect.Problem } {
+    let total=0i64
+    for k in ["payloadSize","metadataSize"] {
+        let value=val(o,k)
+        if value.is_null() { continue }
+        let bytes=value.as_u64() ?? fail prefect.problem("invalid R2 storage metric")
+        if bytes>1000000000000000 { fail prefect.problem("R2 storage outside supported range") }
+        total+=bytes.to_i64()
+    }
+    total
+}
+
+fn r2_buckets(groups:Vec<std.json.Value>) -> Vec<CostLine> fails { prefect.Problem } {
+    let shares:Vec<BillingShare>=[]
+    let idx=Map.new<str,u64>()
+    let total=0i64
+    for group in groups {
+        let name=(prefect.field(val(group,"dimensions"),"bucketName") ?? "unknown-r2-bucket").trim()
+        let bytes=r2_bytes(val(group,"max"))?
+        let i=idx.lookup(name) ?? shares.len()
+        if i==shares.len() {
+            idx.insert(name.clone(),i)
+            shares.push(BillingShare { name,bytes:0 })
+        }
+        shares[i].bytes+=bytes
+        total+=bytes
+        if total>2000000000000000 { fail prefect.problem("R2 account storage outside supported range") }
+    }
+    let lines:Vec<CostLine>=[]
+    if total<=10000000000 { return lines }
+    let cents=cost_round((total.to_f64()/1.0e9-10.0)*0.015*100.0)?
+    spread_charge(mut shares,cents,total)
+    for share in shares {
+        if share.amount==0 { continue }
+        let gb=std.text.fmt_f64_fixed_ties_even(share.bytes.to_f64()/1.0e9,2)
+        lines.push(CostLine { provider:"cloudflare",service:"${share.name}:r2",amount:share.amount,estimated:true,
+            usage:"$gb GB stored",note:"allocated share of R2 storage after 10 GB account free tier; class A/B ops & egress not counted" })
+    }
+    lines
+}
+
+fn r2_account(metrics:std.json.Value) -> Vec<CostLine> fails { prefect.Problem } {
+    let standard=r2_bytes(val(val(metrics,"standard"),"published"))?.to_f64()/1.0e9
+    let ia=r2_bytes(val(val(metrics,"infrequentAccess"),"published"))?.to_f64()/1.0e9
+    if standard+ia<=0.0 { return [] }
+    let paid=if standard>10.0 { standard-10.0 } else { 0.0 }
+    let amount=cost_round((paid*0.015+ia*0.01)*100.0)?
+    [CostLine { provider:"cloudflare",service:"r2:account",project:"shared",amount,estimated:true,
+        usage:"${std.text.fmt_f64_fixed_ties_even(standard,2)} GB standard, ${std.text.fmt_f64_fixed_ties_even(ia,2)} GB infrequent access",
+        note:"account-level R2 storage after 10 GB free tier; not attributed to buckets (needs Account Analytics: Read); class A/B ops & egress not counted" }]
+}
+
+test "R2 free tier is shared, largest remainders break ties in reverse bucket order" {
+    let groups=items(prefect.parse(r#"[{"dimensions":{"bucketName":"a"},"max":{"payloadSize":5000000000,"metadataSize":1000000000}},{"dimensions":{"bucketName":"b"},"max":{"payloadSize":6000000000}}]"#)?)?
+    let lines=r2_buckets(groups)?
+    assert lines.len()==2 && lines[0].amount==1 && lines[1].amount==2
+    let large=BillingShare { name:"big",bytes:40000000000000 }
+    large.allocate(120000,80000000000000)
+    assert large.amount==60000 && large.remainder==0
+    let fallback=r2_account(prefect.parse(r#"{"standard":{"published":{"payloadSize":12000000000}},"infrequentAccess":{"published":{"payloadSize":1000000000}}}"#)?)?
+    assert fallback[0].amount==4 && fallback[0].project=="shared"
+}
+
+priv fn r2_census(token:str) -> u64 needs { http.Client } fails { prefect.Problem } {
+    let count=0u64
+    let suffix=""
+    let seen=Set.new<str>()
+    loop {
+        let page=cost_get("$CF_BASE/accounts/$CF_ACCOUNT/r2/buckets?per_page=1000$suffix",token)?
+        count+=items(val(val(page,"result"),"buckets"))?.len()
+        let cursor=txt(val(page,"result_info"),"cursor")
+        if cursor.is_empty() { return count }
+        if !seen.insert(cursor.clone()) { fail prefect.problem("R2 pagination loop") }
+        suffix="&cursor="
+        for c in std.bytes.of_str(cursor) { suffix.push("%${std.text.fmt_hex_u64(c.to_u64(),2)}") }
+    }
+}
+
+priv fn r2_analytics(token:str,start:str,end:str) -> Vec<CostLine> needs { http.Client } fails { prefect.Problem } {
+    let headers=put(plain_headers("Authorization","Bearer $token"),"Content-Type",.Str("application/json"))?
+    let vars=std.json.object()
+    vars.push("account",.Str(CF_ACCOUNT))
+    vars.push("start",.Str(start.clone()))
+    vars.push("end",.Str(end.clone()))
+    let body=std.json.object()
+    body.push("query",.Str(CF_QUERY))
+    body.push("variables",vars.finish())
+    let r=request_web(.Post,"$CF_BASE/graphql",headers,body.finish().encode(),30000,false)?
+    if r.status!=200 { fail prefect.problem("R2 analytics HTTP ${r.status}") }
+    let result=prefect.parse(std.text.from_utf8(r.body) ?? "")?
+    let errors=val(result,"errors")
+    if !errors.is_null() && errors.len()>0 { fail prefect.problem("R2 storage query failed") }
+    let accounts=items(val(val(val(result,"data"),"viewer"),"accounts"))?
+    if accounts.is_empty() { return [] }
+    r2_buckets(items(val(accounts[0],"r2StorageAdaptiveGroups"))?)?
+}
+
+priv fn r2_fallback(token:str) -> Vec<CostLine> needs { http.Client } fails { prefect.Problem } {
+    let response=cost_get("$CF_BASE/accounts/$CF_ACCOUNT/r2/metrics",token)?
+    r2_account(prefect.member(response,"result")?)?
+}
+
+fn cloudflare_cost(token:str,start:str,end:str) -> CostReport needs { http.Client } fails { prefect.Problem } {
+    let census=try r2_census(token)
+    let out=CostReport {}
+    out.lines=r2_analytics(token,start,end) catch { e => {
+        r2_fallback(token) catch { _ => {
+            let count=match census { .Ok(n) => "$n bucket(s)", .Err(_) => "unknown bucket count" }
+            out.issues.push("R2 storage, $count (${e.message})")
+            []
+        } }
+    } }
+    out.lines.push(CostLine { provider:"cloudflare",project:"plyr.fm",service:"plyr.fm",amount:100,estimated:true,
+        note:"plyr.fm domain registration" })
+    out.lines.push(CostLine { provider:"cloudflare",project:"shared",service:"workers-paid-plan",amount:500,estimated:true,
+        note:"Workers Paid public minimum, verified 2026-11-11; excludes usage overage" })
+    out
+}

@@ -1,0 +1,218 @@
+namespace pilot
+
+priv const COST_COLLECTION:str = "io.zzstoatzz.cost.snapshot"
+
+@derive(std.Json)
+struct CostsConfig { dry_run:bool = true }
+
+fn costs_model() -> prefect.OptionalModel<CostsConfig> {
+    prefect.OptionalModel { key:"config",name:"CostsConfig",form:prefect.Form {
+        defaults: CostsConfig {}, fields:[
+            prefect.Field { name:"dry_run",title:"Dry Run",kind:.Boolean,description:"print the snapshot JSON instead of writing it to PDS" },
+        ],
+    } }
+}
+
+// Keep integer cents throughout reconciliation and aggregation.
+struct CostLine {
+    provider:str
+    service:str
+    amount:i64
+    estimated:bool
+    project:str = "unattributed"
+    usage:str = ""
+    note:str = ""
+    month_to_date:bool = false
+}
+
+struct CostReport {
+    lines:Vec<CostLine> = []
+    issues:Vec<str> = []
+}
+
+@derive(std.Json)
+struct CostGroup { key:str, amount:i64 = 0, estimated:bool = false }
+
+fn CostLine.record(line:CostLine) -> std.json.Value fails { prefect.Problem } {
+    let out=std.json.object()
+    out.push("provider",.Str(line.provider.clone()))
+    out.push("project",.Str(line.project.clone()))
+    out.push("service",.Str(line.service.clone()))
+    out.push("amount",prefect.parse("${line.amount}")?)
+    out.push("estimated",.Bool(line.estimated))
+    if line.month_to_date { out.push("basis",.Str("month_to_date")) }
+    if !line.usage.is_empty() { out.push("usage",.Str(line.usage.clone())) }
+    if !line.note.is_empty() { out.push("note",.Str(line.note.clone())) }
+    out.finish()
+}
+
+fn cost_order(a:i64,b:i64) -> std.Ordering {
+    if a>b { return .Less }
+    if a<b { return .Greater }
+    .Equal
+}
+
+fn CostReport.groups(report:CostReport,by_project:bool) -> Vec<CostGroup> {
+    let groups:Vec<CostGroup>=[]
+    let keys=Map.new<str,u64>()
+    for line in report.lines {
+        let key=if by_project { line.project.clone() } else { line.provider.clone() }
+        let index=keys.lookup(key) ?? groups.len()
+        if index==groups.len() {
+            keys.insert(key.clone(),index)
+            groups.push(CostGroup { key })
+        }
+        groups[index].amount+=line.amount
+        if line.estimated { groups[index].estimated=true }
+    }
+    groups.sort_by(|a:CostGroup,b:CostGroup| -> std.Ordering { cost_order(a.amount,b.amount) })
+    groups
+}
+
+fn CostReport.total(report:CostReport) -> i64 {
+    let cents=0i64
+    for line in report.lines { cents+=line.amount }
+    cents
+}
+
+fn CostReport.snapshot(report:CostReport,start:str,end:str,at:str) -> std.json.Value fails { prefect.Problem } {
+    let lines:Vec<std.json.Value>=[]
+    for line in report.lines { lines.push(line.record()?) }
+    let out=std.json.object()
+    out.push(r#"$type"#,.Str(COST_COLLECTION))
+    out.push("generatedAt",.Str(at.clone()))
+    out.push("periodStart",.Str(start.clone()))
+    out.push("periodEnd",.Str(end.clone()))
+    out.push("currency",.Str("USD"))
+    out.push("total",prefect.parse(prefect.json(report.total()))?)
+    out.push("byProvider",prefect.parse(prefect.json(report.groups(false)))?)
+    out.push("byProject",prefect.parse(prefect.json(report.groups(true)))?)
+    out.push("coverageIssues",prefect.parse(prefect.json(report.issues))?)
+    out.push("lineItems",prefect.parse(prefect.json(lines))?)
+    out.finish()
+}
+
+struct CostOwner { name:str, keys:Vec<str> }
+
+fn reconcile_costs(report:CostReport, inventory:std.json.Value) -> CostReport fails { prefect.Problem } {
+    let providers=Set.new<str>()
+    let seen=Set.new<str>()
+    let owners:Vec<CostOwner>=[]
+    for p in items(inventory)? {
+        let name=prefect.field(p,"name")?
+        if !seen.insert(name.clone()) { fail prefect.problem("duplicate cost ownership project") }
+        let keys=std.json.decode<Vec<str>>(val(p,"costKeys").encode()) catch { _ => fail prefect.problem("invalid cost keys") }
+        owners.push(CostOwner { name,keys })
+        for r in items(val(p,"resources"))? {
+            let provider=prefect.field(r,"provider")?
+            let state=txt(r,"state")
+            if state!="deleted" && state!="retired" && provider!="wisp" { let _=providers.insert(provider) }
+        }
+    }
+    if owners.is_empty() { fail prefect.problem("empty cost ownership inventory") }
+    let issues=Set.new<str>()
+    for detail in report.issues { let _=issues.insert(detail.clone()) }
+    let measured=Set.new<str>()
+    let result=CostReport {}
+    for original in report.lines {
+        let line=original.clone()
+        let _=measured.insert(line.provider.clone())
+        let key="${line.provider}:${line.service}"
+        let matches:Vec<str>=[]
+        for owner in owners {
+            for prefix in owner.keys {
+                if key==prefix || key.starts_with("$prefix:") {
+                    matches.push(owner.name.clone())
+                    break
+                }
+            }
+        }
+        if matches.len()==1 { line.project=matches[0].clone() }
+        else if !matches.is_empty() || line.project!="shared" {
+            line.project="unattributed"
+            let why=if matches.is_empty() { "unassigned resource" } else { "conflicting ownership" }
+            let _=issues.insert("$key: $why")
+        }
+        result.lines.push(line)
+    }
+    for p in providers.items_view() {
+        if !measured.contains(p) { let _=issues.insert("$p: no amount collected; not verified free") }
+    }
+    for p in measured.items_view() {
+        if cost_limit(p) is .Some(detail) { let _=issues.insert("$p: $detail") }
+    }
+    for detail in issues.items_view() { result.issues.push(detail.clone()) }
+    result.issues.sort()
+    result
+}
+
+test "cost attribution respects key boundaries, ambiguity, missing providers and shared charges" {
+    let inventory=prefect.parse(r#"[{"name":"a","costKeys":["test:bucket","test:bucket:volume"],"resources":[{"provider":"unused"},{"provider":"old","state":"deleted"}]},{"name":"b","costKeys":["test:bucket:other"],"resources":[]}]"#)?
+    let input=CostReport { lines:[
+        CostLine { provider:"test",service:"bucket:volume",amount:425,estimated:true },
+        CostLine { provider:"test",service:"bucket:other",amount:35,estimated:false },
+        CostLine { provider:"test",service:"bucket2",amount:-5,estimated:false },
+        CostLine { provider:"test",service:"fixed",amount:40,estimated:false,project:"shared" },
+    ] }
+    let report=reconcile_costs(input,inventory)?
+    assert report.total()==495 && report.issues.len()==3
+    assert report.lines[0].project=="a" && report.lines[1].project=="unattributed"
+    assert report.lines[2].project=="unattributed" && report.lines[3].project=="shared"
+    let group=report.groups(false)
+    assert group.len()==1 && group[0].estimated && group[0].amount==495
+    assert report.groups(true)[1].key=="shared"
+    assert (try reconcile_costs(input,prefect.parse("[]")?)) is .Err
+}
+
+fn cost_limit(provider:str) -> Option<str> {
+    match provider {
+        "fly" => .Some("Inventory and measured uptime at list prices; excludes network, paid IPs, discounts and taxes."),
+        "hetzner" => .Some("Inventory at list prices; excludes traffic, discounts and taxes."),
+        "cloudflare" => .Some("R2 storage estimates and configured fixed charges; fixed charges need invoice reconciliation; operations and other usage are excluded."),
+        "neon" => .Some("Usage-based billing not reconciled; no plan minimum is assumed."),
+        "turso" => .Some("Monthly plan and Developer read forecast. Live billing, discounts and other overages are excluded."),
+        "anthropic" => .Some("Coral process-lifetime meter extrapolated to 30 days; other applications are excluded."),
+        "typesafe" => .Some("Coral process-lifetime meter extrapolated to 30 days; account-wide billing is not measured."),
+        "openrouter" => .Some("Configured key only; other keys, upstream BYOK charges and credit-purchase fees are excluded."),
+        _ => .None,
+    }
+}
+
+struct BillingShare { name:str, bytes:i64, amount:i64=0, remainder:i64=0 }
+
+// Divide cents * bytes by total without overflowing for multi-terabyte buckets.
+fn BillingShare.allocate(mut share:BillingShare,cents:i64,total:i64) {
+    let n=cents
+    let q=0i64
+    let r=share.bytes
+    while n>0 {
+        if n%2==1 {
+            share.amount+=q
+            share.remainder+=r
+            if share.remainder>=total { share.remainder-=total; share.amount+=1 }
+        }
+        n/=2
+        r*=2
+        q*=2
+        if r>=total { r-=total; q+=1 }
+    }
+}
+
+fn spread_charge(mut shares:Vec<BillingShare>,cents:i64,total:i64) {
+    if total<=0 || cents<=0 { return }
+    let remaining=cents
+    for i in 0..shares.len() {
+        shares[i].allocate(cents,total)
+        remaining-=shares[i].amount
+    }
+    distribute_remainder(mut shares,remaining)
+}
+
+fn distribute_remainder(mut shares:Vec<BillingShare>,remaining:i64) {
+    shares.sort_by(|a:BillingShare,b:BillingShare| -> std.Ordering {
+        if a.remainder!=b.remainder { return cost_order(a.remainder,b.remainder) }
+        std.slice.cmp(std.bytes.of_str(b.name),std.bytes.of_str(a.name))
+    })
+    for i in 0..remaining.to_u64() { shares[i].amount+=1 }
+    shares.sort_by(|a:BillingShare,b:BillingShare| -> std.Ordering { std.slice.cmp(std.bytes.of_str(a.name),std.bytes.of_str(b.name)) })
+}

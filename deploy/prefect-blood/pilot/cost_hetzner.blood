@@ -1,0 +1,148 @@
+namespace pilot
+
+priv const HETZNER_BASE:str="https://api.hetzner.cloud/v1"
+
+priv fn hz_pages(token:str,key:str,filters:str) -> Vec<std.json.Value> needs { http.Client } fails { prefect.Problem } {
+    let page=1u64
+    let rows:Vec<std.json.Value>=[]
+    loop {
+        let body=cost_get("$HETZNER_BASE/$key?${filters}page=$page&per_page=50",token)?
+        for row in items(val(body,key))? { rows.push(row.clone()) }
+        let next=val(val(val(body,"meta"),"pagination"),"next_page")
+        if next.is_null() { break }
+        let n=next.as_u64() ?? fail prefect.problem("invalid Hetzner page")
+        if n<=page { fail prefect.problem("Hetzner pagination loop") }
+        page=n
+    }
+    rows
+}
+
+struct HzInventory {
+    servers:Vec<std.json.Value>
+    volumes:Vec<std.json.Value>
+    images:Vec<std.json.Value>
+    ips:Vec<std.json.Value>
+    pricing:std.json.Value
+}
+
+priv fn hz_collect(token:str) -> HzInventory needs { http.Client } fails { prefect.Problem } {
+    let servers=hz_pages(token,"servers","")?
+    let volumes=hz_pages(token,"volumes","")?
+    let images=hz_pages(token,"images","type=snapshot&")?
+    for image in hz_pages(token,"images","type=backup&")? { images.push(image.clone()) }
+    let ips=hz_pages(token,"primary_ips","")?
+    let pricing=if volumes.is_empty() && images.is_empty() && ips.is_empty() { std.json.Value.Null }
+        else { prefect.member(cost_get("$HETZNER_BASE/pricing",token)?,"pricing")? }
+    HzInventory { servers,volumes,images,ips,pricing }
+}
+
+priv fn hz_location(o:std.json.Value) -> str {
+    prefect.field(val(o,"location"),"name") ?? txt(val(val(o,"datacenter"),"location"),"name")
+}
+
+priv fn hz_price(o:std.json.Value,key:str) -> f64 fails { prefect.Problem } {
+    let raw=val(val(o,key),"gross")
+    let price=std.num.parse_f64(raw.as_str() ?? raw.encode()) ?? fail prefect.problem("invalid gross price")
+    price*100.0
+}
+
+fn HzInventory.charges(inv:HzInventory,mut seen:Set<str>) -> Vec<CostLine> fails { prefect.Problem } {
+    let lines:Vec<CostLine>=[]
+    let names=Map.new<str,str>()
+    for server in inv.servers {
+        let id=val(server,"id").encode()
+        if id=="null" { continue }
+        let name=prefect.field(server,"name") ?? "unknown"
+        names.insert(id.clone(),name.clone())
+        if !seen.insert("server:$id") { continue }
+        let model=val(server,"server_type")
+        let usage=prefect.field(model,"name") ?? "?"
+        let location=hz_location(server)
+        let amount=0i64
+        let prices=val(model,"prices")
+        if !prices.is_null() {
+            for i in 0..prices.len() {
+                let p=prices.at(i) ?? fail prefect.problem("missing Hetzner price")
+                let local=txt(p,"location")==location
+                if i==0 || local { amount=cost_round(hz_price(p,"price_monthly")?)? }
+                if local { break }
+            }
+        }
+        lines.push(CostLine { provider:"hetzner",service:name,amount,estimated:true,usage,note:"monthly list price; excludes traffic overage" })
+    }
+    if inv.pricing.is_null() { return lines }
+    let volume_rate=hz_price(val(inv.pricing,"volume"),"price_per_gb_month")?
+    let image_rate=hz_price(val(inv.pricing,"image"),"price_per_gb_month")?
+    for v in inv.volumes {
+        let id=val(v,"id").encode()
+        if id=="null" || !seen.insert("volume:$id") { continue }
+        let name=prefect.field(v,"name") ?? "unknown"
+        let size=val(v,"size").as_u64() ?? 0u64
+        lines.push(CostLine { provider:"hetzner",service:"$name:volume",amount:cost_round(size.to_f64()*volume_rate)?,estimated:true,
+            usage:"${size}GB block storage",note:"provisioned volume at per-GB list price" })
+    }
+    for image in inv.images {
+        let id=val(image,"id").encode()
+        if id=="null" || !seen.insert("image:$id") { continue }
+        let source=prefect.field(val(image,"created_from"),"name") ?? "image"
+        let size=val(image,"image_size").as_f64() ?? 0.0
+        let kind=prefect.field(image,"type") ?? "snapshot"
+        let detail=txt(image,"description")
+        let usage="${std.text.fmt_f64_fixed_ties_even(size,2)}GB $kind image"
+        if !detail.is_empty() { usage.push(": $detail") }
+        lines.push(CostLine { provider:"hetzner",service:"$source:$kind-$id",amount:cost_round(size*image_rate)?,estimated:true,
+            usage,note:"stored image size at per-GB list price" })
+    }
+    for ip in inv.ips {
+        let id=val(ip,"id").encode()
+        if id=="null" || !seen.insert("ip:$id") { continue }
+        let kind=txt(ip,"type")
+        let location=hz_location(ip)
+        let cents=0.0
+        let rates=val(inv.pricing,"primary_ips")
+        if rates.is_null() { continue }
+        for rate in items(rates)? {
+            if txt(rate,"type")!=kind { continue }
+            for price in items(val(rate,"prices"))? {
+                if txt(price,"location")==location { cents=hz_price(price,"price_monthly")? }
+            }
+        }
+        if cents==0.0 { continue }
+        let owner=val(ip,"assignee_id").encode()
+        let name=names.lookup(owner) ?? (prefect.field(ip,"name") ?? "unknown")
+        let suffix=if owner=="null" { ", unassigned" } else { "" }
+        lines.push(CostLine { provider:"hetzner",service:"$name:$kind",amount:cost_round(cents)?,estimated:true,
+            usage:"primary $kind$suffix",note:"primary IP monthly list price; billed separately from the server" })
+    }
+    lines
+}
+
+fn hetzner_cost(tokens:Vec<str>) -> CostReport needs { http.Client } fails { prefect.Problem } {
+    if tokens.is_empty() { fail prefect.problem("missing Hetzner tokens") }
+    let seen=Set.new<str>()
+    let out=CostReport {}
+    for token in tokens {
+        let inventory=hz_collect(token) catch { e => {
+            if !e.message.starts_with("HTTP") { fail e }
+            out.issues.push("project 'explicit' (${e.message})")
+            continue
+        } }
+        for line in inventory.charges(mut seen)? { out.lines.push(line.clone()) }
+    }
+    out
+}
+
+test "Hetzner deduplicates overlapping projects per resource and attributes paid IPs to their server" {
+    let inv=HzInventory {
+        servers:[prefect.parse(r#"{"id":1,"name":"zlay","datacenter":{"location":{"name":"fsn"}},"server_type":{"prices":[{"location":"other","price_monthly":{"gross":"1"}},{"location":"fsn","price_monthly":{"gross":"5.25"}}]}}"#)?],
+        volumes:[prefect.parse(r#"{"id":1,"name":"extra","size":20}"#)?],
+        images:[prefect.parse(r#"{"id":1,"image_size":1.5,"created_from":{"name":"zlay"}}"#)?],
+        ips:items(prefect.parse(r#"[{"id":1,"type":"ipv4","location":{"name":"fsn"},"assignee_id":1},{"id":2,"type":"ipv6"}]"#)?)?,
+        pricing:prefect.parse(r#"{"volume":{"price_per_gb_month":{"gross":"0.04"}},"image":{"price_per_gb_month":{"gross":"0.02"}},"primary_ips":[{"type":"ipv4","prices":[{"location":"fsn","price_monthly":{"gross":"0.50"}}]}]}"#)?,
+    }
+    let seen=Set.new<str>()
+    let lines=inv.charges(mut seen)?
+    assert lines.len()==4 && lines[0].amount==525 && lines[1].amount==80
+    assert lines[2].amount==3 && lines[3].service=="zlay:ipv4" && lines[3].amount==50
+    assert inv.charges(mut seen)?.is_empty()
+}

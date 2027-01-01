@@ -1,0 +1,399 @@
+namespace pilot
+
+// July 2026 Fly list prices. Presets include RAM.
+fn fly_price(kind:str,cpus:i64,mb:i64,location:str) -> i64 fails { prefect.Problem } {
+    let multiplier:f64=match location {
+        "ams" => 1.038461538,
+        "arn" => 1.038461538,
+        "bom" => 1.076923077,
+        "cdg" => 1.134615385,
+        "dfw" => 1.25,
+        "ewr" => 1.0,
+        "fra" => 1.153846154,
+        "gru" => 1.615384615,
+        "iad" => 1.0,
+        "jnb" => 1.302884615,
+        "lax" => 1.199519231,
+        "lhr" => 1.134615385,
+        "nrt" => 1.307692308,
+        "ord" => 1.25,
+        "sin" => 1.269230769,
+        "sjc" => 1.192307692,
+        "syd" => 1.269230769,
+        "yyz" => 1.115384615,
+        _ => 1.0,
+    }
+    let preset:f64=match "$kind:$cpus:$mb" {
+        "shared:1:256" => 202.0,
+        "shared:1:512" => 332.0,
+        "shared:1:1024" => 592.0,
+        "shared:1:2048" => 1111.0,
+        "shared:2:512" => 404.0,
+        "shared:2:1024" => 664.0,
+        "shared:2:2048" => 1183.0,
+        "shared:2:4096" => 2222.0,
+        "shared:4:1024" => 808.0,
+        "shared:4:2048" => 1327.0,
+        "shared:4:4096" => 2366.0,
+        "shared:4:8192" => 4444.0,
+        "performance:1:2048" => 3219.0,
+        "performance:1:4096" => 4258.0,
+        "performance:1:8192" => 6336.0,
+        "performance:2:4096" => 6439.0,
+        "performance:2:8192" => 8517.0,
+        "performance:2:16384" => 12672.0,
+        _ => 0.0,
+    }
+    if preset>0.0 { return cost_round(preset*multiplier)? }
+    let cpu:f64=if kind=="performance" { 32.19 } else { 2.02 }
+    let included:f64=match kind { "shared" => 0.25, "performance" => 2.0, _ => 0.0 }
+    let extra=std.num.max(0.0f64,mb.to_f64()/1024.0-included*cpus.to_f64())
+    cost_round((cpus.to_f64()*cpu+extra*5.0)*multiplier*100.0)?
+}
+
+priv const FLY_APPS:str="https://api.machines.dev/v1/apps"
+priv const FLY_METRICS:str="https://api.fly.io/prometheus/personal/api/v1/query"
+
+struct FlyInventory {
+    app:str
+    machines:Vec<std.json.Value>
+    gb:f64=0.0
+    volumes:u64=0
+    unattached:u64=0
+    snapshots:u64=0
+    bytes:i64=0
+}
+
+fn fly_inventory(app:str,token:str) -> FlyInventory needs { http.Client } fails { prefect.Problem } {
+    let base="$FLY_APPS/${fly_part(app)?}"
+    let inv=FlyInventory { app:app.clone(),machines:items(cost_get("$base/machines",token)?)? }
+    for volume in items(cost_get("$base/volumes",token)?)? {
+        let id=fly_part(prefect.field(volume,"id")?)?
+        let v=if txt(volume,"state")=="waiting_for_detach" { cost_get("$base/volumes/$id",token)? } else { volume.clone() }
+        if txt(v,"state")!="pending_destroy" {
+            inv.volumes+=1
+            inv.gb+=val(v,"size_gb").as_f64() ?? 0.0
+            if txt(v,"attached_machine_id").is_empty() { inv.unattached+=1 }
+        }
+        for snap in items(cost_get("$base/volumes/$id/snapshots",token)?)? {
+            inv.snapshots+=1
+            inv.bytes+=(val(snap,"size").as_u64() ?? 0u64).to_i64()
+        }
+    }
+    inv
+}
+
+fn fly_resources(token:str) -> Vec<FlyInventory> needs { http.Client,std.tasks.Tasks } fails { prefect.Problem } {
+    let names:Vec<str>=[]
+    for app in items(val(cost_get("$FLY_APPS?org_slug=personal",token)?,"apps"))? { names.push(prefect.field(app,"name")?) }
+    let out:Vec<FlyInventory>=[]
+    let start=0u64
+    while start<names.len() {
+        let end=std.num.min(start+8,names.len())
+        let batch=std.tasks.par_map(names[start..end],{ app => try fly_inventory(app,token) })
+        for result in move batch {
+            match move result { .Ok(inv) => out.push(move inv), .Err(e) => fail e }
+        }
+        start=end
+    }
+    out
+}
+
+fn fly_disposable(m:std.json.Value) -> bool {
+    let config=val(m,"config")
+    flag(config,"auto_destroy") || txt(val(config,"metadata"),"mps.cost_basis")=="month_to_date"
+}
+
+fn fly_series(token:str,query:str) -> std.json.Value needs { http.Client } fails { prefect.Problem } {
+    let auth=if token.starts_with("FlyV1 ") { token.clone() } else { "FlyV1 $token" }
+    let r=request_web(.Get,"$FLY_METRICS?query=$query",plain_headers("Authorization",auth),"",60000,false)?
+    if r.status!=200 { fail prefect.problem("Fly metrics HTTP ${r.status}") }
+    let response=prefect.parse(std.text.from_utf8(r.body) ?? "")?
+    if txt(response,"status")!="success" { fail prefect.problem("Fly metrics query failed") }
+    response
+}
+
+fn fly_samples(series:std.json.Value) -> f64 fails { prefect.Problem } {
+    let value=val(series,"value").at(1) ?? fail prefect.problem("missing Fly sample count")
+    let n=std.num.parse_f64(value.as_str() ?? value.encode()) ?? fail prefect.problem("invalid Fly samples")
+    if !(n>=0.0 && n<1.0e12) { fail prefect.problem("invalid Fly sample range") }
+    n
+}
+
+fn fly_uptime(token:str) -> Map<str,f64> needs { http.Client } fails { prefect.Problem } {
+    let result=fly_series(token,"sum%20by%20(instance)(count_over_time(fly_instance_memory_mem_total%5B7d%3A5m%5D))")?
+    let counts=Map.new<str,f64>()
+    for row in items(val(val(result,"data"),"result"))? {
+        let id=txt(val(row,"metric"),"instance")
+        if !id.is_empty() { counts.insert(id,fly_samples(row)?.floor()) }
+    }
+    counts
+}
+
+fn fly_compute(inv:FlyInventory,counts:Map<str,f64>,fallback:bool,now:f64) -> Option<CostLine> fails { prefect.Problem } {
+    let parts:Vec<str>=[]
+    let total:f64=0.0
+    let stopped=0u64
+    for m in inv.machines {
+        if fly_disposable(m) { continue }
+        let started=txt(m,"state")=="started"
+        if !started { stopped+=1 }
+        let fraction:f64=if started { 1.0 } else { 0.0 }
+        if counts.lookup(txt(m,"id")) is .Some(samples) {
+            let age:f64=604800.0
+            if (try prefect.field(m,"created_at")) is .Ok(created) { age=std.num.min(age,std.num.max(300.0f64,now-stamp(created)?)) }
+            fraction=std.num.min(1.0f64,samples/(age/300.0))
+        }
+        if fraction<=0.0 { continue }
+        let guest=val(val(m,"config"),"guest")
+        let cpus=val(guest,"cpus").as_u64() ?? 1u64
+        let mb=val(guest,"memory_mb").as_u64() ?? 256u64
+        let kind=prefect.field(guest,"cpu_kind") ?? "shared"
+        total+=fly_price(kind,cpus.to_i64(),mb.to_i64(),txt(m,"region"))?.to_f64()*fraction
+        let cpu_label=if val(guest,"cpus").is_null() { "?" } else { "$cpus" }
+        let mem_label=if val(guest,"memory_mb").is_null() { "?" } else { "$mb" }
+        let label=prefect.field(guest,"cpu_kind") ?? "?"
+        let size="$label-${cpu_label}x/${mem_label}MB"
+        if !fallback {
+            let pct=if fraction<0.005 { "<1%" } else { "${whole(fraction*100.0)}%" }
+            size.push(" up $pct")
+        }
+        parts.push(size)
+    }
+    let amount=cost_round(total)?
+    if amount==0 { return .None }
+    let sizes=std.text.join(parts,", ")
+    let usage="${parts.len()} machine(s) ran in the last 7d: $sizes"
+    let note="July 2026 list prices scaled by each existing machine's measured uptime over the trailing 7 days; excludes stopped rootfs"
+    if fallback {
+        usage="${parts.len()} started machine(s): $sizes"
+        if stopped>0 { usage.push("; $stopped stopped machine rootfs unmeasured") }
+        note="uptime unavailable: current started-machine inventory extrapolated at July 2026 list prices; excludes stopped rootfs"
+    }
+    .Some(CostLine { provider:"fly",service:"${inv.app}:compute",amount,estimated:true,usage,note })
+}
+
+@derive(std.Json)
+struct FlyUsage {
+    app:str
+    instance:str
+    r#region:str
+    cpu_kind:str
+    cpu_count:str
+    memory_mb:str
+    seconds:i64
+    ad_hoc:bool
+}
+
+@derive(std.Json)
+struct FlyDay { day:str, observed_to:str, rows:Vec<FlyUsage> }
+
+// Match json.dumps(sort_keys=True) for these ASCII labels. Retaining the wire
+// bytes preserves content-addressed keys across a change of implementation.
+fn FlyDay.archive_body(day:FlyDay) -> str {
+    let parts:Vec<str>=[]
+    for r in day.rows {
+        parts.push("{\"ad_hoc\": ${r.ad_hoc}, \"app\": ${prefect.json(r.app)}, \"cpu_count\": ${prefect.json(r.cpu_count)}, \"cpu_kind\": ${prefect.json(r.cpu_kind)}, \"instance\": ${prefect.json(r.instance)}, \"memory_mb\": ${prefect.json(r.memory_mb)}, \"region\": ${prefect.json(r.r#region)}, \"seconds\": ${r.seconds}}")
+    }
+    "{\"day\": ${prefect.json(day.day)}, \"observed_to\": ${prefect.json(day.observed_to)}, \"rows\": [${std.text.join(parts,", ")}]}"
+}
+
+fn FlyUsage.price(r:FlyUsage) -> i64 fails { prefect.Problem } {
+    let cpus=std.num.parse_i64(r.cpu_count) ?? fail prefect.problem("invalid Fly CPU count")
+    let memory=std.num.parse_i64(r.memory_mb) ?? fail prefect.problem("invalid Fly RAM")
+    if cpus<=0 || memory<=0 || (r.cpu_kind!="shared" && r.cpu_kind!="performance") { fail prefect.problem("invalid Fly machine size") }
+    fly_price(r.cpu_kind,cpus,memory,r.r#region)?
+}
+
+fn fly_usage_day(result:std.json.Value,day:str,end:str,seconds:i64,recurring:Set<str>,temporary:Set<str>) -> FlyDay fails { prefect.Problem } {
+    let data=val(result,"data")
+    if txt(result,"status")!="success" || flag(result,"isPartial") || txt(data,"resultType")!="vector" { fail prefect.problem("partial Fly compute usage") }
+    let rows:Vec<FlyUsage>=[]
+    for series in items(val(data,"result"))? {
+        let m=val(series,"metric")
+        let app=prefect.field(m,"app")?
+        let instance=prefect.field(m,"instance")?
+        let ad_hoc= !recurring.contains(app) || temporary.contains(instance)
+        let observed=(fly_samples(series)?*15.0).to_i64()
+        let row=FlyUsage { app,instance,ad_hoc,seconds:std.num.min(observed,seconds),r#region:prefect.field(m,"region")?,
+            cpu_count:prefect.field(m,"cpu_count")?,cpu_kind:prefect.field(m,"cpu_kind")?,memory_mb:prefect.field(m,"memory_mb")? }
+        let _=row.price()?
+        rows.push(row)
+    }
+    FlyDay { day:day.clone(),observed_to:end.clone(),rows }
+}
+
+struct FlyMeter {
+    through:Map<str,f64>
+    rows:Vec<FlyUsage>=[]
+    index:Map<str,u64>
+}
+
+fn fly_meter() -> FlyMeter { FlyMeter { through:Map.new<str,f64>(),index:Map.new<str,u64>() } }
+
+fn FlyMeter.add(mut meter:FlyMeter,day:FlyDay) fails { prefect.Problem } {
+    let observed=stamp(day.observed_to)?
+    meter.through.insert(day.day.clone(),std.num.max(observed,meter.through.lookup(day.day) ?? 0.0))
+    for r in day.rows {
+        if r.seconds<0 || r.seconds>86400 { fail prefect.problem("invalid billed seconds") }
+        let fields:Vec<str>=[day.day.clone(),r.app.clone(),r.instance.clone(),r.r#region.clone(),r.cpu_kind.clone(),r.cpu_count.clone(),r.memory_mb.clone()]; let key=prefect.json(fields)
+        if meter.index.lookup(key) is .Some(i) {
+            if meter.rows[i].seconds<r.seconds { meter.rows[i].seconds=r.seconds }
+            if r.ad_hoc { meter.rows[i].ad_hoc=true }
+        } else {
+            meter.index.insert(key,meter.rows.len())
+            meter.rows.push(r.clone())
+        }
+    }
+}
+
+fn FlyMeter.charges(meter:FlyMeter,now:f64) -> CostReport fails { prefect.Problem } {
+    let first=cost_month(now)?
+    let cursor=first
+    let missing:Vec<str>=[]
+    while cursor<now {
+        let date=iso(cursor)[0..10].clone()
+        if (meter.through.lookup(date) ?? 0.0)<std.num.min(now,cursor+86400.0) { missing.push(date) }
+        cursor+=86400.0
+    }
+    let totals=Map.new<str,i64>()
+    let counts=Map.new<str,u64>()
+    let instances=Set.new<str>()
+    let names:Vec<str>=[]
+    let total=0i64
+    for r in meter.rows {
+        if !r.ad_hoc { continue }
+        let part=r.price()?*r.seconds
+        total+=part
+        if totals.lookup(r.app) is .None { names.push(r.app.clone()) }
+        totals.insert(r.app.clone(),(totals.lookup(r.app) ?? 0i64)+part)
+        if instances.insert("${r.app}:${r.instance}") { counts.insert(r.app.clone(),(counts.lookup(r.app) ?? 0u64)+1) }
+    }
+    let shares:Vec<BillingShare>=[]
+    let remaining=total/2592000
+    if total%2592000>1296000 || (total%2592000==1296000 && remaining%2==1) { remaining+=1 }
+    for name in names {
+        let units=totals.lookup(name) ?? 0i64
+        remaining-=units/2592000
+        shares.push(BillingShare { name:name.clone(),bytes:0,amount:units/2592000,remainder:units%2592000 })
+    }
+    distribute_remainder(mut shares,remaining)
+    let out=CostReport {}
+    let note="Ad hoc compute this UTC month from retained 15-second Fly metrics, including deleted Machines. Auto-destroy Machines, explicitly marked usage, and apps without continuing Machines; no monthly extrapolation. Estimated at list prices; sampling can miss short runs. Excludes storage, network, taxes and credits; not an invoice."
+    if !missing.is_empty() {
+        let gaps=std.text.join(missing,", ")
+        out.issues.push("ad hoc compute day coverage: $gaps")
+        note.push(" Coverage incomplete: $gaps.")
+    }
+    for share in shares {
+        let count=counts.lookup(share.name) ?? 0u64
+        out.lines.push(CostLine { provider:"fly",service:"${share.name}:ad-hoc-compute",amount:share.amount,estimated:true,month_to_date:true,
+            usage:"$count Machine(s); observed compute since ${iso(first)[0..10].clone()} UTC",note:note.clone() })
+    }
+    out
+}
+
+fn fly_metered(token:str,apps:Vec<FlyInventory>,now:f64) -> CostReport needs { http.Client,std.sys.Process,std.sys.Fs } fails { prefect.Problem } {
+    let recurring=Set.new<str>()
+    let temporary=Set.new<str>()
+    for inv in apps {
+        for m in inv.machines {
+            if fly_disposable(m) { let _=temporary.insert(prefect.field(m,"id")?) }
+            else { let _=recurring.insert(inv.app.clone()) }
+        }
+    }
+    let cursor=billing_first(now,7)?
+    let observations:Vec<str>=[]
+    while cursor<now {
+        let end=std.num.min(now,cursor+86400.0)
+        let seconds=(end-cursor).to_i64()
+        let when=std.text.fmt_f64_fixed_ties_even(end,6)
+        let query="sum%20by%20(app,instance,region,cpu_kind,cpu_count,memory_mb)(count_over_time(fly_instance_info%5B${seconds}s%5D))&time=$when"
+        let data=fly_series(token,query)?
+        let day=fly_usage_day(data,iso(cursor)[0..10].clone(),iso(end).replace("Z","+00:00"),seconds,recurring,temporary)?
+        observations.push(day.archive_body())
+        cursor=end
+    }
+    let meter=fly_meter()
+    let store=billing_archive("billing/fly-compute/v1/personal/")?
+    for item in store.retain(iso(now)[0..7].clone(),observations)? {
+        let day=std.json.decode<FlyDay>(item.encode()) catch { _ => fail prefect.problem("invalid retained Fly usage") }
+        if stamp("${day.day}T00:00:00Z")?<=now { meter.add(day)? }
+    }
+    meter.charges(now)?
+}
+
+fn fly_cost(token:str,now:f64) -> CostReport needs { http.Client,std.sys.Process,std.sys.Fs,std.tasks.Tasks } fails { prefect.Problem } {
+    let apps=fly_resources(token)?
+    let report=CostReport {}
+    let fallback=false
+    let samples=fly_uptime(token) catch { e => {
+        report.issues.push("machine uptime (${e.message})")
+        fallback=true
+        Map.new<str,f64>()
+    } }
+    let shares:Vec<BillingShare>=[]
+    let total=0i64
+    let stopped=0u64
+    for inv in apps {
+        total+=inv.bytes
+        shares.push(BillingShare { name:inv.app.clone(),bytes:inv.bytes })
+        for m in inv.machines { if txt(m,"state")!="started" { stopped+=1 } }
+    }
+    let snapshots=Map.new<str,i64>()
+    if total>10000000000 {
+        let cents=cost_round((total-10000000000).to_f64()/1.0e9*0.08*100.0)?
+        spread_charge(mut shares,cents,total)
+        for share in shares { snapshots.insert(share.name.clone(),share.amount) }
+    }
+    for inv in apps {
+        let compute=fly_compute(inv,samples,fallback,now)?
+        if compute is .Some(line) { report.lines.push(line) }
+        if inv.volumes>0 {
+            let usage="${inv.volumes} volume(s): ${whole(inv.gb)} GB"
+            if inv.unattached>0 { usage.push("; ${inv.unattached} unattached") }
+            report.lines.push(CostLine { provider:"fly",service:"${inv.app}:volumes",amount:cost_round(inv.gb*0.15*100.0)?,estimated:true,usage,
+                note:r#"provisioned capacity at $0.15/GB-month; billed even unattached"# })
+        }
+        let amount=snapshots.lookup(inv.app) ?? 0i64
+        if amount>0 {
+            report.lines.push(CostLine { provider:"fly",service:"${inv.app}:snapshots",amount,estimated:true,
+                usage:"${inv.snapshots} snapshot(s): ${std.text.fmt_f64_fixed_ties_even(inv.bytes.to_f64()/1.0e9,2)} GB stored",
+                note:"allocated share of snapshot storage after Fly's 10 GB organization free tier" })
+        }
+    }
+    if stopped>0 { report.issues.push("$stopped stopped machine rootfs cost(s)") }
+    let metered=fly_metered(token,apps,now)?
+    for line in metered.lines { report.lines.push(line.clone()) }
+    for issue in metered.issues { report.issues.push(issue.clone()) }
+    report
+}
+
+test "Fly archive compatibility, partial-day coverage and ad hoc deduplication" {
+    let raw=r#"{"day": "2027-01-01", "observed_to": "2027-01-02T00:00:00+00:00", "rows": [{"ad_hoc": true, "app": "gone", "cpu_count": "1", "cpu_kind": "shared", "instance": "abc", "memory_mb": "1024", "region": "iad", "seconds": 86400}]}"#
+    let day=std.json.decode<FlyDay>(raw)?
+    assert day.archive_body()==raw
+    let meter=fly_meter()
+    meter.add(day)?
+    day.rows[0].ad_hoc=false
+    day.rows[0].seconds=10
+    meter.add(day)?
+    let now=stamp("2027-01-02T00:00:00Z")?
+    let report=meter.charges(now)?
+    assert report.total()==20 && report.issues.is_empty()
+    assert meter.charges(now+1.0)?.issues.len()==1
+    assert fly_price("shared",1,1024,"iad")?==592
+    assert fly_price("shared",1,1024,"ord")?==740
+    assert fly_price("shared",1,3072,"iad")?==1577
+}
+
+test "Fly temporary machines stay out of recurring fallback and uptime scales to age" {
+    let inv=FlyInventory { app:"a",machines:items(prefect.parse(r#"[{"id":"gone","config":{"auto_destroy":true},"state":"started"},{"id":"live","state":"started","created_at":"2027-01-01T00:00:00Z","config":{"guest":{"cpu_kind":"shared","cpus":1,"memory_mb":1024}}}]"#)?)? }
+    let counts=Map.new<str,f64>()
+    let now=stamp("2027-01-01T00:10:00Z")?
+    let fallback=fly_compute(inv,counts,true,now)? ?? fail prefect.problem("missing fallback")
+    assert fallback.amount==592
+    counts.insert("live",1.0)
+    let measured=fly_compute(inv,counts,false,now)? ?? fail prefect.problem("missing measured line")
+    assert measured.amount==296
+}

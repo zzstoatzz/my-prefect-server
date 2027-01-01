@@ -1,0 +1,130 @@
+namespace pilot
+
+fn cost_tokens(prefix:str) -> Vec<str> needs { prefect.Api,prefect.Settings } fails { prefect.Problem } {
+    let tokens:Vec<str>=[]
+    let response=try prefect.Api.get("/block_types/slug/secret/block_documents/name/${prefix}hetzner-tokens?include_secrets=true")
+    if response is .Ok(doc) {
+        let creds=prefect.member(val(doc,"data"),"value")?
+        if creds.is_object() && creds.get_view("value") is .Some { creds=val(creds,"value") }
+        if creds.as_str() is .Some(raw) { creds=prefect.parse(raw)? }
+        if creds is .Object { keys,values } {
+            for i in 0..keys.len() { tokens.push(values[i].as_str() ?? fail prefect.problem("invalid project token")) }
+        }
+    }
+    if tokens.is_empty() {
+        for pair in prefect.Settings.snapshot().entries_bytes() {
+            let key=pair.key.to_str() ?? continue
+            if key!="HCLOUD_TOKEN" && !key.starts_with("HCLOUD_TOKEN_") { continue }
+            let value=pair.value.to_str() ?? continue
+            for token in value.split(",") { if !token.trim().is_empty() { tokens.push(token.trim()) } }
+        }
+    }
+    tokens
+}
+
+fn collect_cost(name:str,now:f64)
+    -> CostReport needs { prefect.Api,prefect.Settings,http.Client,std.sys.Clock,std.sys.Process,std.sys.Fs,std.tasks.Tasks } fails { prefect.Problem } {
+    let prefix=prefect.Settings.var_non_empty("COSTS_PROVIDER_BLOCK_PREFIX") ?? ""
+    match name {
+        "fly" => fly_cost(block_token("${prefix}fly-api-token")?,now)?,
+        "cloudflare" => cloudflare_cost(block_token("${prefix}cloudflare-costs-token")?,iso(now-2592000.0),iso(now))?,
+        "hetzner" => hetzner_cost(cost_tokens(prefix)?)?,
+        "neon" => neon_cost(block_token("${prefix}neon-api-key")?)?,
+        "turso" => {
+            let default_plan=if now>=stamp("2027-01-01T00:00:00Z")? { "developer" } else { "scaler" }
+            let plan=std.text.lower(prefect.Settings.var_non_empty("TURSO_PLAN") ?? default_plan)
+            turso_cost(plan,prefect.Settings.var_non_empty("TURSO_PLAN_USD"),prefect.Settings.var_non_empty("TURSO_MONTHLY_READS"))?
+        },
+        "coral-api" => {
+            let stats=read_json("https://api.coral.waow.tech/stats")?
+            coral_cost(stats,epoch())?
+        },
+        "openrouter" => {
+            let res=cost_get("https://openrouter.ai/api/v1/key",block_token("${prefix}openrouter-api-key")?)?
+            router_cost(val(res,"data"))?
+        },
+        "voyage" => voyage_cost(block_token("${prefix}logfire-read-token")?,now)?,
+        _ => fail prefect.problem("unknown cost provider"),
+    }
+}
+
+fn cost_table(report:CostReport,span:str) needs { prefect.Api,prefect.Report } fails { prefect.Problem } {
+    let lines=report.lines.clone()
+    lines.sort_by(|a:CostLine,b:CostLine| -> std.Ordering { cost_order(a.amount,b.amount) })
+    let rows:Vec<std.json.Value>=[]
+    for line in lines {
+        let row=std.json.object()
+        row.push("provider",.Str(line.provider.clone()))
+        row.push("project",.Str(line.project.clone()))
+        row.push("service",.Str(line.service.clone()))
+        row.push("usd",prefect.parse(std.text.fmt_f64_fixed_ties_even(line.amount.to_f64()/100.0,2))?)
+        row.push("estimated",.Bool(line.estimated))
+        row.push("note",.Str(line.note.clone()))
+        rows.push(row.finish())
+    }
+    let table=std.json.object()
+    table.push("flow_run_id",.Str(prefect.Report.flow_id()))
+    table.push("type",.Str("table"))
+    table.push("key",.Str("cost-snapshot"))
+    let currency=r#"$"#
+    table.push("description",.Str("infra costs $span — total $currency${std.text.fmt_f64_fixed_ties_even(report.total().to_f64()/100.0,2)}"))
+    table.push("data",.Str(prefect.json(rows)))
+    let _=prefect.Api.post("/artifacts/",table.finish().encode())?
+}
+
+fn write_cost(record:std.json.Value,day:str) -> str
+    needs { prefect.Api,std.sys.Clock,std.sys.Random,std.sys.Net,std.sys.Poll,std.sys.TlsRoots,http.HostLookup,std.tasks.Tasks } fails { prefect.Problem } {
+    let creds=operator_credentials()?
+    provide { http.ClientFetch(http.ClientFetchConfig {}) } {
+        operator_session(creds)?.upsert(COST_COLLECTION,day,record)?
+    }
+}
+
+fn run_costs(config:CostsConfig,now:f64) -> prefect.Finish
+    needs { prefect.Api,prefect.Settings,prefect.Report,http.Client,std.sys.Clock,std.sys.Random,std.sys.Process,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.TlsRoots,http.HostLookup,std.tasks.Tasks } fails { prefect.Problem } {
+    let start=iso(now-2592000.0)
+    let end=iso(now)
+    let span="${start[0..10].clone()} .. ${end[0..10].clone()}"
+    prefect.log(.None,20,"collecting costs for $span")?
+    let combined=CostReport {}
+    let failures:Vec<str>=[]
+    let retry=prefect.Retry { delays:[2,10,30] }
+    for name in ["fly","cloudflare","hetzner","neon","turso","coral-api","openrouter","voyage"] {
+        let result=try retry.step("collect_connector",{ => try collect_cost(name,now) })
+        match move result {
+            .Ok(output) => {
+                let part=output.value
+                prefect.log(.None,20,"$name: ${part.lines.len()} line item(s), ${part.total()} cents")?
+                for line in part.lines { combined.lines.push(line.clone()) }
+                for issue in part.issues { combined.issues.push("$name: $issue") }
+            },
+            .Err(e) => {
+                if e.cause is .TimedOut { fail e }
+                failures.push(name.clone())
+                prefect.log(.None,40,"$name: UNMEASURED after retries")?
+            },
+        }
+    }
+    if !failures.is_empty() { fail prefect.problem("refusing to publish an incomplete cost snapshot; failed providers: ${std.text.join(failures,", ")}") }
+    let report=reconcile_costs(combined,read_json("https://nate.tngl.io/services.json")?)?
+    let at=prefect.now()
+    let record=report.snapshot(start,end,at)?
+    prefect.log(.None,20,"snapshot total: ${report.total()} cents across ${report.lines.len()} items")?
+    cost_table(report,span)?
+    if config.dry_run { prefect.log(.None,20,record.encode())? }
+    else {
+        let day=at[0..10].clone()
+        let uri=prefect.step("write_snapshot",{ => try write_cost(record,day) })?.value
+        prefect.log(.None,20,"wrote $uri")?
+    }
+    if !report.issues.is_empty() { return prefect.Finish { name:"Incomplete",message:"Partial cost coverage: ${std.text.join(report.issues,"; ")}" } }
+    prefect.Finish {}
+}
+
+fn costs_flow(config:CostsConfig) -> prefect.Finish
+    needs { prefect.Api,prefect.Settings,prefect.Report,http.Client,std.sys.Clock,std.sys.Random,std.sys.Process,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.TlsRoots,http.HostLookup,std.tasks.Tasks } fails { prefect.Problem } {
+    let result=with_timeout(std.time.seconds(900)) { try run_costs(config,stamp(prefect.now())?) } catch { _ =>
+        fail prefect.Problem { cause:.TimedOut,message:"Flow run exceeded timeout of 900 seconds" }
+    }
+    result?
+}

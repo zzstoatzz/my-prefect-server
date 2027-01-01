@@ -1,0 +1,142 @@
+namespace pilot
+
+priv const VOYAGE_SQL:str=r#"
+SELECT date_trunc('day', start_timestamp) AS day,
+       count(*) AS spans,
+       count(*) FILTER (WHERE span_name = 'embedding.generate') AS calls,
+       count(*) FILTER (WHERE span_name = 'embedding.generate' AND
+         (attributes->>'model' IS DISTINCT FROM 'voyage-multimodal-3' OR
+          attributes->>'usage.text_tokens' IS NULL OR
+          attributes->>'usage.image_pixels' IS NULL OR
+          ((attributes->>'usage.image_pixels')::bigint > 0 AND
+           attributes->>'cost.billable_image_pixels' IS NULL))) AS unmetered,
+       coalesce(sum(CASE WHEN span_name = 'embedding.generate' AND
+         attributes->>'model' = 'voyage-multimodal-3'
+         THEN (attributes->>'usage.text_tokens')::bigint ELSE 0 END), 0) AS text_tokens,
+       coalesce(sum(CASE WHEN span_name = 'embedding.generate' AND
+         attributes->>'model' = 'voyage-multimodal-3'
+         THEN (attributes->>'cost.billable_image_pixels')::bigint ELSE 0 END), 0) AS image_pixels
+FROM records
+WHERE kind = 'span' AND service_name = 'find-bufo'
+  AND (span_name = 'embedding.generate' OR span_name LIKE 'HTTP %')
+GROUP BY date_trunc('day', start_timestamp)
+ORDER BY date_trunc('day', start_timestamp)
+"#
+
+@derive(std.Json)
+struct VoyageDay {
+    day:str
+    observed_to:str
+    spans:u64
+    calls:u64
+    unmetered:u64
+    text_tokens:u64
+    image_pixels:u64
+}
+
+fn voyage_day(row:std.json.Value,until:str) -> VoyageDay fails { prefect.Problem } {
+    let raw=prefect.field(row,"day")?
+    if raw.len()<10 { fail prefect.problem("invalid Voyage date") }
+    let day=raw[0..10].clone()
+    let _=stamp("${day}T00:00:00Z")?
+    VoyageDay { day,observed_to:until.clone(),spans:traffic_count(val(row,"spans"))?,calls:traffic_count(val(row,"calls"))?,
+        unmetered:traffic_count(val(row,"unmetered"))?,text_tokens:traffic_count(val(row,"text_tokens"))?,
+        image_pixels:traffic_count(val(row,"image_pixels"))? }
+}
+
+// A re-query can lose spans to retention. Take each counter's high-water mark
+// separately, so a stale partial result cannot erase already billed usage.
+fn VoyageDay.merge(mut d:VoyageDay,other:VoyageDay) fails { prefect.Problem } {
+    if d.day!=other.day { fail prefect.problem("cannot merge different billing days") }
+    if stamp(other.observed_to)?>stamp(d.observed_to)? { d.observed_to=other.observed_to.clone() }
+    if d.spans<other.spans { d.spans=other.spans }
+    if d.calls<other.calls { d.calls=other.calls }
+    if d.unmetered<other.unmetered { d.unmetered=other.unmetered }
+    if d.text_tokens<other.text_tokens { d.text_tokens=other.text_tokens }
+    if d.image_pixels<other.image_pixels { d.image_pixels=other.image_pixels }
+}
+
+fn voyage_scale(value:u64) -> u64 {
+    let n=value
+    let scale=10u64
+    while scale>2 && n%10==0 { scale-=1; n/=10 }
+    scale
+}
+
+fn voyage_costs(rows:Vec<std.json.Value>,now:f64) -> CostReport fails { prefect.Problem } {
+    let days=Map.new<str,VoyageDay>()
+    let first=cost_month(now)?
+    for row in rows {
+        let day=voyage_day(row,prefect.field(row,"observed_to")?)?
+        let at=stamp("${day.day}T00:00:00Z")?
+        if at<first || at>now { continue }
+        let merged=days.lookup(day.day) ?? day.clone()
+        merged.merge(day)?
+        days.insert(day.day.clone(),merged)
+    }
+    let out=CostReport { issues:["Find Bufo telemetry at list price only; account free allowances, credits, other apps and ingestion are not reconciled with billing."] }
+    let missing:Vec<str>=[]
+    let cursor=first
+    let tokens=0u64
+    let pixels=0u64
+    let unknown=0u64
+    let measured=false
+    while cursor<=now {
+        let key=iso(cursor)[0..10].clone()
+        if days.lookup(key) is .Some(day) {
+            measured=true
+            if day.text_tokens>100000000000000 || day.image_pixels>1000000000000000 { fail prefect.problem("invalid Voyage usage") }
+            tokens+=day.text_tokens
+            pixels+=day.image_pixels
+            unknown+=day.unmetered
+        } else { missing.push(key) }
+        cursor+=86400.0
+    }
+    if !missing.is_empty() { out.issues.push("no Find Bufo telemetry for ${std.text.join(missing,", ")}") }
+    if unknown>0 { out.issues.push("$unknown observed calls lack complete supported-model usage; their cost is unknown") }
+    if !measured { return out }
+    // Units are ten-billionths of a dollar, preserving both list-price scales.
+    let text=tokens*1200
+    let image=pixels*6
+    let scale=voyage_scale(text)
+    if voyage_scale(image)>scale { scale=voyage_scale(image) }
+    let units=text+image
+    let fraction="${10000000000u64+units%10000000000}"
+    let usd="${units/10000000000}.${fraction[1..scale+1].clone()}"
+    let currency=r#"$"#
+    out.lines.push(CostLine { provider:"voyage",service:"find-bufo:embeddings",amount:cost_cents(usd)?,estimated:true,month_to_date:true,
+        usage:"$tokens text tokens, $pixels billable image pixels; $currency$usd before free allowances",
+        note:r#"Observed find-bufo service spans for voyage-multimodal-3 this UTC month, retained daily. List prices verified 2026-11-11: $0.12/M text tokens and $0.60/B pixels. Not an invoice or forecast; account free allowances can make the actual charge $0. Excludes other applications, ingestion and missing telemetry."# })
+    out
+}
+
+fn voyage_cost(token:str,now:f64) -> CostReport needs { http.Client,std.sys.Process,std.sys.Fs } fails { prefect.Problem } {
+    let start=iso(billing_first(now,14)?)
+    let end=iso(now)
+    let auth=plain_headers("Authorization","Bearer $token")
+    let headers=put(put(auth,"Accept",.Str("application/json"))?,"Content-Type",.Str("application/json"))?
+    let body=std.json.object()
+    body.push("sql",.Str(VOYAGE_SQL))
+    body.push("min_timestamp",.Str(start.replace("Z","+00:00")))
+    body.push("max_timestamp",.Str(end.replace("Z","+00:00")))
+    body.push("limit",prefect.parse("100")?)
+    let r=request_web(.Post,"https://logfire-us.pydantic.dev/v2/query",headers,body.finish().encode(),60000,false)?
+    if r.status!=200 { fail prefect.problem("Voyage query HTTP ${r.status}") }
+    let rows=items(val(prefect.parse(std.text.from_utf8(r.body) ?? "")?,"data"))?
+    if rows.len()>=100 { fail prefect.problem("Voyage usage query truncated") }
+    let observations:Vec<str>=[]
+    for row in rows { observations.push(prefect.json(voyage_day(row,end)?)) }
+    let store=billing_archive("billing/voyage/bufo/v1/")?
+    voyage_costs(store.retain(end[0..7],observations)?,now)?
+}
+
+test "Voyage billing merges partial observations once and reports gaps" {
+    let now=stamp("2027-01-02T12:00:00Z")?
+    let row=prefect.parse(r#"{"day":"2027-01-01","observed_to":"2027-01-01T12:00:00Z","spans":10,"calls":2,"unmetered":1,"text_tokens":1000000,"image_pixels":0}"#)?
+    let other=prefect.parse(r#"{"day":"2027-01-01","observed_to":"2027-01-02T00:00:00Z","spans":9,"calls":3,"unmetered":0,"text_tokens":1,"image_pixels":1000000000}"#)?
+    let report=voyage_costs([row.clone(),row.clone(),other],now)?
+    assert report.total()==72 && report.issues.len()==3
+    assert report.lines[0].usage.contains("0.72 before free allowances")
+    assert report.issues[1]=="no Find Bufo telemetry for 2027-01-02"
+    assert billing_first(now,14)?==stamp("2027-01-01T00:00:00Z")?
+}

@@ -1,0 +1,84 @@
+namespace pilot
+
+// Only hand the existing R2 remote to rclone. No shell, inherited worker
+// credentials, or local billing cache. New objects use the same daily key layout.
+struct BillingArchive { root:str, env:Vec<str> }
+
+fn billing_archive(prefix:str) -> BillingArchive needs { std.sys.Fs } fails { prefect.Problem } {
+    let data=std.sys.Fs.read_text("/home/stoat/.config/prefect-home/r2.env") ?? fail prefect.problem("cannot load billing archive")
+    let env:Vec<str>=["RCLONE_CONFIG=/dev/null","PATH=/usr/bin:/bin"]
+    let bucket=""
+    for line in data.split("\n") {
+        let name=line.split("=")[0].clone()
+        if name.len()>=line.len() { continue }
+        let value=line[name.len()+1..].trim()
+        if value.len()>=2 && ((value.starts_with("\"") && value.ends_with("\"")) || (value.starts_with("'") && value.ends_with("'"))) {
+            value=value[1..value.len()-1].clone()
+        }
+        if name=="PREFECT_HOME_R2_BUCKET" { bucket=value.clone() }
+        if name.starts_with("RCLONE_CONFIG_R2_") { env.push("$name=$value") }
+    }
+    if bucket.is_empty() || bucket.contains("/") { fail prefect.problem("invalid billing archive") }
+    BillingArchive { root:"r2:$bucket/$prefix",env }
+}
+
+fn BillingArchive.exec(store:BillingArchive,args:Vec<str>,input:str) -> str needs { std.sys.Process } fails { prefect.Problem } {
+    let cmd=std.sys.command("/home/stoat/.local/bin/rclone")
+    cmd.env=.Some(store.env.clone())
+    for arg in args { std.sys.arg(mut cmd,arg) }
+    std.sys.timeout(mut cmd,120000000000)
+    let opts=std.sys.SpawnOptions.piped()
+    opts.own_group=false
+    let child=std.sys.spawn_io(cmd,opts) catch { _ => fail prefect.problem("cannot launch billing archive transfer") }
+    if !input.is_empty() {
+        if (try child.write_all(std.bytes.of_str(input))) is .Err {
+            child.abort()
+            fail prefect.problem("cannot send billing observation")
+        }
+    }
+    child.close_stdin()
+    let out=child.close() catch { _ => fail prefect.problem("billing archive timed out") }
+    if out.status is .Code { code } && code==0 { return out.stdout }
+    fail prefect.problem("billing archive transfer failed")
+}
+
+fn billing_hash(text:str) -> str {
+    let out=""
+    for b in std.crypto.sha256(text) { out.push(std.text.fmt_hex_u64(b.to_u64(),2)) }
+    out
+}
+
+fn BillingArchive.retain(store:BillingArchive,month:str,observations:Vec<str>) -> Vec<std.json.Value> needs { std.sys.Process } fails { prefect.Problem } {
+    let result:Vec<std.json.Value>=[]
+    let keys=Set.new<str>()
+    let archived=store.exec(["cat",store.root.clone(),"--separator","\n","--include","$month-*/**","--checkers","2"],"")?
+    for line in archived.split("\n") {
+        if line.trim().is_empty() { continue }
+        let value=prefect.parse(line)?
+        let day=prefect.field(value,"day")?
+        if !day.starts_with("$month-") { fail prefect.problem("unexpected archive day") }
+        let _=keys.insert(billing_hash(line))
+        result.push(value)
+    }
+    for body in observations {
+        let digest=billing_hash(body)
+        if !keys.insert(digest.clone()) { continue }
+        let value=prefect.parse(body)?
+        let day=prefect.field(value,"day")?
+        if day.len()!=10 || !day.starts_with("$month-") || day.contains("/") { fail prefect.problem("invalid observation day") }
+        let _=stamp("${day}T00:00:00Z")?
+        let _=store.exec(["rcat","${store.root}$day/$digest.json","--size","${body.len()}","--header-upload","Content-Type: application/json"],body)?
+        result.push(value)
+    }
+    result
+}
+
+fn cost_month(now:f64) -> f64 fails { prefect.Problem } {
+    stamp("${iso(now)[0..7].clone()}-01T00:00:00Z")?
+}
+
+fn billing_first(now:f64,days:i64) -> f64 fails { prefect.Problem } {
+    let first=cost_month(now)?
+    let recent=((now/86400.0).floor()-days.to_f64()+1.0)*86400.0
+    if first>recent { first } else { recent }
+}
