@@ -1,0 +1,5 @@
+6c4159cc65f3fa9f93570c9aed639505dc3f408aed39ec036a181302974e26e5  ../../packages/mps/src/mps/atproto.py
+8c25d9d9c2f89d85ae0a0830d728fbc54b62713e2877c018cefc2bb4cd641c1d  ../../packages/mps/src/mps/atproto_oauth.py
+9f381c1f6118c1b30d644713f31fe6e4d8597fc00adcb8898f639046fe7b39af  ../../packages/mps/src/mps/presence.py
+98470a0721c86e2859fd46619a950f0b88af31a7edb57b3275e7b4ad73de2662  ../../packages/mps/src/mps/lighting.py
+a3d44a4d1f86c423a0da99a216a763e880abfb8bc3d5cd859569a629fe241a7a  ../../packages/mps/src/mps/home_lighting.py

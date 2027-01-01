@@ -39,3 +39,8 @@ async def apply_wind_down(end, brightness):
 
 def unreachable_notice(names):
     return names[0]
+
+
+async def apply_lighting(state):
+    assert Path("lighting-state").read_text().strip() == "applying"
+    return record(state)

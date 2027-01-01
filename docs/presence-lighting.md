@@ -46,20 +46,28 @@ inferred by autofix rather than shown in the log.
   only. HTTP 202 means queued, not that storage or lighting succeeded.
 - `packages/mps/src/mps/presence.py`: private record validation and storage.
 - `packages/mps/src/mps/atproto_oauth.py`: the worker's OAuth client and stored grant.
-- `flows/presence_lighting.py`: serialized orchestration, retries, and marker.
+- `deploy/prefect-blood/pilot/presence.blood`: serialized orchestration, retries, and marker.
 - `packages/mps/src/mps/home_lighting.py`: preset planning and readback contract.
 - `packages/mps/src/mps/lighting.py`: asynchronous smart-home MCP execution.
 
-Lighting dependencies are in the `lighting` project extra, pinned to FastMCP
-4.0.3 and the tested smart-home revision. Other workflows do not install them.
+The Blood worker launches an offline adapter for the existing private PDS and
+smart-home clients. Both home deployments use FastMCP 4.2.6 and the same
+smart-home revision. No Prefect SDK runs inside the adapter.
 
 ## Deployment
 
-`phone-presence` is declared in [prefect.heavypad.yaml](../prefect.heavypad.yaml),
-including its source URL/revision, persistent marker and OAuth grant directory.
-Its selected revision is deliberately pinned independently of other deployments.
-`just presence-deploy` registers that definition against production; it does not
-accept a separate set of source variables or register a second manifest.
+`phone-presence` is declared in [prefect.heavypad.yaml](../prefect.heavypad.yaml).
+The worker installs the domain modules from the immutable release. Their
+checksums in `deploy/prefect-blood/ops/presence.sha256` require explicit review
+when the shared OAuth, presence or lighting code changes. There is no per-run
+Git checkout. Keep the OAuth directory and marker under the existing
+`~/.config/presence` on HeavyPad. The ingress still targets the same UUID.
+
+`just presence-deploy` invokes normal green-main registration on HeavyPad and
+checks that the registered revision matches this checkout. Install the matching
+worker first. See [worker operations](../deploy/prefect-blood/OPERATIONS.md).
+The isolated test suite substitutes the PDS transport and lighting module and
+uses a scratch marker. Never replay real arrival or departure events to test it.
 
 The `presence` queue uses the home process worker. Preserve the existing marker
 and the `home-presence-writer` global limit of one when changing delivery.

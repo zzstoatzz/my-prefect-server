@@ -63,9 +63,9 @@ automations *args:
 heavypad-status:
     ssh -o ConnectTimeout=10 -o BatchMode=yes stoat@heavypad 'systemctl --user list-units "prefect-heavypad-worker*" --all --no-pager; systemctl --user show pi-exe-worker -p ActiveState -p SubState -p UnitFileState; cat ~/.local/share/prefect-home/registration/registered-sha; df -h /'
 
-# Register the preserved presence revision on its active HeavyPad owner.
+# Use normal green-main registration for the installed Blood release.
 presence-deploy:
-    uv run scripts/prefect_cli.py --no-prompt deploy --prefect-file prefect.heavypad.yaml --name phone-presence
+    ssh -o BatchMode=yes stoat@heavypad 'systemctl --user start prefect-home-registration.service && grep -Fx "{{`git rev-parse HEAD`}}" ~/.local/share/prefect-home/registration/registered-sha'
 
 # Approve the presence worker's OAuth grant; its key and grant are made and kept on HeavyPad.
 [positional-arguments]

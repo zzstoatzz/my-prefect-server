@@ -8,6 +8,7 @@ mkdir -p "$root" "$units"
 test ! -e "$root/$1"
 test ! -e "$HOME/.local/state/prefect-home/blood.active"
 for journal in "$HOME"/.local/state/prefect-home/blood.active.*; do test ! -e "$journal"; done
+sha256sum -c ops/presence.sha256
 blood check
 blood test pilot
 blood build pilot -o worker
@@ -16,7 +17,7 @@ install -m 755 worker "$root/$1/worker"
 install -d -m 755 "$root/$1/adapters"
 install -m 644 adapters/*.py "$root/$1/adapters/"
 install -d -m 755 "$root/$1/adapters/mps"
-install -m 644 ../../packages/mps/src/mps/{analytics,lock,lighting,home_lighting,wind_down}.py "$root/$1/adapters/mps/"
+install -m 644 ../../packages/mps/src/mps/{analytics,lock,lighting,home_lighting,wind_down,atproto,atproto_oauth,presence}.py "$root/$1/adapters/mps/"
 install -m 644 ops/routes.json "$root/$1/routes.json"
 install -m 644 ops/prefect-blood.service "$root/$1/prefect-blood.service"
 sha256sum "$root/$1/worker"

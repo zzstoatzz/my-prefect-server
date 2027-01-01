@@ -1,0 +1,68 @@
+namespace pilot
+
+priv const MARKER: str = "/home/stoat/.config/presence/lighting-state"
+
+fn mark_lights(state: str) needs { std.sys.Fs } fails { prefect.Problem } {
+    std.sys.Fs.write_atomic(MARKER,std.bytes.of_str("$state\n")) catch { _ => fail prefect.problem("cannot record lighting state") }
+}
+
+fn apply_report(state: str) -> prefect.Finish
+    needs { Adapter,std.sys.Fs,prefect.Report,std.sys.Clock } fails { prefect.Problem } {
+    if state == "unknown" { return prefect.Finish {} }
+    if state != "home" && state != "away" { fail prefect.problem("invalid presence state") }
+    let exists = std.sys.Fs.exists(MARKER) catch { _ => fail prefect.problem("cannot check lighting state") }
+    if exists {
+        let previous = std.sys.Fs.read_text(MARKER) catch { _ => fail prefect.problem("cannot read lighting state") }
+        if previous.trim() == state { return prefect.Finish {} }
+    }
+    // A partial failure invalidates the old marker even when readback failed.
+    mark_lights("applying")?
+    let result = Adapter.call("{\"op\":\"lights\",\"state\":\"$state\"}")?
+    let finish = lights_result(result)?
+    mark_lights(state)?
+    prefect.log(.None,20,"$state: verified ${whole(num(result,"verified")?)} lights; unreachable: ${val(result,"unreachable").encode()}")?
+    finish
+}
+
+fn presence_read(run: prefect.Run) -> prefect.Finish
+    needs { Adapter,prefect.Outbox,prefect.Settings,std.sys.Clock,std.sys.Random,std.tasks.Tasks } fails { prefect.Problem } {
+    provide { prefect.Reporter(run.id,run.attempt) } {
+        let value = with_timeout(std.time.seconds(240)) {
+            try network_retry().step("current_presence",{ => try Adapter.call(r#"{"op":"read"}"#) })
+        } catch { _ => fail prefect.Problem { cause:.TimedOut,message:"Flow run exceeded timeout of 240 seconds" } }
+        let record = value?.value
+        prefect.log(.None,20,"presence record ${txt(record,"cid")}: ${txt(record,"action")}; no actuation")?
+        prefect.Finish {}
+    }
+}
+
+fn store_report(report: std.json.Value, apply: bool) -> prefect.Finish
+    needs { Adapter,prefect.Api,prefect.Report,prefect.Settings,prefect.Outbox,std.sys.Fs,std.sys.Clock,std.sys.Random,std.tasks.Tasks } fails { prefect.Problem } {
+    let record = network_retry().step("store_presence",{ => try Adapter.call("{\"op\":\"store\",\"report\":${report.encode()}}") })?
+    if !flag(record.value,"current") { return prefect.Finish {} }
+    if apply {
+        return network_retry().join(record.input("record"),"apply_presence_lighting",{ =>
+            try apply_report(txt(record.value,"state"))
+        })?.value
+    }
+    prefect.subflow("presence-lighting","presence-lighting",prefect.parse("{}")?,{ run => try presence_read(run) })?.value
+}
+
+fn phone_plan(params: std.json.Value) -> prefect.Finish
+    needs { prefect.Api,prefect.Report,prefect.Settings,prefect.Outbox,std.sys.Process,std.sys.Fs,std.sys.Clock,std.sys.Random,std.tasks.Tasks } fails { prefect.Problem } {
+    let child = home_adapter("phone",["pyjwt[crypto]>=2.9","atproto>=0.0.67"])?
+    provide { LocalAdapter(move child) } {
+        let mode = Adapter.call("{\"op\":\"validate\",\"params\":${params.encode()}}")?
+        let apply = mode.as_bool() ?? fail prefect.problem("invalid lighting flag")
+        let report = prefect.member(params,"report")?
+        prefect.exclusive("home-presence-writer",360,{ _ => try store_report(report,apply) })?
+    }
+}
+
+fn phone_presence(params: std.json.Value) -> prefect.Finish
+    needs { prefect.Api,prefect.Report,prefect.Settings,prefect.Outbox,std.sys.Process,std.sys.Fs,std.sys.Clock,std.sys.Random,std.tasks.Tasks } fails { prefect.Problem } {
+    let result = with_timeout(std.time.seconds(300)) { try phone_plan(params) } catch { _ =>
+        fail prefect.Problem { cause:.TimedOut,message:"Flow run exceeded timeout of 300 seconds" }
+    }
+    result?
+}

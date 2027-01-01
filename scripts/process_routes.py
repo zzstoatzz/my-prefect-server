@@ -145,7 +145,7 @@ def contracts(pin, kind="default"):
 
 
 def native_queue(name):
-    return "presence" if name == "home" else "default"
+    return "presence" if name in {"home", "phone-presence"} else "default"
 
 
 def check_live(expected, rows, kind="default"):

@@ -109,7 +109,9 @@ def validate_deployments(config: dict, *, root: Path, release_pin: str | None = 
             "work_queue_name",
         }:
             errors.append(f"{name}: unexpected Blood policy field")
-        if dep.get("work_queue_name") != ("presence" if name == "home" else None):
+        if dep.get("work_queue_name") != (
+            "presence" if name in {"home", "phone-presence"} else None
+        ):
             errors.append(f"{name}: unexpected queue for native deployment")
         if name == "pub-search-atlas":
             if dep.get("paused") is not True:
@@ -138,7 +140,7 @@ def validate_deployments(config: dict, *, root: Path, release_pin: str | None = 
             or dep.get("concurrency_options") != {"collision_strategy": "ENQUEUE"}
         ):
             errors.append("stream-admission: expected a serialized debug gate without an image")
-        if name in {"phi-pull-review", "canary", "transform", "stream-admission"}:
+        if name in {"phi-pull-review", "canary", "transform", "stream-admission", "phone-presence"}:
             if schedules != []:
                 errors.append(f"{name}: trigger-only deployment must have no schedules")
         elif (

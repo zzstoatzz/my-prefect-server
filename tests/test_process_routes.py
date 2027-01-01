@@ -35,7 +35,7 @@ def fixture(pin):
             "name": name,
             "entrypoint": "blood:" + name,
             "work_pool_name": "heavypad-pool",
-            "work_queue_name": "presence" if name == "home" else "default",
+            "work_queue_name": "presence" if name in {"home", "phone-presence"} else "default",
             "job_variables": {},
             "pull_steps": [],
         }

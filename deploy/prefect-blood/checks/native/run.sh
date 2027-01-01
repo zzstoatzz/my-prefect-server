@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 base=$PWD
+sha256sum -c ops/presence.sha256
 image=atcr.io/zzstoatzz.io/prefect-server@sha256:dea339040029f79c5a00112ed198b2701ed062a514afcb807735772b4de89c67
 dir=$(mktemp -d)
 trap 'if [[ -n ${container:-} ]]; then docker stop -t 3 "$container" >/dev/null; fi; rm -rf -- "$dir"' EXIT
@@ -44,13 +45,22 @@ sed -i 's/block_token("turbopuffer-api-key")?/"fixture"/;s/delays:\[5,5\]/delays
 ! grep -Eq 'block_token|git\+https' pilot/docs.blood || exit 1
 cp -R "$base/adapters" .
 mkdir adapters/mps
-cp "$base"/../../packages/mps/src/mps/{analytics,lock,lighting,home_lighting,wind_down}.py adapters/mps/
+cp "$base"/../../packages/mps/src/mps/{analytics,lock,lighting,home_lighting,wind_down,atproto,atproto_oauth,presence}.py adapters/mps/
 sed -i "s|/home/stoat/prefect-analytics/analytics.duckdb|$dir/analytics.duckdb|g" pilot/maintenance.blood
 grep -Fq "$dir/analytics.duckdb" pilot/maintenance.blood
 ! grep -Fq '/home/stoat/' pilot/maintenance.blood || exit 1
 cp "$base/checks/native/hue_fixture.py" adapters/mps/lighting.py
 sed -i "s|/home/stoat/.config/presence/hue-env.json|$dir/absent|g" adapters/hue.py
 ! grep -E 'smart_home|/home/stoat/' adapters/{hue,mps/lighting}.py || exit 1
+sed -i "s|/home/stoat/.config/presence|$dir|g" pilot/presence.blood adapters/phone.py
+sed -i 's/network_retry()/prefect.Retry { delays: [0,0,0] }/g' pilot/presence.blood
+sed -n '/^def proposed_action(/,/^$/p' adapters/mps/presence.py >proposed.py
+sed -i '/^def presence_client()/,$d' adapters/mps/presence.py
+cat proposed.py >>adapters/mps/presence.py
+# Keep the validation models but make the production transport unavailable.
+echo 'REAUTHORIZE = "just presence-authorize"' >>adapters/mps/presence.py
+cat "$base/checks/native/phone_fixture.py" >>adapters/mps/presence.py
+! grep -E '/home/stoat/|session.request|return httpx.Client' pilot/presence.blood adapters/{phone,mps/presence}.py || exit 1
 blood build pilot -o fake
 container=$(docker run --pull=never --rm -d -p 127.0.0.1:24970:4200 --memory 512m --cpus 1 "$image")
 curl -fsS --noproxy '*' --retry-all-errors --retry 6 --retry-delay 1 http://127.0.0.1:24970/api/health >/dev/null
@@ -69,3 +79,4 @@ uv run --offline --no-project python "$base/checks/native/pub_atlas.py"
 uv run --offline --no-project python "$base/checks/native/docs.py"
 uv run --offline --no-project --with duckdb==2.0.1 python "$base/checks/native/maintenance.py"
 uv run --offline --no-project python "$base/checks/native/hue.py"
+uv run --offline --no-project python "$base/checks/native/phone.py"

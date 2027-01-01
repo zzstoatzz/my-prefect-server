@@ -38,15 +38,17 @@ fn apply_hue(params: std.json.Value, run: str, start: str, plan: std.json.Value)
     prefect.Finish {}
 }
 
-fn hue_child() -> std.sys.IoChild needs { prefect.Settings,std.sys.Process,std.sys.Fs } fails { prefect.Problem } {
-    open_adapter("hue",["fastmcp==4.2.6","smart-home @ git+https://github.com/PrefectHQ/fastmcp.git@e3fb4af36892e6477399df2597f0dd5abd469799#subdirectory=examples/smart_home"],true)?
+fn home_adapter(name: str, extras: Vec<str> = []) -> std.sys.IoChild needs { prefect.Settings,std.sys.Process,std.sys.Fs } fails { prefect.Problem } {
+    let packages: Vec<str> = ["fastmcp==4.2.6","smart-home @ git+https://github.com/PrefectHQ/fastmcp.git@e3fb4af36892e6477399df2597f0dd5abd469799#subdirectory=examples/smart_home"]
+    for arg in extras { packages.push(arg.clone()) }
+    open_adapter(name,packages,true)?
 }
 
 fn light_plan(params: std.json.Value) -> prefect.Finish
     needs { prefect.Api,prefect.Settings,prefect.Report,std.sys.Process,std.sys.Fs,std.sys.Clock,std.sys.Random } fails { prefect.Problem } {
     let run = prefect.Report.flow_id()
     let start = prefect.field(prefect.Api.get("/flow_runs/$run")?,"expected_start_time")?
-    let child = hue_child()?
+    let child = home_adapter("hue")?
     provide { LocalAdapter(move child) } {
         let plan = Adapter.call("{\"op\":\"validate\",\"start\":${prefect.json(start)},\"params\":${params.encode()}}")?
         prefect.exclusive("home-presence-writer",360,{ _ => try apply_hue(params,run,start,plan) })?

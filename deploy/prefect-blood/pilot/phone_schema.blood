@@ -1,0 +1,4 @@
+namespace pilot
+
+// Generated from adapters/phone.py Parameters and checked in tests.
+fn phone_schema() -> str { r##"{"properties":{"report":{"$ref":"#/definitions/PresenceUpdate","title":"report","position":0},"apply_lighting":{"default":false,"title":"apply_lighting","type":"boolean","position":1}},"required":["report"],"title":"Parameters","type":"object","definitions":{"PresenceUpdate":{"additionalProperties":false,"properties":{"state":{"enum":["home","away"],"title":"State","type":"string"},"observedAt":{"format":"date-time","title":"Observedat","type":"string"}},"required":["state","observedAt"],"title":"PresenceUpdate","type":"object"}}}"## }

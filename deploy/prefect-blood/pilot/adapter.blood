@@ -33,6 +33,7 @@ fn exchange(mut child: std.sys.IoChild, request: str) -> std.json.Value fails { 
             if byte == 10 {
                 let text = reply.to_str() catch { _ => fail prefect.problem("invalid adapter reply") }
                 let result = prefect.parse(text)?
+                if flag(result,"permanent") { fail prefect.Problem { cause:.NonRetryable,message:txt(result,"error") } }
                 if !flag(result,"ok") { fail prefect.problem("adapter failed: ${txt(result,"error")}") }
                 return prefect.member(result,"value")?
             }
