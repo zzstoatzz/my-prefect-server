@@ -12,6 +12,7 @@ fn deployment(policy: std.json.Value, current: std.json.Value, version: str) -> 
         return prefect.deployment(policy, current, version, "heavypad-pool", form)?
     }
     match name {
+        "stream-admission" => { let _ = prefect.bind(admission_form(),params)? }
         "diagnostics" => { let _ = prefect.bind(diagnostics_form(), params)? }
         "backup-freshness" => { let _ = prefect.bind(backup_form(), params)? }
         "mcp-fleet-health" => { let _ = prefect.bind(mcp_form(), params)? }
@@ -20,6 +21,7 @@ fn deployment(policy: std.json.Value, current: std.json.Value, version: str) -> 
         _ => { let _ = prefect.bind(fleet_form(), params)? }
     }
     let owner = match name {
+        "stream-admission" => "heavypad-build-pool",
         "transform" => "heavypad-background-pool",
         "mcp-atlas" | "watch-tangled-pulls" | "canary" | "status-page-bluesky" | "spindle-ci-watch" | "archive-key-watch" | "relay-health" | "watch-stream" => "heavypad-pool",
         _ => "blood-home",

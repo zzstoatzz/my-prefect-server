@@ -123,7 +123,13 @@ def validate_deployments(config: dict, *, root: Path, release_pin: str | None = 
                 errors.append("transform: expected the classify-emails completion trigger")
         elif "triggers" in dep:
             errors.append(f"{name}: unreviewed native trigger")
-        if name in {"phi-pull-review", "canary", "transform"}:
+        if name == "stream-admission" and (
+            dep.get("parameters") != {"only": ["unit-debug"], "build_image": False}
+            or dep.get("concurrency_limit") != 1
+            or dep.get("concurrency_options") != {"collision_strategy": "ENQUEUE"}
+        ):
+            errors.append("stream-admission: expected a serialized debug gate without an image")
+        if name in {"phi-pull-review", "canary", "transform", "stream-admission"}:
             if schedules != []:
                 errors.append(f"{name}: trigger-only deployment must have no schedules")
         elif (

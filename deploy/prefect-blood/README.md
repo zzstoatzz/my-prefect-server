@@ -8,6 +8,10 @@ The [default process pool](PROCESS.md) runs watch-stream, relay-health and archi
 
 [Transform](pilot/transform.blood) runs on the background worker when `classify-emails` completes. Blood passes the Prefect run ID to Dagster’s existing Python bridge so a retry can reattach. Registration checks the original automation before and after updating the deployment. Install [the background routes](ops/background-native.conf) alongside `special-worker.conf` only on `prefect-heavypad-worker@background.service`. Keep the old process route until registration verifies the native entrypoint.
 
+[Stream admission](pilot/admission.blood) stays manual on the build worker. Its deployment selects `unit-debug` with image building off. The full gate delegates to the checkout’s own `scripts/admit run`, which owns suite results and receipts. Keep [build-native.conf](ops/build-native.conf) on the build instance only. Before a real run, check that the dedicated checkout is clean apart from receipts. A symlink named `.zig-cache` can count as untracked even when the repository ignores the directory.
+
+To test without running admission, build the worker below and run `bash checks/native/admission.sh` on Linux with bubblewrap, a cached Zig server image and free ports 24970 and 7777. It uses fake tools and a temporary home. It checks suite selection, success, failure, timeout, cancellation and refusal to touch an unrelated listener.
+
 ## check a build
 
 On HeavyPad, use Blood 0.0.19 with Clang and LLD. The package manifest pins a Knotless commit and the lockfile verifies its contents.

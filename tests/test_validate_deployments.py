@@ -321,3 +321,23 @@ def test_transform_requires_one_unchanged_automation(config):
             check_triggers([policy], bad)
     policy["triggers"] = []
     assert any("classify-emails" in error for error in check(config)[0])
+
+
+def test_stream_admission_stays_manual_serial_and_no_build(config):
+    from scripts.process_routes import SPECIAL, native_routes
+
+    policy = next(d for d in config["blood_deployments"] if d["name"] == "stream-admission")
+    key = SPECIAL["build"]["stream-admission"]
+    assert native_routes("build")[key] == "stream-admission"
+    assert policy["schedules"] == []
+    for field, changed in [
+        ("parameters", {"only": ["unit-debug"], "build_image": True}),
+        ("parameters", {"only": [], "build_image": False}),
+        ("concurrency_limit", 2),
+        ("concurrency_options", {"collision_strategy": "CANCEL_NEW"}),
+        ("schedules", [{"active": True, "schedule": {"cron": "0 * * * *"}}]),
+    ]:
+        original = policy[field]
+        policy[field] = changed
+        assert any("stream-admission" in e for e in check(config)[0])
+        policy[field] = original

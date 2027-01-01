@@ -11,6 +11,22 @@ pull:
 # The Blood CLI supplies entrypoints and OpenAPI schemas from its typed flows.
 # Only the Python list below is consumed by prefect deploy --all.
 blood_deployments:
+  - name: stream-admission
+    tags: [gardener, heavypad]
+    description: |-
+      Gate a stream commit on heavypad.
+
+      sha:         commit to gate (default: origin/main).
+      only:        run just these suites — everything else is recorded "skipped",
+                   so the receipt cannot masquerade as a full run.
+      skip:        suites to skip, if you would rather subtract than select.
+      build_image: False runs the suites and builds nothing, so no receipt is
+                   written. Use it to exercise this path cheaply; a receipt with
+                   no image is exactly the thing admission exists to prevent.
+    parameters: {only: [unit-debug], build_image: false}
+    concurrency_limit: 1
+    concurrency_options: {collision_strategy: ENQUEUE}
+    schedules: []
   - name: transform
     tags: [pipeline, heavypad]
     description: "None"
@@ -674,31 +690,6 @@ deployments:
           ANALYTICS_DB_PATH: /home/stoat/prefect-analytics/analytics.duckdb
           PREFECT_LOCAL_STORAGE_PATH: /home/stoat/prefect-analytics/storage
           PREFECT_UI_URL: https://prefect-server.waow.tech
-  - name: stream-admission
-    tags:
-    - gardener
-    - heavypad
-    entrypoint: flows/stream_admission.py:stream_admission
-    parameters:
-      only:
-      - unit-debug
-      build_image: false
-    concurrency_limit:
-      limit: 1
-      collision_strategy: ENQUEUE
-    work_pool:
-      name: heavypad-build-pool
-      job_variables:
-        command: env PREFECT_LOCAL_STORAGE_PATH=/home/stoat/prefect-analytics/storage PREFECT_PLUGINS_ENABLED=true PREFECT_PLUGINS_ALLOW=mps-secrets uv run --no-project
-          --with prefect==3.9.3 --with 'my-prefect-server @ git+https://github.com/zzstoatzz/my-prefect-server.git{{
-          $MPS_PIN }}' prefect flow-run execute
-        env:
-          MPS_PIN: '{{ $MPS_PIN }}'
-          ANALYTICS_DB_PATH: /home/stoat/prefect-analytics/analytics.duckdb
-          LLM_SPEND_LOG_PATH: /home/stoat/prefect-analytics/llm-spend.jsonl
-          PREFECT_LOCAL_STORAGE_PATH: /home/stoat/prefect-analytics/storage
-          PREFECT_UI_URL: https://prefect-server.waow.tech
-
   # Atlas consumes the verified snapshot retained by pub-search-snapshot on HeavyPad.
   - name: pub-search-atlas
     paused: true

@@ -1,0 +1,331 @@
+namespace pilot
+
+@derive(std.Json)
+struct Admission {
+    sha: Option<str> = .None
+    only: Option<Vec<str>> = .None
+    skip: Option<Vec<str>> = .None
+    build_image: bool = true
+    timeout_s: u64 = 14400
+}
+
+fn admission_form() -> prefect.Form<Admission> {
+    prefect.Form { defaults: Admission {}, fields: [
+        prefect.Field { name: "sha", kind: .NullableText },
+        prefect.Field { name: "only", kind: .NullableStrings },
+        prefect.Field { name: "skip", kind: .NullableStrings },
+        prefect.Field { name: "timeout_s", kind: .Integer(18446744073) },
+    ] }
+}
+
+fn admission_suites() -> Vec<str> {
+    [
+        "lifecycle-oracle",
+        "powerloss-oracle",
+        "unit-debug",
+        "unit-releasesafe",
+        "differential-oracle",
+        "listener-contract",
+        "shutdown-contract",
+        "logging-contract",
+        "environment-contract",
+        "dashboard-test",
+        "process-metrics-contract",
+        "http-metrics-contract",
+        "archive-contract",
+        "plan-config-contract",
+        "cursor-lookback-contract",
+        "compaction-config-contract",
+        "retry-config-contract",
+        "subscribe-config-contract",
+        "subscribe-read-batch-contract",
+        "status-contract",
+        "seam-handoff-contract",
+    ]
+}
+
+// A restricted gate still records the other suites as skipped in its receipt.
+fn admission_skips(options: Admission) -> Vec<str> fails { prefect.Problem } {
+    let suites = admission_suites()
+    let skipped = Set.new<str>()
+    let selected = Set.new<str>()
+    for item in options.skip.clone() ?? [] { let _ = skipped.insert(item.clone()) }
+    for item in options.only.clone() ?? [] {
+        if !suites.contains(item) { fail prefect.problem("unknown suite: $item") }
+        let _ = selected.insert(item.clone())
+    }
+    if !selected.is_empty() {
+        for suite in suites {
+            if !selected.contains(suite) { let _ = skipped.insert(suite.clone()) }
+        }
+    }
+    let result: Vec<str> = []
+    for suite in skipped.items_view() { result.push(suite.clone()) }
+    result.sort()
+    result
+}
+
+test "stream form defaults are a full gate while the deployment selects debug without an image" {
+    let form = admission_form()
+    let full = prefect.bind(form,prefect.parse("{}")?)?
+    assert full.build_image && full.sha is .None && full.timeout_s == 14400
+    assert admission_skips(full)?.is_empty()
+    let cheap = prefect.bind(form,prefect.parse(r#"{"only":["unit-debug"],"build_image":false}"#)?)?
+    let names = admission_skips(cheap)?
+    assert !cheap.build_image && names.len() == 20 && !names.contains("unit-debug")
+    let both = prefect.bind(form,prefect.parse(r#"{"only":["unit-debug"],"skip":["unit-debug","unit-debug"]}"#)?)?
+    assert admission_skips(both)?.len() == 21
+    let bad = prefect.bind(form,prefect.parse(r#"{"only":["unknown"]}"#)?)?
+    assert (try admission_skips(bad)) is .Err
+}
+
+struct Gate {
+    tree: str
+    upstream: str
+    env: std.sys.EnvMap
+}
+
+fn gate_host(base: std.sys.EnvMap) -> Gate fails { prefect.Problem } {
+    let path = base.get("STREAM_GATE_PATH") ?? "/home/stoat/.local/bin:/nix/var/nix/profiles/default/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    let old = base.get("PATH") ?? ""
+    let docker = base.get("DOCKER_HOST") ?? base.get("STREAM_GATE_DOCKER_HOST") ?? "unix:///var/run/docker.sock"
+    let env = base.clone()
+    for key in ["PREFECT_API_AUTH_STRING","PREFECT_API_KEY","STREAM_ADMIT_SKIP","STREAM_ADMIT_NO_BUILD"] {
+        env = (move env).unset(key)
+    }
+    for (key,value) in [("PATH","$path:$old"),("DOCKER_HOST",docker)] {
+        env = (move env).set(key,value) catch { _ => fail prefect.problem("invalid gate environment") }
+    }
+    Gate {
+        tree: base.get("STREAM_GATE_DIR") ?? "/home/stoat/stream-gate",
+        upstream: base.get("STREAM_UPSTREAM_REPO") ?? "/home/stoat/jetstream",
+        env,
+    }
+}
+
+// timeout supervises the entire command group. Parent death also terminates it
+// when the worker cancels a flow while a long build is running.
+fn Gate.command(g: Gate, cwd: str, args: Vec<str>, seconds: u64, extra: Vec<(str,str)>) -> std.sys.Command fails { prefect.Problem } {
+    let cmd = std.sys.command("/usr/bin/setpriv")
+    for arg in ["--pdeathsig","TERM","/usr/bin/timeout","-k","10","$seconds"] { std.sys.arg(mut cmd,arg) }
+    for arg in args { std.sys.arg(mut cmd,arg) }
+    std.sys.in_dir(mut cmd,cwd)
+    let env = g.env.clone()
+    for (key,value) in extra {
+        env = (move env).set(key,value) catch { _ => fail prefect.problem("invalid gate setting") }
+    }
+    let entries: Vec<str> = []
+    for pair in env.entries_bytes() {
+        let key = pair.key.to_str() ?? fail prefect.problem("invalid environment key")
+        let value = pair.value.to_str() ?? fail prefect.problem("invalid environment value")
+        entries.push("$key=$value")
+    }
+    cmd.env = .Some(entries)
+    cmd
+}
+
+fn Gate.run(g: Gate, cwd: str, args: Vec<str>, seconds: u64 = 3600, extra: Vec<(str,str)> = []) -> str needs { std.sys.Process } fails { prefect.Problem } {
+    let cmd = g.command(cwd,args,seconds,extra)?
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stderr = .MergeStdout
+    let child = std.sys.spawn_io(cmd,opts) catch { _ => fail prefect.problem("cannot start ${args[0]}") }
+    child.close_stdin()
+    let out = child.close() catch { _ => fail prefect.problem("cannot collect ${args[0]}") }
+    if out.status is .Code { code } && code == 0 { return out.stdout.trim() }
+    fail prefect.problem("${args[0]} failed: ${shorten(out.stdout,2000)}")
+}
+
+fn Gate.checkout(g: Gate, sha: Option<str>) -> str needs { std.sys.Process, std.sys.Fs } fails { prefect.Problem } {
+    let target = sha.clone() ?? ""
+    if target.is_empty() { target = "origin/main" }
+    if target.starts_with("-") { fail prefect.problem("invalid stream revision") }
+    if !(std.sys.Fs.exists("${g.tree}/.git") ?? false) {
+        let _ = g.run("/",["git","clone","https://knot1.tangled.sh/did:plc:mkqt76xvfgxuemlwlx6ruc3w/stream",g.tree.clone()])?
+    }
+    let _ = g.run(g.tree,["git","fetch","--tags","--prune","origin"])?
+    let _ = g.run(g.tree,["git","checkout","--force",target,"--"])?
+    let _ = g.run(g.tree,["git","reset","--hard"])?
+    let _ = g.run(g.tree,["git","clean","-fdx","-e","receipts","-e",".zig-cache"])?
+    g.run(g.tree,["git","rev-parse","--short","HEAD"])?
+}
+
+fn upstream_pin(doc: str) -> str fails { prefect.Problem } {
+    let pin = fragment(doc,"**Upstream pin: `","`**")
+    if pin.len() != 40 { fail prefect.problem("missing upstream pin") }
+    for c in pin.chars() {
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { fail prefect.problem("invalid upstream pin") }
+    }
+    pin
+}
+
+fn Gate.prepare(g: Gate) -> str needs { std.sys.Process, std.sys.Fs } fails { prefect.Problem } {
+    let pin = upstream_pin(std.sys.Fs.read_text("${g.tree}/docs/upstream-harness.md") ?? "")?
+    if !(std.sys.Fs.exists("${g.upstream}/.git") ?? false) {
+        let _ = g.run("/",["git","clone","https://github.com/bluesky-social/jetstream",g.upstream.clone()])?
+    }
+    // An offline fetch is acceptable only when the exact pin is already available.
+    let _ = try g.run(g.upstream,["git","fetch","--tags","origin"])
+    let _ = g.run(g.upstream,["git","checkout","--force",pin.clone(),"--"])?
+    let proxy = g.env.get("STREAM_GATE_GOPROXY") ?? "https://proxy.golang.org,direct"
+    let _ = g.run(g.upstream,["go","mod","download","all"],1800,[("GOPROXY",proxy)])?
+    pin
+}
+
+fn Gate.warm(g: Gate) -> str needs { std.sys.Process } fails { prefect.Problem } {
+    g.run(g.tree,["uv","run","--no-project","--with","zstandard","--with","websockets","python","-c","import zstandard, websockets"],900)?
+}
+
+fn Gate.image(g: Gate) -> str needs { std.sys.Process } fails { prefect.Problem } {
+    let id = g.run(g.tree,["docker","images","-q","stream-powerloss-oracle:ubuntu24.04"],60) ?? ""
+    if id.is_empty() { return g.run(g.tree,["just","powerloss-image"],1800)? }
+    id
+}
+
+test "read the upstream pin from the current stream checkout" {
+    assert upstream_pin("**Upstream pin: `1234567890123456789012345678901234567890`**")? == "1234567890123456789012345678901234567890"
+    assert (try upstream_pin("**Upstream pin: `123456789012345678901234567890123456789g`**")) is .Err
+}
+
+fn Gate.listener(g: Gate) -> Option<u64> needs { std.sys.Process } fails { prefect.Problem } {
+    let row = g.run("/",["ss","-Htlpn","sport = :7777"],10)?
+    if row.is_empty() { return .None }
+    let pid = std.num.parse_u64(fragment(row,"pid=",",")) ?? fail prefect.problem("unidentified listener on 7777")
+    if pid <= 1 { fail prefect.problem("invalid listener pid") }
+    .Some(pid)
+}
+
+fn Gate.group(g: Gate, pid: u64) -> u64 needs { std.sys.Process } fails { prefect.Problem } {
+    let group = std.num.parse_u64(g.run("/",["ps","-o","pgid=","-p","$pid"],10)?) ?? fail prefect.problem("missing simulator group")
+    if group <= 1 { fail prefect.problem("invalid simulator group") }
+    group
+}
+
+fn Gate.live(g: Gate, group: u64) -> bool needs { std.sys.Process } fails { prefect.Problem } {
+    let rows = g.run("/",["ps","-e","-o","pgid=,stat="],10)?
+    for line in rows.lines() {
+        let fields = line.split_whitespace()
+        if fields.len()==2 && fields[0]=="$group" && !fields[1].starts_with("Z") { return true }
+    }
+    false
+}
+
+fn Gate.stop(g: Gate, group: u64) -> bool needs { std.sys.Process, std.sys.Clock } fails { prefect.Problem } {
+    if group <= 1 || group == g.group(std.sys.Process.pid().to_u64())? { fail prefect.problem("unsafe simulator group") }
+    for signal in ["TERM","KILL"] {
+        let _ = try g.run("/",["/usr/bin/kill","-$signal","--","-$group"],10)
+        let attempts: u64 = if signal == "TERM" { 100 } else { 20 }
+        for _ in 0..attempts {
+            if !g.live(group)? { return signal == "KILL" }
+            std.sys.Clock.sleep(std.time.millis(100))
+        }
+    }
+    fail prefect.problem("simulator process group $group survived termination")
+}
+
+fn Gate.reusable(g: Gate,pid: u64) -> bool needs { std.sys.Process } fails { prefect.Problem } {
+    let age = std.num.parse_u64(g.run("/",["ps","-o","etimes=","-p","$pid"],10)?) ?? fail prefect.problem("simulator age unavailable")
+    if age > 43200 { return false }
+    let url = "http://127.0.0.1:7777"
+    if (try g.run("/",["curl","-s","--max-time","3","-o","/dev/null",url.clone()],10)) is .Err { return false }
+    let repos = g.run("/",["curl","-s","--max-time","3","$url/xrpc/com.atproto.sync.listRepos?limit=1"],10) ?? ""
+    let did = fragment(repos,"did:","\"")
+    if did.is_empty() { return true }
+    (try g.run("/",["curl","-s","--max-time","5","-o","/dev/null","-G","--data-urlencode","did=did:$did","$url/xrpc/com.atproto.sync.getRepo"],10)) is .Ok
+}
+
+
+fn Gate.simulator(g: Gate) -> u64 needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { prefect.Problem } {
+    if g.listener()? is .Some(pid) {
+        let group = g.group(pid)?
+        let cwd = g.run("/",["readlink","/proc/$pid/cwd"],10)?
+        let name = std.sys.Fs.read_text("/proc/$pid/comm") ?? ""
+        let leader = g.run("/",["ps","-o","args=","-p","$group"],10)?
+        if cwd != g.upstream || name.trim() != "simulator" || !leader.contains("go run ./cmd/simulator serve --reset") {
+            fail prefect.problem("port 7777 is owned by an unrelated process")
+        }
+        if g.reusable(pid)? { return group }
+        let _ = g.stop(group)?
+    }
+    let cmd = g.command(g.upstream,["go","run","./cmd/simulator","serve","--reset","--accounts=100","--commits-per-sec=20"],0,[])?
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stdout = .Inherit
+    opts.stderr = .Inherit
+    let child = std.sys.spawn_io(cmd,opts) catch { _ => fail prefect.problem("cannot start simulator") }
+    child.close_stdin()
+    let group = child.pid().to_u64()
+    for _ in 0..300 {
+        if (try child.try_wait()) is .Ok(.Some(_)) { break }
+        if (try g.listener()) is .Ok(.Some(pid)) && (g.group(pid) ?? 0) == group {
+            if (try g.run("/",["curl","-s","--max-time","2","-o","/dev/null","http://127.0.0.1:7777/"],10)) is .Ok {
+                return handoff(move child)?
+            }
+        }
+        std.sys.Clock.sleep(std.time.seconds(2))
+    }
+    child.abort()
+    fail prefect.problem("simulator exited or did not become ready on port 7777")
+}
+
+@derive(std.Json)
+struct GateResult {
+    sha: str
+    ok: bool
+    elapsed_s: u64
+    skipped: Vec<str>
+    receipt_written: bool
+    suites: std.json.Value
+    image: std.json.Value
+}
+
+fn Gate.admit(g: Gate, options: Admission, sha: str) -> GateResult
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, prefect.Report } fails { prefect.Problem } {
+    let _ = prefect.step("ensure_powerloss_image",{ => try g.image() })?
+    let skips = admission_skips(options)?
+    let env: Vec<(str,str)> = [("STREAM_UPSTREAM_REPO",g.upstream.clone())]
+    if !skips.is_empty() { env.push(("STREAM_ADMIT_SKIP",std.text.join(skips,","))) }
+    if !options.build_image { env.push(("STREAM_ADMIT_NO_BUILD","1")) }
+    prefect.log(.None,20,"running the gate on $sha (${skips.len()} skipped, build_image=${options.build_image})")?
+    let started = std.sys.Clock.now()
+    let cmd = g.command(g.tree,["./scripts/admit","run"],options.timeout_s,env)?
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stderr = .MergeStdout
+    let child = std.sys.spawn_io(cmd,opts) catch { _ => fail prefect.problem("cannot start gate") }
+    child.close_stdin()
+    let result = child.close() catch { _ => fail prefect.problem("cannot read gate output") }
+    let elapsed = (std.sys.Clock.now()-started+500_000_000)/1_000_000_000
+    for line in result.stdout.lines() { prefect.log(.None,20,line)? }
+    let ok = result.status is .Code { code } && code == 0
+    let state = if ok { "PASS" } else { "FAIL" }
+    prefect.log(.None,20,"gate finished in ${elapsed}s: $state")?
+    if !ok { fail prefect.problem("admission failed after ${elapsed}s (see logs above)") }
+    let path = "${g.tree}/receipts/$sha.json"
+    let written = options.build_image && (std.sys.Fs.exists(path) ?? false)
+    if options.build_image && !written { fail prefect.problem("missing admission receipt for $sha") }
+    let receipt = if written { prefect.parse(std.sys.Fs.read_text(path) ?? "")? } else { prefect.parse("{}")? }
+    GateResult { sha:sha.clone(),ok,elapsed_s:elapsed,skipped:skips,receipt_written:written,
+        suites:receipt.get("suites") ?? .Null, image:receipt.get("image") ?? .Null }
+}
+
+fn stream_admission(options: Admission) -> GateResult
+    needs { prefect.Settings, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, prefect.Report } fails { prefect.Problem } {
+    let g = gate_host(prefect.Settings.snapshot())?
+    let sha = prefect.step("checkout",{ => try g.checkout(options.sha) })?.value
+    let _ = prefect.step("ensure_upstream",{ => try g.prepare() })?
+    let _ = prefect.step("ensure_uv_cache",{ => try g.warm() })?
+    let group = prefect.step("ensure_simulator",{ => try g.simulator() })?.value
+    let result = try g.admit(options,sha)
+    let cleanup = try prefect.step("stop_simulator",{ => try g.stop(group) })
+    let _ = cleanup?
+    result?
+}
+
+fn handoff(move child: std.sys.IoChild) -> u64 needs { std.sys.Process } fails { prefect.Problem } {
+    match child.detach() {
+        .Ok(pid) => pid.to_u64(),
+        .Err(e) => {
+            let std.sys.IoDetachError { child: handle, error: _ } = move e
+            handle.abort()
+            fail prefect.problem("cannot transfer simulator ownership")
+        }
+    }
+}
