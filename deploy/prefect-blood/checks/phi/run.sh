@@ -19,3 +19,4 @@ container=$(docker run --pull=never --rm -d -p 127.0.0.1:24970:4200 --memory 512
 curl -fsS --noproxy '*' --retry-all-errors --retry 6 --retry-delay 1 http://127.0.0.1:24970/api/health >/dev/null
 export NO_PROXY=127.0.0.1,localhost
 uv run --offline --no-project python "$base/checks/phi/verify.py"
+uv run --offline --no-project python "$base/checks/phi/home.py"

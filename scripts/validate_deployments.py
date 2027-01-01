@@ -107,7 +107,7 @@ def validate_deployments(config: dict, *, root: Path, release_pin: str | None = 
         }:
             errors.append(f"{name}: unexpected Blood policy field")
         schedules = dep.get("schedules")
-        if name == "phi-pull-review":
+        if name in {"phi-pull-review", "canary"}:
             if schedules != []:
                 errors.append(f"{name}: trigger-only deployment must have no schedules")
         elif (

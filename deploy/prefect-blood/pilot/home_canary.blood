@@ -1,0 +1,42 @@
+namespace pilot
+
+@derive(std.Json)
+struct HostReading { host: str, at: str }
+
+fn read_host(hostname: Option<str>) -> HostReading needs { std.sys.Clock } fails { prefect.Problem } {
+    let host = hostname.clone() ?? fail prefect.problem("cannot read hostname")
+    HostReading { host, at: prefect.now() }
+}
+
+// Prefect's table data is itself a JSON string. The flow owns the artifact.
+@derive(std.Json)
+struct HomeTable {
+    key: str = "prefect-home-canary"
+    r#type: str = "table"
+    flow_run_id: str
+    data: str
+}
+
+fn home_table(id: str, sample: HostReading) -> HomeTable {
+    HomeTable { flow_run_id: id.clone(), data: "[${prefect.json(sample)}]" }
+}
+
+fn home_canary(host: HostInputs) -> prefect.Finish
+    needs { std.sys.Clock, std.sys.Random, prefect.Api, prefect.Report } fails { prefect.Problem } {
+    let sample = prefect.step("sample_host", { => try read_host(host.hostname.clone()) })?.value
+    let message = "Pilot canary ran on ${sample.host}"
+    let table = home_table(prefect.Report.flow_id(), sample)
+    let _ = prefect.Api.post("/artifacts/", prefect.json(table))?
+    prefect.log(.None, 20, message)?
+    prefect.Finish {}
+}
+
+test "home canary table is flow scoped with one serialized host reading" {
+    let sample = HostReading { host: "test-host", at: "2026-12-19T22:51:02.453133+00:00" }
+    let body = prefect.parse(prefect.json(home_table("run", sample)))?
+    assert prefect.field(body, "type")? == "table"
+    assert prefect.field(body, "key")? == "prefect-home-canary"
+    assert prefect.field(body, "flow_run_id")? == "run"
+    assert body.get_view("task_run_id") is .None
+    assert prefect.field(body, "data")? == r#"[{"host":"test-host","at":"2026-12-19T22:51:02.453133+00:00"}]"#
+}

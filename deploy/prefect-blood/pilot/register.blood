@@ -20,7 +20,7 @@ fn deployment(policy: std.json.Value, current: std.json.Value, version: str) -> 
         _ => { let _ = prefect.bind(fleet_form(), params)? }
     }
     let owner = match name {
-        "status-page-bluesky" | "spindle-ci-watch" | "archive-key-watch" | "relay-health" | "watch-stream" => "heavypad-pool",
+        "canary" | "status-page-bluesky" | "spindle-ci-watch" | "archive-key-watch" | "relay-health" | "watch-stream" => "heavypad-pool",
         _ => "blood-home",
     }
     prefect.deployment(policy, current, version, owner, form)?
@@ -30,7 +30,7 @@ fn register(raw: str, version: str, apply: bool) needs { prefect.Api, std.sys.St
     let policy = prefect.parse(raw)?
     let name = prefect.field(policy, "name")?
     let _ = form_schema(name)?
-    let current = if phi_deployment(name) { prefect.lookup("phi-trigger", name)? } else if name=="status-page-bluesky" { prefect.lookup("status-page",name)? } else { prefect.existing(name)? }
+    let current = if phi_deployment(name) { prefect.lookup("phi-trigger", name)? } else if name=="canary" { prefect.lookup("prefect-home-canary",name)? } else if name=="status-page-bluesky" { prefect.lookup("status-page",name)? } else { prefect.existing(name)? }
     let body = deployment(policy, current, version)?
     if !apply { return prefect.output(body)? }
     let id = prefect.register(current, body)?

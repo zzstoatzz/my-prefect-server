@@ -57,7 +57,13 @@ fn workflow(name: str, params: std.json.Value, host: HostInputs) -> prefect.Fini
         "archive-key-watch" => publish_changes(name,archive_watch(archive_keys(params)?)?)?,
         "relay-health" => { let _ = prefect.bind(fleet_form(), params)?; publish_changes(name,relay_watch()?)? }
         "watch-stream" => { let _ = prefect.bind(fleet_form(), params)?; stream_watch(false)? }
-        "canary" => diagnostics(host, Diagnostics {}, true)?,
+        "canary" => if host.home_pool {
+            let _ = prefect.bind(fleet_form(), params)?
+            let result = with_timeout(std.time.seconds(120)) { try home_canary(host) } catch { _ =>
+                fail prefect.Problem { cause: .TimedOut, message: "Flow run exceeded timeout of 120 seconds" }
+            }
+            result?
+        } else { diagnostics(host, Diagnostics {}, true)? },
         "backup-freshness" => backup_freshness(host.home, prefect.bind(backup_form(), params)?)?,
         _ => fail prefect.problem("unknown workflow"),
     }
@@ -69,7 +75,7 @@ fn form_schema(name: str) -> str fails { prefect.Problem } {
         "archive-key-watch" => prefect.schema(archive_form())?,
         "mcp-fleet-health" => prefect.schema(mcp_form())?,
         "status-page-bluesky" => prefect.schema(status_form())?,
-        "spindle-ci-watch" | "ecosystem-watch" | "watch-stream" | "relay-health" | "fleet-health" => prefect.schema(fleet_form())?,
+        "canary" | "spindle-ci-watch" | "ecosystem-watch" | "watch-stream" | "relay-health" | "fleet-health" => prefect.schema(fleet_form())?,
         "diagnostics" => prefect.schema(diagnostics_form())?,
         "backup-freshness" => prefect.schema(backup_form())?,
         _ => fail prefect.problem("unknown workflow"),

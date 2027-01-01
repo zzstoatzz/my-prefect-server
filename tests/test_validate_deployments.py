@@ -223,7 +223,7 @@ def test_blood_is_the_only_owner_of_home_monitors(config):
 
 
 def test_blood_rejects_a_second_schedule_or_python_entrypoint(config):
-    dep = config["blood_deployments"][0]
+    dep = next(d for d in config["blood_deployments"] if d["name"] == "diagnostics")
     dep["schedules"] *= 2
     dep["entrypoint"] = "flows/diagnostics.py:diagnostics"
     errors, _ = check(config)
@@ -270,3 +270,10 @@ def test_phi_slots_preserve_trigger_and_schedule_policies(config):
         )
     policies["phi-pull-review"]["schedules"] = policies["phi-curation"]["schedules"]
     assert any("trigger-only" in error for error in check(config)[0])
+
+
+def test_home_canary_stays_manual(config):
+    policies = {d["name"]: d for d in config["blood_deployments"]}
+    assert policies["canary"]["schedules"] == []
+    policies["canary"]["schedules"] = policies["phi-curation"]["schedules"]
+    assert any("canary: trigger-only" in error for error in check(config)[0])

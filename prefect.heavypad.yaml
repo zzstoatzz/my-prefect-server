@@ -11,6 +11,11 @@ pull:
 # The Blood CLI supplies entrypoints and OpenAPI schemas from its typed flows.
 # Only the Python list below is consumed by prefect deploy --all.
 blood_deployments:
+  - name: canary
+    tags: [heavypad]
+    description: "None"
+    parameters: {}
+    schedules: []
   - name: phi-curation
     tags: [phi, heavypad]
     description: "Trigger phi's named pass `slot` via the bot's control API."
@@ -367,20 +372,6 @@ deployments:
       - cron: '7 * * * *'
         timezone: UTC
         active: true
-
-  - name: canary
-    entrypoint: flows/prefect_home_canary.py:prefect_home_canary
-    tags: [heavypad]
-    work_pool: &heavypad
-      name: heavypad-pool
-      job_variables:
-        command: >-
-          uv run --with 'my-prefect-server @ git+https://github.com/zzstoatzz/my-prefect-server.git{{ $MPS_PIN }}'
-          --with prefect==3.9.3 prefect flow-run execute
-        env:
-          MPS_PIN: "{{ $MPS_PIN }}"
-          PREFECT_LOCAL_STORAGE_PATH: /home/stoat/.local/share/prefect-home/results
-    schedules: []
 
   - name: energy-report
     entrypoint: flows/energy_report.py:energy_report
