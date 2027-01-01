@@ -1,0 +1,55 @@
+namespace pilot
+
+fn generate_brief(key:str,task:str) -> prefect.Completion<bool>
+    needs { Adapter,prefect.Report,std.sys.Clock,std.sys.Random } fails { prefect.Problem } {
+    let row=Adapter.call("{\"key\":${prefect.json(key)}}")?
+    let policy=prefect.Retry { delays:[2,5] }
+    while row.as_str()==.Some("request") {
+        let ack=policy.step("Model Request: claude-haiku-5-5",{ => try Adapter.call("\"attempt\"") })?
+        if ack.value.as_str()!=.Some("received") { fail prefect.problem("model request not acknowledged") }
+        row=Adapter.call("\"resume\"")?
+    }
+    for event in items(val(row,"usage"))? {
+        prefect.log(.Some(task.clone()),20,"llm_usage ${event.encode()}")?
+    }
+    let cached=flag(row,"cached")
+    prefect.Completion { cached,metadata:.Some(prefect.member(row,"metadata")?),value:cached }
+}
+
+fn write_brief() -> str needs { Adapter,std.sys.Fs } fails { prefect.Problem } {
+    let rendered=Adapter.call("\"render\"")?
+    let doc=prefect.field(rendered,"document")?
+    let markdown=prefect.field(rendered,"markdown")?
+    std.sys.Fs.write_atomic("/home/stoat/prefect-analytics/briefing.json",std.bytes.of_str(doc)) catch { _ =>
+        fail prefect.problem("cannot publish dashboard briefing")
+    }
+    markdown
+}
+
+fn curate() -> prefect.Finish
+    needs { Adapter,prefect.Report,prefect.Api,std.sys.Clock,std.sys.Random,std.sys.Fs } fails { prefect.Problem } {
+    let key=block_token("anthropic-api-key")?
+    let run=prefect.Report.flow_id()
+    let loaded=prefect.Retry {}.join(prefect.Sources {name:"",parents:[]}.literal("db_path"),"load_items",{ =>
+        try Adapter.call("{\"run\":\"$run\"}")
+    })?
+    prefect.log(.None,20,"loaded ${loaded.value.encode()} items for curation")?
+    let generated=prefect.Retry {}.persisted(loaded.input("items_text"),"generate_briefing",["api_key"],{ id =>
+        try generate_brief(key,id)
+    })?
+    let output=prefect.Retry {}.join(generated.input("briefing").literal("path"),"write_briefing",{ => try write_brief() })?
+    let _=prefect.Retry {}.join(generated.input("briefing"),"publish_briefing_artifact",{ =>
+        try prefect.Api.post("/artifacts/","{\"key\":\"briefing\",\"type\":\"markdown\",\"flow_run_id\":\"$run\",\"description\":\"the generated hub briefing\",\"data\":${prefect.json(output.value)}}")
+    })?
+    prefect.log(.None,20,"wrote dashboard briefing")?
+    prefect.Finish {}
+}
+
+fn brief() -> prefect.Finish
+    needs { prefect.Settings,std.sys.Process,std.sys.Fs,prefect.Api,prefect.Report,std.sys.Clock,std.sys.Random,std.tasks.Tasks } fails { prefect.Problem } {
+    let result=with_timeout(std.time.seconds(900)) { try {
+        let child=open_adapter("curate",["duckdb==2.0.1","genai-prices==0.4.2","pydantic-ai-slim[anthropic]==2.32.2","anthropic==0.125.0"],true)?
+        provide { LocalAdapter(move child) } { curate()? }
+    } } catch { _ => fail prefect.Problem {cause:.TimedOut,message:"Flow run exceeded timeout of 900 seconds"} }
+    result?
+}

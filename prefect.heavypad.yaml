@@ -130,6 +130,13 @@ blood_deployments:
     concurrency_limit: 1
     concurrency_options: {collision_strategy: ENQUEUE}
     schedules: []
+  - name: brief
+    tags: [pipeline, heavypad]
+    description: "None"
+    parameters: {}
+    concurrency_limit: 1
+    concurrency_options: {collision_strategy: CANCEL_NEW}
+    schedules: []
   - name: ingest
     tags: [pipeline, heavypad]
     description: Fetch GitHub, tangled.org, likes and email concurrently, then persist sequentially.
@@ -421,27 +428,6 @@ deployments:
         prefect.resource.name: phi-atlas
         prefect.resource.role: deployment
       enabled: true
-    work_pool:
-      name: heavypad-background-pool
-      job_variables:
-        command: env PREFECT_LOCAL_STORAGE_PATH=/home/stoat/prefect-analytics/storage PREFECT_PLUGINS_ENABLED=true PREFECT_PLUGINS_ALLOW=mps-secrets uv run --no-project
-          --with prefect==3.9.3 --with 'my-prefect-server @ git+https://github.com/zzstoatzz/my-prefect-server.git{{
-          $MPS_PIN }}' prefect flow-run execute
-        env:
-          MPS_PIN: '{{ $MPS_PIN }}'
-          ANALYTICS_DB_PATH: /home/stoat/prefect-analytics/analytics.duckdb
-          LLM_SPEND_LOG_PATH: /home/stoat/prefect-analytics/llm-spend.jsonl
-          PREFECT_LOCAL_STORAGE_PATH: /home/stoat/prefect-analytics/storage
-          PREFECT_UI_URL: https://prefect-server.waow.tech
-    concurrency_limit:
-      limit: 1
-      collision_strategy: CANCEL_NEW
-  - name: brief
-    tags:
-    - pipeline
-    - heavypad
-    entrypoint: flows/brief.py:brief
-    triggers: []
     work_pool:
       name: heavypad-background-pool
       job_variables:

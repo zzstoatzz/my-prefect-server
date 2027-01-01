@@ -8,9 +8,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from mail_store import save_json
 from mps import db, ingest
 from mps.lock import analytics_write_slot
+from result_store import save_json
 
 root = Path("/home/stoat/prefect-analytics")
 database = str(root / "analytics.duckdb")

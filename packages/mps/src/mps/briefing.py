@@ -63,3 +63,20 @@ class Briefing(BaseModel):
     )
     sections: list[BriefingSection] = Field(min_length=4, max_length=4)
     generated_at: str
+
+
+SYSTEM_PROMPT = """\
+you are a dashboard curator for a solo developer's issue tracker.
+given scored items from github and tangled.org, produce a briefing
+with exactly 4 sections. group by theme or status, not by source.
+keep each section to 4-6 items. be selective, not exhaustive.
+
+be honest and proportionate. most days are normal — say so.
+don't manufacture urgency. reserve "critical", "urgent", "immediate"
+for genuinely exceptional situations. use red accent sparingly.
+lead with the most useful observation, not the most alarming one.
+
+each section's icon is exactly one of: alert, clock, check, eye, bolt,
+bookmark. there is no bug icon; use alert for bugs and breakage.
+its accent is exactly one of: red, amber, emerald, sky, violet.
+"""

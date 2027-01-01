@@ -45,7 +45,7 @@ sed -i 's/block_token("turbopuffer-api-key")?/"fixture"/;s/delays:\[5,5\]/delays
 ! grep -Eq 'block_token|git\+https' pilot/docs.blood || exit 1
 cp -R "$base/adapters" .
 mkdir adapters/mps
-cp "$base"/../../packages/mps/src/mps/{analytics,lock,lighting,home_lighting,wind_down,atproto,atproto_oauth,presence,db,email,email_triage,likes,spend,github,tangled,ingest}.py adapters/mps/
+cp "$base"/../../packages/mps/src/mps/{analytics,lock,lighting,home_lighting,wind_down,atproto,atproto_oauth,presence,db,email,email_triage,likes,spend,github,tangled,ingest,briefing}.py adapters/mps/
 sed -i "s|/home/stoat/prefect-analytics/analytics.duckdb|$dir/analytics.duckdb|g" pilot/maintenance.blood
 grep -Fq "$dir/analytics.duckdb" pilot/maintenance.blood
 ! grep -Fq '/home/stoat/' pilot/maintenance.blood || exit 1
@@ -77,6 +77,12 @@ sed -i '/^with ThreadPoolExecutor/,$d' adapters/intake.py
 cat "$base/checks/native/intake_fixture.py.inc" >>adapters/intake.py
 sed -n '/^with ThreadPoolExecutor/,$p' "$base/adapters/intake.py" >>adapters/intake.py
 ! grep -E 'ingest.fetch_' adapters/intake.py || exit 1
+sed -i "s|/home/stoat/prefect-analytics|$dir/curate|g" adapters/curate.py pilot/brief.blood
+sed -i 's/block_token("anthropic-api-key")?/"fixture"/;s/delays:\[2,5\]/delays:[0,0]/' pilot/brief.blood
+sed -i '/^    model = AnthropicModel(/c\    model = fixture_model()' adapters/curate.py
+sed -i '/^    model = fixture_model/i\    from curate_fixture import fixture_model' adapters/curate.py
+cp "$base/checks/native/curate_fixture.py" adapters/
+! grep -E '/home/stoat/|block_token|AnthropicModel\(' adapters/curate.py pilot/brief.blood || exit 1
 blood build pilot -o fake
 container=$(docker run --pull=never --rm -d -p 127.0.0.1:24970:4200 --memory 512m --cpus 1 "$image")
 curl -fsS --noproxy '*' --retry-all-errors --retry 6 --retry-delay 1 http://127.0.0.1:24970/api/health >/dev/null
@@ -99,3 +105,4 @@ uv run --offline --no-project python "$base/checks/native/phone.py"
 uv run --offline --no-project python "$base/checks/native/timeline.py"
 uv run --offline --no-project --with duckdb==2.0.1 python "$base/checks/native/classify.py"
 uv run --offline --no-project --with duckdb==2.0.1 python "$base/checks/native/intake.py"
+uv run --offline --no-project --with duckdb==2.0.1 python "$base/checks/native/curate.py"

@@ -146,6 +146,7 @@ def validate_deployments(config: dict, *, root: Path, release_pin: str | None = 
             errors.append("stream-admission: expected a serialized debug gate without an image")
         if name in {
             "phi-pull-review",
+            "brief",
             "canary",
             "transform",
             "classify-emails",

@@ -1,6 +1,4 @@
-from mps.briefing import SectionAccent, SectionIcon
-
-from flows.brief import SYSTEM_PROMPT
+from mps.briefing import SYSTEM_PROMPT, SectionAccent, SectionIcon
 
 
 def test_prompt_names_every_allowed_icon_and_accent():
@@ -19,7 +17,7 @@ def test_private_brief_is_only_generated_on_request():
     import yaml
 
     manifest = yaml.safe_load(Path("prefect.heavypad.yaml").read_text())
-    (brief,) = [d for d in manifest["deployments"] if d["name"] == "brief"]
+    (brief,) = [d for d in manifest["blood_deployments"] if d["name"] == "brief"]
     assert not brief.get("triggers")
     assert not brief.get("schedules")
     assert not brief.get("schedule")

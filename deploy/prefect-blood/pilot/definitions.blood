@@ -60,6 +60,7 @@ fn workflow(name: str, params: std.json.Value, host: HostInputs) -> prefect.Fini
         "stream-admission" => { let _ = stream_admission(prefect.bind(admission_form(),params)?)?; prefect.Finish {} }
         "bisk-snapshot" => { let _ = prefect.bind(fleet_form(),params)?; bisk_flow()? }
         "analytics-maintenance" => { let _ = prefect.bind(fleet_form(),params)?; maintenance()? }
+        "brief" => { let _ = prefect.bind(fleet_form(),params)?; brief()? }
         "ingest" => ingest(prefect.bind(ingest_form(),params)?)?,
         "classify-emails" => { let _ = prefect.bind(fleet_form(),params)?; classify_emails()? }
         "transform" => { let _ = prefect.bind(fleet_form(),params)?; transform()? }
@@ -108,7 +109,7 @@ fn form_schema(name: str) -> str fails { prefect.Problem } {
         "pub-search-snapshot" => prefect.schema(snapshot_form())?,
         "stream-admission" => prefect.schema(admission_form())?,
         "ingest" => prefect.schema(ingest_form())?,
-        "evergreen-timeline" | "classify-emails" | "analytics-maintenance" | "bisk-snapshot" | "transform" | "mcp-atlas" | "watch-tangled-pulls" | "canary" | "spindle-ci-watch" | "ecosystem-watch" | "watch-stream" | "relay-health" | "fleet-health" => prefect.schema(fleet_form())?,
+        "brief" | "evergreen-timeline" | "classify-emails" | "analytics-maintenance" | "bisk-snapshot" | "transform" | "mcp-atlas" | "watch-tangled-pulls" | "canary" | "spindle-ci-watch" | "ecosystem-watch" | "watch-stream" | "relay-health" | "fleet-health" => prefect.schema(fleet_form())?,
         "diagnostics" => prefect.schema(diagnostics_form())?,
         "backup-freshness" => prefect.schema(backup_form())?,
         _ => fail prefect.problem("unknown workflow"),
