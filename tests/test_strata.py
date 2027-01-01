@@ -3,8 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 import zstandard
-
-from flows.strata import HEADER_LEN, parse_collection_index, parse_header
+from mps.strata import HEADER_LEN, parse_collection_index, parse_header
 
 
 def build_header(
@@ -58,7 +57,7 @@ def test_parse_collection_index_rejects_size_mismatch():
 
 
 def test_every_request_carries_the_flow_user_agent():
-    from flows.strata import USER_AGENT, request
+    from mps.strata import USER_AGENT, request
 
     plain = request("https://strata.zat.dev/api/progress")
     posted = request(
@@ -74,10 +73,10 @@ def test_every_request_carries_the_flow_user_agent():
 
 
 def test_collections_skips_when_segment_is_mid_rewrite(monkeypatch):
-    from flows.strata import Archive, SegmentListing
+    from mps.strata import Archive, SegmentListing
 
     delays = []
-    monkeypatch.setattr("flows.strata.time", SimpleNamespace(sleep=delays.append))
+    monkeypatch.setattr("mps.strata.time", SimpleNamespace(sleep=delays.append))
     seg = SegmentListing(
         idx=732,
         name="seg_00000002dc.jss",
@@ -102,10 +101,10 @@ def test_collections_skips_when_segment_is_mid_rewrite(monkeypatch):
 
 
 def test_collections_matches_fresh_listing_by_name_not_index(monkeypatch):
-    from flows.strata import Archive, SegmentListing
+    from mps.strata import Archive, SegmentListing
 
     delays = []
-    monkeypatch.setattr("flows.strata.time", SimpleNamespace(sleep=delays.append))
+    monkeypatch.setattr("mps.strata.time", SimpleNamespace(sleep=delays.append))
     seg = SegmentListing(
         idx=732,
         name="seg_00000002dc.jss",
@@ -141,7 +140,7 @@ def test_collections_matches_fresh_listing_by_name_not_index(monkeypatch):
 
 
 def test_stale_or_new_picks_missing_and_rewritten_segments():
-    from flows.strata import SegmentListing, stale_or_new
+    from mps.strata import SegmentListing, stale_or_new
 
     def seg(idx, checksum):
         return SegmentListing(idx, f"seg_{idx}", 1, checksum, 1, 1, 1, 2, 1, 2)
@@ -149,3 +148,16 @@ def test_stale_or_new_picks_missing_and_rewritten_segments():
     listing = [seg(0, "aa"), seg(1, "bb"), seg(2, "cc")]
     known = {0: "aa", 1: "old"}
     assert [s.idx for s in stale_or_new(listing, known)] == [1, 2]
+
+
+def test_ignored_range_never_reads_a_segment_body(monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from mps.strata import Archive
+
+    monkeypatch.setattr(
+        "mps.strata.urllib.request.urlopen",
+        lambda *args, **kwargs: nullcontext(SimpleNamespace(status=200)),
+    )
+    assert Archive("fake")._get("/segment", "0-255") == (200, b"")

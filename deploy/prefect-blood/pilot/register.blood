@@ -15,6 +15,7 @@ fn deployment(policy: std.json.Value, current: std.json.Value, version: str) -> 
         "phone-presence" => {
             if params.len() != 1 || !flag(params,"apply_lighting") { fail prefect.problem("unexpected presence defaults") }
         }
+        "strata-hourly" => { let _ = prefect.bind(strata_form(),params)? }
         "email-sweep" => { let _ = prefect.bind(sweep_form(),params)? }
         "ingest" => { let _ = prefect.bind(ingest_form(),params)? }
         "costs" => { let _ = costs_model().resolve(params)? }
@@ -33,7 +34,7 @@ fn deployment(policy: std.json.Value, current: std.json.Value, version: str) -> 
     }
     let owner = match name {
         "pub-search-atlas" | "pub-search-snapshot" | "stream-admission" => "heavypad-build-pool",
-        "email-sweep" | "brief" | "ingest" | "classify-emails" | "analytics-maintenance" | "atproto-docs" | "transform" => "heavypad-background-pool",
+        "strata-hourly" | "email-sweep" | "brief" | "ingest" | "classify-emails" | "analytics-maintenance" | "atproto-docs" | "transform" => "heavypad-background-pool",
         "evergreen-timeline" | "phone-presence" | "home" | "bisk-snapshot" | "costs" | "bufo-traffic" | "energy-report" | "mcp-atlas" | "watch-tangled-pulls" | "canary" | "status-page-bluesky" | "spindle-ci-watch" | "archive-key-watch" | "relay-health" | "watch-stream" => "heavypad-pool",
         _ => "blood-home",
     }
@@ -44,7 +45,7 @@ fn register(raw: str, version: str, apply: bool) needs { prefect.Api, std.sys.St
     let policy = prefect.parse(raw)?
     let name = prefect.field(policy, "name")?
     let _ = form_schema(name)?
-    let current = if phi_deployment(name) { prefect.lookup("phi-trigger", name)? } else if name=="phone-presence" { prefect.lookup("report-presence",name)? } else if name=="home" { prefect.lookup("lighting",name)? } else if name=="canary" { prefect.lookup("prefect-home-canary",name)? } else if name=="status-page-bluesky" { prefect.lookup("status-page",name)? } else { prefect.existing(name)? }
+    let current = if phi_deployment(name) { prefect.lookup("phi-trigger", name)? } else if name=="strata-hourly" { prefect.lookup("ingest-segment-collections",name)? } else if name=="phone-presence" { prefect.lookup("report-presence",name)? } else if name=="home" { prefect.lookup("lighting",name)? } else if name=="canary" { prefect.lookup("prefect-home-canary",name)? } else if name=="status-page-bluesky" { prefect.lookup("status-page",name)? } else { prefect.existing(name)? }
     let body = deployment(policy, current, version)?
     if !apply { return prefect.output(body)? }
     let id = prefect.register(current, body)?

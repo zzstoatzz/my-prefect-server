@@ -45,7 +45,7 @@ sed -i 's/block_token("turbopuffer-api-key")?/"fixture"/;s/delays:\[5,5\]/delays
 ! grep -Eq 'block_token|git\+https' pilot/docs.blood || exit 1
 cp -R "$base/adapters" .
 mkdir adapters/mps
-cp "$base"/../../packages/mps/src/mps/{analytics,lock,lighting,home_lighting,wind_down,atproto,atproto_oauth,presence,db,email,email_triage,likes,spend,github,tangled,ingest,briefing,email_sweep}.py adapters/mps/
+cp "$base"/../../packages/mps/src/mps/{analytics,lock,lighting,home_lighting,wind_down,atproto,atproto_oauth,presence,db,email,email_triage,likes,spend,github,tangled,ingest,briefing,email_sweep,strata,strata_snapshot}.py adapters/mps/
 sed -i "s|/home/stoat/prefect-analytics/analytics.duckdb|$dir/analytics.duckdb|g" pilot/maintenance.blood
 grep -Fq "$dir/analytics.duckdb" pilot/maintenance.blood
 ! grep -Fq '/home/stoat/' pilot/maintenance.blood || exit 1
@@ -88,6 +88,10 @@ sed -i '/^fn proton_credentials(/,/^}/c\fn proton_credentials() -> std.json.Valu
 sed -i 's/network_retry()/prefect.Retry { delays: [0,0,0] }/g' pilot/mail.blood
 grep -q 'sweep-port' adapters/sweep.py
 ! grep -E '1143|/home/stoat/|block_documents' adapters/sweep.py pilot/mail.blood || exit 1
+sed -i "s|/home/stoat/prefect-analytics/strata|$dir/strata|g;s|https://strata.zat.dev|http://127.0.0.1:24992|g" adapters/strata_io.py
+sed -i 's|https://stream.waow.tech|http://127.0.0.1:24992|g' adapters/mps/strata.py
+sed -i 's/block_token("stream-archive-key-strata")?/"read"/;s/block_token("strata-ingest-token")?/"write"/;s/network_retry()/prefect.Retry { delays: [0,0,0] }/g' pilot/strata.blood
+! grep -E '/home/stoat/|block_token|https://strata.zat.dev|https://stream.waow.tech' adapters/{strata_io,mps/strata}.py pilot/strata.blood || exit 1
 blood build pilot -o fake
 container=$(docker run --pull=never --rm -d -p 127.0.0.1:24970:4200 --memory 512m --cpus 1 "$image")
 curl -fsS --noproxy '*' --retry-all-errors --retry 6 --retry-delay 1 http://127.0.0.1:24970/api/health >/dev/null
@@ -112,3 +116,4 @@ uv run --offline --no-project --with duckdb==2.0.1 python "$base/checks/native/c
 uv run --offline --no-project --with duckdb==2.0.1 python "$base/checks/native/intake.py"
 uv run --offline --no-project --with duckdb==2.0.1 python "$base/checks/native/curate.py"
 uv run --offline --no-project --with duckdb==2.0.1 python "$base/checks/native/sweep.py"
+uv run --offline --no-project --with zstandard==0.25.0 python "$base/checks/native/strata_local.py"

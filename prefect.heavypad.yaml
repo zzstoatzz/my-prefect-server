@@ -130,6 +130,15 @@ blood_deployments:
     concurrency_limit: 1
     concurrency_options: {collision_strategy: ENQUEUE}
     schedules: []
+  - name: strata-hourly
+    tags: [watch, heavypad]
+    description: "None"
+    parameters: {}
+    concurrency_limit: 1
+    concurrency_options: {collision_strategy: CANCEL_NEW}
+    schedules:
+      - schedule: {cron: "21 * * * *", timezone: UTC}
+        active: true
   - name: email-sweep
     tags: [pipeline, heavypad]
     description: "None"
@@ -350,32 +359,6 @@ blood_deployments:
         active: true
 
 deployments:
-  - name: strata-hourly
-    tags:
-    - watch
-    - heavypad
-    entrypoint: flows/strata.py:ingest_segment_collections
-    schedules:
-    - cron: 21 * * * *
-      active: true
-      timezone: UTC
-    concurrency_limit:
-      limit: 1
-      collision_strategy: CANCEL_NEW
-    work_pool:
-      name: heavypad-background-pool
-      job_variables:
-        command: env PREFECT_PLUGINS_ENABLED=true PREFECT_PLUGINS_ALLOW=mps-secrets uv run --no-project
-          --with prefect==3.9.3 --with 'my-prefect-server @ git+https://github.com/zzstoatzz/my-prefect-server.git{{
-          $MPS_PIN }}' prefect flow-run execute
-        env:
-          MPS_PIN: '{{ $MPS_PIN }}'
-          PREFECT_PLUGINS_ENABLED: 'true'
-          STRATA_URL: https://strata.zat.dev
-          STRATA_STATE_PATH: /home/stoat/prefect-analytics/strata/checkpoint.sqlite
-          STRATA_INGEST_TOKEN: prefect-block://strata-ingest-token
-          STREAM_ARCHIVE_KEY: prefect-block://stream-archive-key-strata
-          PREFECT_UI_URL: https://prefect-server.waow.tech
   - name: phi-tag-maintenance
     tags:
     - phi

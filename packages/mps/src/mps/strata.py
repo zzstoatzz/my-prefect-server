@@ -14,7 +14,6 @@ are collected and no D1 writes occur. A missing checkpoint requires an explicit
 restore instead of silently crawling the archive again.
 """
 
-import fcntl
 import gzip
 import json
 import os
@@ -29,11 +28,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import zstandard
-from prefect import flow, get_run_logger, task
-from prefect.artifacts import create_markdown_artifact
-from prefect.cache_policies import NO_CACHE
 
-from flows import strata_snapshot
+from mps import strata_snapshot
 
 ARCHIVE_URL = "https://stream.waow.tech"
 LIST_PAGE = 500
@@ -123,6 +119,9 @@ class Archive:
         with urllib.request.urlopen(
             request(f"{ARCHIVE_URL}{path}", headers), timeout=TIMEOUT_S
         ) as resp:
+            # An ignored Range would otherwise buffer the entire segment.
+            if byte_range and resp.status != 206:
+                return resp.status, b""
             return resp.status, resp.read()
 
     def list_all(self) -> list[SegmentListing]:
@@ -252,13 +251,6 @@ def stale_or_new(listing: list[SegmentListing], known: dict[int, str]) -> list[S
     return [s for s in listing if known.get(s.idx) != s.checksum]
 
 
-@task(
-    retries=3,
-    retry_delay_seconds=[2, 5, 10],
-    retry_jitter_factor=1,
-    log_prints=True,
-    cache_policy=NO_CACHE,
-)
 def ingest_batch(
     archive: Archive, strata: Strata, segs: list[SegmentListing], archive_segments: int
 ) -> tuple[int, int]:
@@ -267,86 +259,17 @@ def ingest_batch(
         read = list(pool.map(archive.collections, segs))
     records = [segment_record(s, c) for r in read if r is not None for s, c in [r]]
     skipped = [s.name for s, r in zip(segs, read, strict=True) if r is None]
-    if skipped:
-        print(f"skipped {len(skipped)} segment(s) still being rewritten: {', '.join(skipped)}")
     if records:
         strata.ingest(records, archive_segments)
     return len(records), len(skipped)
 
 
-def reconcile(max_segments: int, strata_api: Strata) -> int:
-    """Summarise every sealed segment the worker lacks or holds at a stale checksum; returns segments ingested."""
-    log = get_run_logger()
-    archive = Archive(os.environ["STREAM_ARCHIVE_KEY"])
-    listing = archive.list_all()
-    quarantined = strata_api.quarantine()
-    if quarantined:
-        log.warning(
-            "forgot %d segment(s) holding non-integer counts; re-reading them: %s",
-            len(quarantined),
-            quarantined[:20],
-        )
-    known = strata_api.checksums()
-    todo = stale_or_new(listing, known)
-    log.info(
-        "archive lists %d sealed segments; worker holds %d; %d to read",
-        len(listing),
-        len(known),
-        len(todo),
-    )
-
-    done = skipped = 0
-    for i in range(0, min(len(todo), max_segments), BATCH):
-        chunk = todo[i : i + BATCH]
-        ingested, missed = ingest_batch(archive, strata_api, chunk, len(listing))
-        done += ingested
-        skipped += missed
-        log.info(
-            "ingested %d/%d (through idx %d), %d skipped",
-            done,
-            min(len(todo), max_segments),
-            chunk[-1].idx,
-            skipped,
-        )
-
-    strata_api.ingest([], len(listing))
-    uploaded = publish_snapshot(strata_api)
-    log.info("published snapshot: %d changed objects; no D1 writes", uploaded)
-    create_markdown_artifact(
-        key="strata",
-        markdown=f"| sealed | held before | needed | ingested this run | skipped (mid-rewrite) |\n|---|---|---|---|---|\n| {len(listing)} | {len(known)} | {len(todo)} | {done} | {skipped} |",
-        description="strata ingest progress",
-    )
-    return done
-
-
-@task(retries=3, retry_delay_seconds=[2, 5, 10], retry_jitter_factor=1, cache_policy=NO_CACHE)
-def publish_snapshot(strata: Strata) -> int:
-    return strata.publish()
-
-
-@flow(name="ingest-segment-collections", log_prints=True)
-def ingest_segment_collections(max_segments: int = 2000, restore_checkpoint: bool = False) -> int:
-    path = Path(os.environ["STRATA_STATE_PATH"])
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.with_suffix(".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if restore_checkpoint:
-            restore_snapshot_checkpoint(path)
-        strata = Strata(path, os.environ["STRATA_URL"], os.environ["STRATA_INGEST_TOKEN"])
-        try:
-            return reconcile(max_segments, strata)
-        finally:
-            strata.db.close()
-
-
-@task(retries=3, retry_delay_seconds=[2, 5, 10], retry_jitter_factor=1, cache_policy=NO_CACHE)
-def restore_snapshot_checkpoint(path: Path) -> None:
+def restore_snapshot_checkpoint(path: Path, url: str, token: str) -> None:
     if path.exists():
         return
     req = request(
-        os.environ["STRATA_URL"].rstrip("/") + "/snapshot/checkpoint",
-        headers={"Authorization": "Bearer " + os.environ["STRATA_INGEST_TOKEN"]},
+        url.rstrip("/") + "/snapshot/checkpoint",
+        headers={"Authorization": "Bearer " + token},
     )
     with tempfile.TemporaryDirectory(dir=path.parent, prefix="restore-") as tmp:
         restored = Path(tmp) / "checkpoint.sqlite"

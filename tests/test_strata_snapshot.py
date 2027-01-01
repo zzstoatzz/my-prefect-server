@@ -1,8 +1,7 @@
 import sqlite3
 
 import pytest
-
-from flows.strata_snapshot import build, connect, encoded, ingest, publish, quarantine_bad_counts
+from mps.strata_snapshot import build, connect, encoded, ingest, publish, quarantine_bad_counts
 
 
 def record(checksum="a", counts=None):

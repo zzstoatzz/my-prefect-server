@@ -1,0 +1,58 @@
+namespace pilot
+
+@derive(std.Json)
+struct StrataOptions { max_segments:i64 = 2000, restore_checkpoint:bool = false }
+
+fn strata_form() -> prefect.Form<StrataOptions> {
+    prefect.Form {defaults:StrataOptions {},fields:[prefect.Field {name:"max_segments",kind:.SignedInteger}]}
+}
+
+fn segment_count(row:std.json.Value,key:str) -> u64 fails { prefect.Problem } {
+    val(row,key).as_u64() ?? fail prefect.problem("invalid segment count")
+}
+
+fn reconcile_strata(options:StrataOptions)
+    needs { Adapter,prefect.Api,prefect.Report,std.sys.Clock,std.sys.Random } fails { prefect.Problem } {
+    let args=prefect.Sources { name:"",parents:[] }
+    let retry=network_retry()
+    if options.restore_checkpoint {
+        let _=retry.join(prefect.Sources {name:"",parents:[]}.literal("path"),"restore_snapshot_checkpoint",{ => try Adapter.call("{\"op\":\"restore\"}") })?
+    }
+    let stats=Adapter.call("{\"op\":\"list\"}")?
+    let needed=segment_count(stats,"needed")?
+    let held=segment_count(stats,"held")?
+    let sealed=segment_count(stats,"sealed")?
+    let bad=segment_count(stats,"bad")?
+    if bad>0 { prefect.log(.None,30,"re-reading $bad quarantined segments")? }
+    prefect.log(.None,20,"archive lists $sealed sealed segments, worker holds $held, $needed to read")?
+    let done=0u64
+    let skipped=0u64
+    let batch=args.literal("archive").literal("strata").literal("segs").literal("archive_segments")
+    while done+skipped<needed && (done+skipped).to_i64()<options.max_segments {
+        let start=done+skipped
+        let row=retry.join(batch,"ingest_batch",{ => try Adapter.call("{\"op\":\"batch\",\"start\":$start,\"size\":50}") })?.value
+        done+=segment_count(row,"done")?
+        skipped+=segment_count(row,"skipped")?
+        if done+skipped-start!=std.num.min(50u64,needed-start) { fail prefect.problem("incomplete segment batch") }
+        let idx=segment_count(row,"through")?
+        prefect.log(.None,20,"ingested $done through idx $idx, $skipped skipped")?
+    }
+    let _=Adapter.call("{\"op\":\"checkpoint\"}")?
+    let uploads=retry.join(prefect.Sources {name:"",parents:[]}.literal("strata"),"publish_snapshot",{ => try Adapter.call("{\"op\":\"publish\"}") })?.value
+    prefect.log(.None,20,"published snapshot: ${uploads.encode()} changed objects, no D1 writes")?
+    let data=prefect.json("| sealed | held before | needed | ingested this run | skipped (mid-rewrite) |\n|---|---|---|---|---|\n| $sealed | $held | $needed | $done | $skipped |")
+    let id=prefect.Report.flow_id()
+    let _=prefect.Api.post("/artifacts/","{\"key\":\"strata\",\"type\":\"markdown\",\"flow_run_id\":\"$id\",\"description\":\"strata ingest progress\",\"data\":$data}")?
+}
+
+fn strata_hourly(options:StrataOptions) -> prefect.Finish
+    needs { prefect.Settings,std.sys.Process,std.sys.Fs,prefect.Api,prefect.Report,std.sys.Clock,std.sys.Random } fails { prefect.Problem } {
+    let key=block_token("stream-archive-key-strata")?
+    let token=block_token("strata-ingest-token")?
+    let child=open_adapter("strata_io",["zstandard==0.25.0"],true)?
+    provide { LocalAdapter(move child) } {
+        let _=Adapter.call("{\"key\":${prefect.json(key)},\"token\":${prefect.json(token)}}")?
+        reconcile_strata(options)?
+    }
+    prefect.Finish {}
+}
