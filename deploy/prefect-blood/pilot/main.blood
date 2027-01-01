@@ -4,6 +4,13 @@ fn start(args: Vec<str>, token: str) needs { std.sys.Host, prefect.Settings, pre
     if args.len() == 2 && args[0] == "lifecycle" { return prefect.lifecycle(args[1], token)? }
     if args.len() == 3 && (args[0] == "register" || args[0] == "plan") { return register(args[2], args[1], args[0] == "register")? }
     let home = std.sys.Env.var_non_empty("HOME") ?? fail prefect.problem("missing home")
+    if args.len() == 1 && args[0] == "preview-ecosystem" {
+        provide { prefect.Reporter("00000000-0000-4000-8000-000000000000", 1) } {
+            let _=watch_project(music_project(),true)?
+            prefect.Report.close()
+        }
+        return
+    }
     if args.len() == 1 && args[0] == "preview-watches" {
         provide { prefect.Reporter("00000000-0000-4000-8000-000000000000", 1) } {
             let relay = relay_watch()?

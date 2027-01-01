@@ -6,7 +6,7 @@ fn deployment(policy: std.json.Value, current: std.json.Value, version: str) -> 
     let params = prefect.member(policy, "parameters")?
     if name == "diagnostics" { let _ = prefect.bind(diagnostics_form(), params)? }
     else if name == "archive-key-watch" { let _ = archive_keys(params)? }
-    else if name == "fleet-health" || name == "relay-health" || name == "watch-stream" { let _ = prefect.bind(fleet_form(), params)? }
+    else if name == "ecosystem-watch" || name == "fleet-health" || name == "relay-health" || name == "watch-stream" { let _ = prefect.bind(fleet_form(), params)? }
     else { let _ = prefect.bind(backup_form(), params)? }
     let owner = if name == "archive-key-watch" || name == "relay-health" || name == "watch-stream" {
         "heavypad-pool"

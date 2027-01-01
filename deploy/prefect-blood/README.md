@@ -20,3 +20,5 @@ blood build pilot -o worker
 The schema command prints the form Prefect uses for manual runs. With cached packages, add `--offline` to the fetch command. To upgrade, update the revision in the package manifest, run `blood pkg lock` and commit both files together. Keep older pins available for rollback.
 
 Run the [fixture sweep](FLEET.md) before changing alerts. Follow [release and rollback](OPERATIONS.md#release-and-rollback) for live changes.
+
+See [ecosystem monitoring](ECOSYSTEM.md) for the private project watcher and its backfill policy.

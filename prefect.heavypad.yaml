@@ -11,6 +11,14 @@ pull:
 # The Blood CLI supplies entrypoints and OpenAPI schemas from its typed flows.
 # Only the Python list below is consumed by prefect deploy --all.
 blood_deployments:
+  - name: ecosystem-watch
+    tags: [watch, heavypad, ecosystem]
+    parameters: {}
+    concurrency_limit: 1
+    concurrency_options: {collision_strategy: CANCEL_NEW}
+    schedules:
+      - schedule: {cron: '9,24,39,54 * * * *', timezone: UTC}
+        active: true
   - name: diagnostics
     tags: [watch, heavypad]
     parameters: {}

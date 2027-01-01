@@ -1,0 +1,287 @@
+namespace pilot
+
+// Project settings are reviewed alongside the deployment. Remote text can
+// never supply an endpoint, notification body, or recipient.
+struct WatchProject {
+    site: str
+    prefix: str
+    topics: Vec<str>
+    repo: str
+    collections: Vec<str>
+}
+fn music_project() -> WatchProject {
+    WatchProject { site:"plyr.fm", prefix:"fm.plyr.", repo:"zzstoatzz.io/plyr.fm",
+        topics:["audio","music","streaming","playlist"], collections:["fm.plyr.track","community.lexicon.media.audio"] }
+}
+
+@derive(std.Json)
+struct Signal { project:str, link:str, reason:str, quiet:bool = false }
+struct Reading { links: Vec<Signal>, count: str = "", candidates: Vec<str> = [] }
+
+fn relevance(p:WatchProject, raw:str) -> str {
+    let s=std.text.ascii_lower_str(raw)
+    let direct=s.contains(p.site) || s.contains(p.prefix)
+    let topic=false
+    for kw in p.topics { if s.contains(kw) { topic=true } }
+    let proposal=topic && (s.contains("lexicon") || s.contains("proposal") || s.contains("schema") ||
+        s.contains("record type") || s.contains("nsid") || s.contains("shared record"))
+    if direct && proposal { "both" } else if direct { "mention" } else if proposal { "proposal" } else { "" }
+}
+
+fn sky_signal(p:WatchProject,body:str,reason:str) -> bool {
+    let raw=std.text.ascii_lower_str(body)
+    if reason=="both" || raw.contains(p.prefix) { return true }
+    if reason=="proposal" {
+        return raw.contains("propos") || raw.contains("community.lexicon.") || raw.contains("schema") || raw.contains("nsid")
+    }
+    if reason!="mention" { return false }
+    for word in ["?", "support","integrat","broken","bug","implement","import","export","api","lexicon","feature","interop"] {
+        if raw.contains(word) { return true }
+    }
+    false
+}
+
+fn fragment(s:str,left:str,right:str) -> str {
+    let a=s.split(left)
+    if a.len()<2 { return "" }
+    let b=a[1].split(right)
+    if b.len()<2 { return "" }
+    b[0].clone()
+}
+
+fn forum(topic:str,post:str) -> str fails { prefect.Problem } {
+    let t=std.num.parse_u64(topic) ?? fail prefect.problem("bad topic")
+    let n=std.num.parse_u64(post) ?? fail prefect.problem("bad post")
+    "https://discourse.atmosphere.community/t/$t/$n"
+}
+
+fn forum_feed(p:WatchProject,raw:str) -> Reading fails { prefect.Problem } {
+    let parts=raw.split("<item>")
+    if parts.len()<2 || !raw.contains("</rss>") { fail prefect.problem("incomplete discourse feed") }
+    let links:Vec<Signal>=[]
+    for i in 1..parts.len() {
+        let item=parts[i]
+        let u=fragment(item,"<link>","</link>").split("#post_")
+        let path=u[0].split("/")
+        let n=if u.len()>1 { u[1].clone() } else { "1" }
+        let url=forum(path[path.len()-1].split("?")[0],n)?
+        let body=fragment(item,"<description>","</description>")
+        let title=fragment(item,"<title>","</title>")
+        let reason=relevance(p,if n=="1" { "$title $body" } else { body.clone() })
+        if !reason.is_empty() { links.push(Signal {project:p.site.clone(),link:url,reason}) }
+    }
+    Reading {links}
+}
+
+fn scan(p:WatchProject,source:str) -> Reading needs { http.Client } fails { prefect.Problem } {
+    let links:Vec<Signal>=[]
+    let candidates:Vec<str>=[]
+    let site=p.site.clone()
+    if source=="replies" { return forum_feed(p,fetch("https://discourse.atmosphere.community/posts.rss",15000)?)? }
+    if source.starts_with("forum-") {
+        let query=source[6..].clone()
+        let data=read_json("https://discourse.atmosphere.community/search.json?q=$query")?
+        for row in items(val(data,"posts"))? {
+            let url=forum(whole(num(row,"topic_id")?),whole(num(row,"post_number")?))?
+            let title=""
+            for topic in items(val(data,"topics"))? {
+                if num(topic,"id")?==num(row,"topic_id")? { title=txt(topic,"title") }
+            }
+            let body=txt(row,"blurb")
+            for prefix in [p.prefix.clone(),"community.lexicon.media."] {
+                for ns in discover("$title $body",prefix) {
+                    if !candidates.contains(ns) { candidates.push(ns.clone()) }
+                }
+            }
+            let reason=relevance(p,if num(row,"post_number")?==1.0 { "$title $body" } else { body.clone() })
+            if !reason.is_empty() { links.push(Signal {project:site.clone(),link:url,reason}) }
+        }
+    } else if source.starts_with("sky-") {
+        let query=source[4..].clone()
+        let data=read_json("https://api.bsky.app/xrpc/app.bsky.feed.searchPosts?q=$query&sort=latest&limit=25")?
+        for row in items(val(data,"posts"))? {
+            let path=txt(row,"uri").split("/")
+            if path.len()!=5 || !path[2].starts_with("did:plc:") { continue }
+            if path[2]=="did:plc:xbtmt2zjwlrfegqvch7fboei" || path[2]=="did:plc:o53crari67ge7bvbv273lxln" { continue }
+            let record=val(row,"record")
+            let body=txt(record,"text")
+            let reason=relevance(p,body)
+            let quiet=!sky_signal(p,body,reason)
+            if reason.is_empty() { continue }
+            let url="https://bsky.app/profile/${path[2]}/post/${path[4]}"
+            links.push(Signal {project:site.clone(),link:url,reason,quiet})
+        }
+    } else if source=="github" {
+        let data=read_json("https://api.github.com/search/issues?q=%22$site%22+in:title,body&sort=created&order=desc&per_page=20")?
+        for row in items(val(data,"items"))? {
+            let url=prefect.field(row,"html_url")?
+            if url.starts_with("https://github.com/zzstoatzz/$site/") { continue }
+            let reason=relevance(p,"${txt(row,"title")} ${txt(row,"body")}")
+            if !reason.is_empty() { links.push(Signal {project:site.clone(),link:url,reason}) }
+        }
+    } else if source=="tangled" {
+        let root="https://tangled.org/${p.repo}"
+        let data=fetch("$root/feed.atom",15000)?
+        if !data.contains("</feed>") { fail prefect.problem("invalid Tangled feed") }
+        for row in data.split("<entry>") {
+            let url=fragment(row,"<id>","</id>")
+            if !(url.starts_with("$root/issues/") || url.starts_with("$root/pulls/")) { continue }
+            let reason=relevance(p,row)
+            if !reason.is_empty() { links.push(Signal {project:site.clone(),link:url,reason}) }
+        }
+    } else if source.starts_with("repos-") {
+        let ns=source[6..].clone()
+        let data=read_json("https://bsky.network/xrpc/com.atproto.sync.listReposByCollection?collection=$ns&limit=1000")?
+        let count=items(val(data,"repos"))?.len()
+        let extra=if txt(data,"cursor").is_empty() { "" } else { "+" }
+        return Reading {links,count:"$count$extra"}
+    } else { fail prefect.problem("unknown ecosystem source") }
+    Reading {links,candidates}
+}
+
+fn eco_sources(p:WatchProject) -> Vec<str> {
+    let site=p.site.clone()
+    let prefix=p.prefix.clone()
+    let out:Vec<str>=["replies","forum-$site","forum-$prefix","sky-$site","sky-$prefix","tangled","github"]
+    for term in p.topics {
+        out.push("forum-$term%20lexicon")
+        out.push("sky-$term%20lexicon")
+    }
+    for ns in p.collections { out.push("repos-$ns") }
+    out
+}
+
+fn queue_signal(state:std.json.Value,item:Signal,quiet:bool) -> std.json.Value fails { prefect.Problem } {
+    let id=event_id(item.link)
+    if !val(state,id).is_null() { return state.clone() }
+    if quiet { return put(state,id,.Bool(true))? }
+    put(state,id,put(prefect.parse(prefect.json(item))?,"quiet",.Null)?)?
+}
+
+fn deliver_signal(item:std.json.Value) -> str needs { prefect.Api,http.Client } fails { prefect.Problem } {
+    let token=block_token("phi-control-token")?
+    let headers=put(plain_headers("Authorization","Bearer $token"),"Content-Type",.Str("application/json"))?
+    let res=request_web(.Post,"http://127.0.0.1:8801/api/control/ecosystem",headers,item.encode(),25000,false)?
+    if res.status!=200 { fail prefect.problem("private report HTTP ${res.status}") }
+    let body=std.text.from_utf8(res.body) catch { _ => fail prefect.problem("invalid operator receipt") }
+    let status=prefect.field(prefect.parse(body)?,"state")?
+    if status!="sent" && status!="withheld" { fail prefect.problem("unconfirmed operator receipt") }
+    status
+}
+
+fn watch_project(p:WatchProject,preview:bool) -> prefect.Finish needs { prefect.Report,prefect.Api,http.Client,std.sys.Clock,std.sys.Random,std.sys.Stdio } fails { prefect.Problem } {
+    let key="ecosystem-${p.site.replace(".","-")}"
+    let state=load_state(key)?
+    let summary:Vec<str>=["# ${p.site} ecosystem",""]
+    let failed:Vec<str>=[]
+    let seen:Vec<str>=[]
+    let sources=eco_sources(p)
+    let tracked:Vec<str>=[]
+    if !val(state,"discovered").is_null() {
+        tracked=std.json.decode<Vec<str>>(val(state,"discovered").encode()) catch { _ => fail prefect.problem("invalid collection list") }
+        for ns in tracked {
+            if !(discover(ns,p.prefix).contains(ns) || discover(ns,"community.lexicon.media.").contains(ns)) { fail prefect.problem("unexpected collection") }
+            sources.push("repos-$ns")
+        }
+    }
+    for source in sources {
+        let quiet=val(state,source).is_null()
+        let result=try prefect.retry_task(source.replace("%20","-"),.None,[3],false,{ _ => try scan(p,source) })
+        if result is .Err(e) && preview { prefect.output(e.message)? }
+        let .Ok(done)=result else {
+            failed.push(source.clone())
+            summary.push("- $source unavailable")
+            continue
+        }
+        let reading=done.value
+        for ns in reading.candidates {
+            if (ns.starts_with(p.prefix) || relevance(p,"lexicon $ns")=="proposal") && !p.collections.contains(ns) && !tracked.contains(ns) && tracked.len()<8 {
+                summary.push("- New candidate collection $ns")
+                tracked.push(ns.clone())
+            }
+        }
+        if !reading.count.is_empty() {
+            let prior=txt(state,source)
+            summary.push("- $source repositories: ${reading.count} (prior: $prior)")
+            state=put(state,source,.Str(reading.count.clone()))?
+        } else {
+            summary.push("- $source matches: ${reading.links.len()}")
+            state=put(state,source,.Bool(true))?
+        }
+        for item in reading.links {
+            let link=item.link.clone()
+            if seen.contains(link) { continue }
+            seen.push(link.clone())
+            let fresh=val(state,event_id(link)).is_null()
+            let label=if !fresh { "known" } else if quiet { "baseline" } else if item.quiet { "report only" } else { "queued" }
+            summary.push("  - $label ${item.reason} $link")
+            state=queue_signal(state,item,quiet || item.quiet)?
+        }
+    }
+    state=put(state,"discovered",prefect.parse(prefect.json(tracked))?)?
+    let report=std.text.join(summary,"\n")
+    if preview { prefect.output(report)?; return prefect.Finish {} }
+    // Persist the outbox before any external effect. Phi deduplicates a lost
+    // acknowledgement by project and canonical link. One receipt per tick.
+    prefect.Api.set_json_variable(key,state)?
+    let _=prefect.Api.post("/artifacts/","{\"key\":\"$key\",\"type\":\"markdown\",\"flow_run_id\":${prefect.json(prefect.Report.flow_id())},\"data\":${prefect.json(report)}}")?
+    if state is .Object { keys,values } {
+        for i in 0..keys.len() {
+            let item=values[i]
+            if !item.is_object() { continue }
+            let receipt=prefect.retry_task("private-report",.None,[5],false,{ _ => try deliver_signal(item) })?.value
+            prefect.Api.set_json_variable(key,put(state,keys[i],.Bool(true))?)?
+            prefect.log(.None,20,"Phi $receipt ${txt(item,"link")}")?
+            break
+        }
+    }
+    let missing=std.text.join(failed,", ")
+    prefect.Finish {failed:!failed.is_empty(),message:if failed.is_empty() { "Checked ${seen.len()} distinct signals" } else { "Unavailable: $missing" }}
+}
+
+test "discourse proposals, integrations and replies share canonical private receipt identities" {
+    let p=music_project()
+    assert relevance(p,"Proposal: a shared audio recording record community.lexicon.media.audio fm.plyr.track")=="both"
+    assert relevance(p,"EPTSS, a song-cover community that submits tracks through plyr.fm")=="mention"
+    assert relevance(p,"a shared playlist lexicon")=="proposal"
+    assert !sky_signal(p,"Music plyr.fm/track/123","mention")
+    assert sky_signal(p,"Can we integrate plyr.fm?","mention")
+    assert relevance(p,"live music tonight")==""
+    let raw=r#"<item><title>Music</title><description>FM.PLYR.track</description><link>https://discourse.atmosphere.community/t/music/1596?page=2#post_4</link></item></rss>"#
+    let signal=forum_feed(p,raw)?.links[0]
+    assert signal.link==forum("1596","4")?
+    let blank=prefect.parse("{}")?
+    let base=queue_signal(blank,signal,true)?
+    assert queue_signal(base,signal,false)?==base
+    let pending=queue_signal(blank,signal,false)?
+    assert val(pending,event_id(signal.link)).is_object()
+    assert val(val(pending,event_id(signal.link)),"quiet").is_null()
+    assert queue_signal(pending,signal,true)?==pending
+}
+
+// Only discover identifiers within reviewed namespaces. Never interpret
+// source text as an endpoint or query string.
+fn discover(text:str, prefix:str) -> Vec<str> {
+    let parts=text.split(prefix)
+    let out:Vec<str>=[]
+    for i in 1..parts.len() {
+        let word=parts[i]
+        let n=0u64
+        while n<word.len() && n<63 {
+            let c=word.byte(n)
+            if !(c>=65 && c<=90 || c>=97 && c<=122 || n>0 && c>=48 && c<=57) { break }
+            n+=1
+        }
+        if n>0 && n<63 {
+            let ns="$prefix${word[0..n]}"
+            if !out.contains(ns) { out.push(ns) }
+        }
+        if out.len()>=8 { break }
+    }
+    out
+}
+
+test "candidate collections exclude query parameters and duplicates" {
+    let found=discover("fm.plyr.track?x=1 fm.plyr.track fm.plyr.playlist","fm.plyr.")
+    assert found.len()==2 && found[0]=="fm.plyr.track" && found[1]=="fm.plyr.playlist"
+}
