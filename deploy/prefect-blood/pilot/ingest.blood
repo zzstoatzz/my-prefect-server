@@ -22,16 +22,13 @@ fn retrieve(name:str, extra:str = "") -> Fetched needs { Adapter,std.sys.Clock }
 }
 
 fn bridge() -> Fetched needs { prefect.Api,Adapter,std.sys.Clock,prefect.Report } fails { prefect.Problem } {
-    let doc = prefect.Api.get("/block_types/slug/secret/block_documents/name/proton-bridge-creds?include_secrets=true") catch { e => {
+    let creds = proton_credentials() catch { e => {
         if e.cause is .Missing {
             prefect.log(.None,30,"proton-bridge-creds missing, skipping email")?
             return Fetched {count:0}
         }
         fail e
     } }
-    let creds=prefect.member(val(doc,"data"),"value")?
-    if creds.is_object() && creds.get_view("value") is .Some { creds=val(creds,"value") }
-    if creds.as_str() is .Some(raw) { creds=prefect.parse(raw)? }
     retrieve("email",",\"creds\":${creds.encode()}")?
 }
 

@@ -42,6 +42,7 @@ def main():
             "packages/mps/src/mps/tangled.py",
             "packages/mps/src/mps/ingest.py",
             "packages/mps/src/mps/briefing.py",
+            "packages/mps/src/mps/email_sweep.py",
             "packages/mps/src/mps/home_lighting.py",
             "packages/mps/src/mps/lighting.py",
             "packages/mps/src/mps/wind_down.py",

@@ -1,0 +1,47 @@
+namespace pilot
+
+@derive(std.Json)
+struct SweepOptions { min_age_days:u64 = 7, dry_run:bool = false }
+
+fn sweep_form() -> prefect.Form<SweepOptions> {
+    prefect.Form { defaults:SweepOptions {},fields:[prefect.Field {name:"min_age_days",kind:.Integer(999999999)}] }
+}
+
+fn proton_credentials() -> std.json.Value needs { prefect.Api } fails { prefect.Problem } {
+    let doc=prefect.Api.get("/block_types/slug/secret/block_documents/name/proton-bridge-creds?include_secrets=true")?
+    let creds=prefect.member(val(doc,"data"),"value")?
+    if creds.is_object() && creds.get_view("value") is .Some { creds=val(creds,"value") }
+    if creds.as_str() is .Some(raw) { creds=prefect.parse(raw)? }
+    let _=prefect.field(creds,"username")?
+    let _=prefect.field(creds,"password")?
+    creds
+}
+
+fn sweep_attempt(options:SweepOptions) -> std.json.Value
+    needs { Adapter,prefect.Api } fails { prefect.Problem } {
+    let credentials=proton_credentials()?
+    Adapter.call("{\"creds\":${credentials.encode()},\"min_age_days\":${options.min_age_days},\"dry_run\":${options.dry_run}}")?
+}
+
+fn sweep_mail(options:SweepOptions) -> prefect.Finish
+    needs { Adapter,prefect.Api,prefect.Report,std.sys.Random,std.sys.Clock } fails { prefect.Problem } {
+    let categories=prefect.step("load_categories",{ => try Adapter.call("\"load\"") })?
+    let inputs=categories.input("categories").literal("min_age_days").literal("dry_run")
+    let row=network_retry().join(inputs,"sweep",{ => try sweep_attempt(options) })?.value
+    let before=whole(num(row,"inbox_before")?)
+    let n=whole(num(row,"would_archive")?)
+    let kept=whole(num(row,"kept")?)
+    let summary=prefect.field(row,"summary")?
+    let action=if options.dry_run { "would archive" } else { "archived" }
+    prefect.log(.None,20,"inbox $before: $action $n ($summary), kept $kept")?
+    prefect.Finish {}
+}
+
+fn email_sweep(options:SweepOptions) -> prefect.Finish
+    needs { prefect.Settings,std.sys.Process,std.sys.Fs,prefect.Api,prefect.Report,std.sys.Clock,std.sys.Random,std.tasks.Tasks } fails { prefect.Problem } {
+    let result=with_timeout(std.time.seconds(1800)) { try {
+        let child=open_adapter("sweep",["duckdb==2.0.1","typesafe-sdk==0.7.6"],true)?
+        provide { LocalAdapter(move child) } { sweep_mail(options)? }
+    } } catch { _ => fail prefect.Problem {cause:.TimedOut,message:"Flow run exceeded timeout of 1800 seconds"} }
+    result?
+}

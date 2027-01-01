@@ -130,6 +130,15 @@ blood_deployments:
     concurrency_limit: 1
     concurrency_options: {collision_strategy: ENQUEUE}
     schedules: []
+  - name: email-sweep
+    tags: [pipeline, heavypad]
+    description: "None"
+    parameters: {}
+    concurrency_limit: 1
+    concurrency_options: {collision_strategy: CANCEL_NEW}
+    schedules:
+      - schedule: {cron: "47 12 * * *", timezone: UTC}
+        active: true
   - name: brief
     tags: [pipeline, heavypad]
     description: "None"
@@ -485,29 +494,6 @@ deployments:
           MPS_PIN: '{{ $MPS_PIN }}'
           ANALYTICS_DB_PATH: /home/stoat/prefect-analytics/analytics.duckdb
           LLM_SPEND_LOG_PATH: /home/stoat/prefect-analytics/llm-spend.jsonl
-          PREFECT_LOCAL_STORAGE_PATH: /home/stoat/prefect-analytics/storage
-          PREFECT_UI_URL: https://prefect-server.waow.tech
-  - name: email-sweep
-    tags:
-    - pipeline
-    - heavypad
-    entrypoint: flows/email_sweep.py:email_sweep
-    concurrency_limit:
-      limit: 1
-      collision_strategy: CANCEL_NEW
-    schedules:
-    - cron: 47 12 * * *
-      active: true
-      timezone: UTC
-    work_pool:
-      name: heavypad-background-pool
-      job_variables:
-        command: env PREFECT_LOCAL_STORAGE_PATH=/home/stoat/prefect-analytics/storage PREFECT_PLUGINS_ENABLED=true PREFECT_PLUGINS_ALLOW=mps-secrets uv run --no-project
-          --with prefect==3.9.3 --with 'my-prefect-server @ git+https://github.com/zzstoatzz/my-prefect-server.git{{
-          $MPS_PIN }}' prefect flow-run execute
-        env:
-          MPS_PIN: '{{ $MPS_PIN }}'
-          ANALYTICS_DB_PATH: /home/stoat/prefect-analytics/analytics.duckdb
           PREFECT_LOCAL_STORAGE_PATH: /home/stoat/prefect-analytics/storage
           PREFECT_UI_URL: https://prefect-server.waow.tech
   # Atlas consumes the verified snapshot retained by pub-search-snapshot on HeavyPad.
