@@ -10,7 +10,7 @@ Environment=BLOOD_POOL=blood-home
 Environment=BLOOD_PROCESS_ROUTES=%h/.local/share/prefect-home/blood/current/routes.json
 Environment=BLOOD_API_PORT=14200
 Environment=BLOOD_WORKER_NAME=blood-heavypad
-Environment='BLOOD_NATIVE_ROUTES={"815707b1-4540-40d2-88b9-cdd7c2cf154e":"diagnostics","01d45d61-1e97-42f4-869d-112c97bc60a7":"backup-freshness","c85b78c7-116f-4433-b001-d3bf47d9fefb":"fleet-health","28e65d30-cef4-4c9a-986b-bc9b2f35392e":"ecosystem-watch"}'
+Environment='BLOOD_NATIVE_ROUTES={"815707b1-4540-40d2-88b9-cdd7c2cf154e":"diagnostics","01d45d61-1e97-42f4-869d-112c97bc60a7":"backup-freshness","c85b78c7-116f-4433-b001-d3bf47d9fefb":"fleet-health","28e65d30-cef4-4c9a-986b-bc9b2f35392e":"ecosystem-watch","05b19ef0-225e-4a4e-96af-e28971d5f91a":"mcp-fleet-health"}'
 Environment=BLOOD_ACTIVE=%h/.local/state/prefect-home/blood.active
 Environment=PREFECT_OBSERVED_CGROUP=/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/prefect-heavypad-worker.service
 WorkingDirectory=%h/.local/share/prefect-home/blood/current

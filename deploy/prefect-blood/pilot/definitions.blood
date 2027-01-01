@@ -36,8 +36,11 @@ fn backup_freshness(home: str, options: BackupFreshness) -> prefect.Finish needs
 fn diagnostics_form() -> prefect.Form<Diagnostics> { prefect.Form { defaults: Diagnostics {} } }
 fn backup_form() -> prefect.Form<BackupFreshness> { prefect.Form { defaults: BackupFreshness {} } }
 
-fn workflow(name: str, params: std.json.Value, host: HostInputs) -> prefect.Finish needs { std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, prefect.Api, prefect.Report, std.sys.Stdio, http.Client, std.tasks.Tasks } fails { prefect.Problem } {
+fn workflow(name: str, params: std.json.Value, host: HostInputs) -> prefect.Finish needs { std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, prefect.Api, prefect.Report, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, http.HostLookup, http.Client, std.tasks.Tasks } fails { prefect.Problem } {
     match name {
+        "mcp-fleet-health" => mcp_health(prefect.bind(mcp_form(),params)?)?,
+        "status-page-bluesky" => publish_changes(name,status_watch(status_options(params)?)?)?,
+        "spindle-ci-watch" => { let _=prefect.bind(fleet_form(),params)?; publish_changes(name,spindle_watch()?)? }
         "diagnostics" => diagnostics(host, prefect.bind(diagnostics_form(), params)?, false)?,
         "ecosystem-watch" => { let _ = prefect.bind(fleet_form(), params)?; watch_project(music_project(),false)? }
         "fleet-health" => { let _ = prefect.bind(fleet_form(), params)?; fleet_health()? }
@@ -53,7 +56,9 @@ fn workflow(name: str, params: std.json.Value, host: HostInputs) -> prefect.Fini
 fn form_schema(name: str) -> str fails { prefect.Problem } {
     match name {
         "archive-key-watch" => r#"{"title":"Parameters","type":"object","additionalProperties":false,"properties":{"keys":{"title":"Keys","position":0,"anyOf":[{"type":"array","items":{"type":"string"}},{"type":"null"}],"default":null}}}"#,
-        "ecosystem-watch" | "watch-stream" | "relay-health" | "fleet-health" => prefect.schema(fleet_form())?,
+        "mcp-fleet-health" => prefect.schema(mcp_form())?,
+        "status-page-bluesky" => prefect.schema(status_form())?,
+        "spindle-ci-watch" | "ecosystem-watch" | "watch-stream" | "relay-health" | "fleet-health" => prefect.schema(fleet_form())?,
         "diagnostics" => prefect.schema(diagnostics_form())?,
         "backup-freshness" => prefect.schema(backup_form())?,
         _ => fail prefect.problem("unknown workflow"),

@@ -1,0 +1,190 @@
+namespace pilot
+
+@derive(std.Json)
+struct FleetOptions {
+    atlas_url:str="https://mcp.waow.tech/api/atlas.json"
+    connect_timeout_s:f64=20.0
+    quiet:Option<Vec<str>> = .None
+}
+fn mcp_form() -> prefect.Form<FleetOptions> {
+    prefect.Form { defaults:FleetOptions {}, fields:[
+        prefect.Field {name:"connect_timeout_s",kind:.Seconds},
+        prefect.Field {name:"quiet",kind:.NullableStrings},
+    ], seconds_limit:60 }
+}
+struct Peer { name:str, url:str }
+struct Session { peer:Peer, version:str, token:str, latency:f64 }
+fn atlas(url:str) -> Vec<Peer> needs { http.Client } fails { prefect.Problem } {
+    let peers:Vec<Peer>=[]
+    for row in items(val(read_json(url)?,"servers"))? {
+        let endpoint=txt(row,"url")
+        if endpoint.is_empty() || flag(row,"authRequired") { continue }
+        let name=prefect.field(row,"name")?
+        if !endpoint.starts_with("https://") || name.is_empty() || name.contains("\n") { fail prefect.problem("invalid public MCP server") }
+        for peer in peers { if peer.name==name { fail prefect.problem("duplicate MCP name") } }
+        peers.push(Peer { name,url:endpoint })
+    }
+    if peers.is_empty() || peers.len()>64 { fail prefect.problem("review fleet size") }
+    peers
+}
+fn rpc_result(text:str,id:u64) -> std.json.Value fails { prefect.Problem } {
+    let raw=text.trim()
+    if !raw.starts_with("{") {
+        for line in text.lines() {
+            if line.starts_with("data:") {
+                let body=line[5..].trim()
+                let .Ok(msg)=(try prefect.parse(body)) else { continue }
+                if val(msg,"id").as_u64()==.Some(id) { raw=body.clone(); break }
+            }
+        }
+    }
+    let response=prefect.parse(raw)?
+    if txt(response,"jsonrpc")!="2.0" || val(response,"id").as_u64()!=.Some(id) || !val(response,"error").is_null() { fail prefect.problem("MCP invalid response or remote error") }
+    prefect.member(response,"result")?
+}
+fn mcp_request(peer:Peer,token:str,version:str,method:http.Method,body:str,ms:u64) -> http.ClientResponse needs { http.Client } fails { prefect.Problem } {
+    let h=plain_headers("Accept","application/json, text/event-stream")
+    h=put(h,"Content-Type",.Str("application/json"))?
+    if !token.is_empty() { h=put(h,"Mcp-Session-Id",.Str(token.clone()))? }
+    if !version.is_empty() { h=put(h,"MCP-Protocol-Version",.Str(version.clone()))? }
+    let r=request_web(method,peer.url,h,body,ms,false)?
+    if r.status<200 || r.status>=300 { fail prefect.problem("MCP HTTP ${r.status}") }
+    r
+}
+fn end_session(peer:Peer,token:str,version:str) needs { http.Client } {
+    if !token.is_empty() { let _=try mcp_request(peer,token,version,.Delete,"",3000) }
+}
+fn connect(peer:Peer,seconds:f64) -> Session needs { http.Client,std.sys.Clock } fails { prefect.Problem } {
+    if seconds<0.001 { fail prefect.problem("connect timeout below one millisecond") }
+    let start=epoch()
+    let body=r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fleet-health","version":"1"}}}"#
+    let r=mcp_request(peer,"","",.Post,body,(seconds*1000.0).to_u64())?
+    let token=r.headers.get("mcp-session-id") ?? ""
+    let version=""
+    let ready=false
+    defer { if !ready { end_session(peer,token,version) } }
+    let init=rpc_result(r.text() catch { _ => fail prefect.problem("invalid MCP body") },1)?
+    version=prefect.field(init,"protocolVersion")?
+    if version!="2025-11-25" && version!="2025-06-18" && version!="2025-03-26" { fail prefect.problem("unknown protocol $version") }
+    let left=seconds-(epoch()-start)
+    if left<0.001 { fail prefect.problem("MCP connect timeout") }
+    let _=mcp_request(peer,token,version,.Post,r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,(left*1000.0).to_u64())?
+    ready=true
+    Session { peer:peer.clone(), version:version.clone(), token:token.clone(), latency:epoch()-start }
+}
+fn tools_for(s:Session) -> Finding needs { http.Client } fails { prefect.Problem } {
+    let tools:Vec<str>=[]
+    let cursor=""
+    for page in 2..34u64 {
+        let params=if cursor.is_empty() { "{}" } else { "{\"cursor\":${prefect.json(cursor)}}" }
+        let body="{\"jsonrpc\":\"2.0\",\"id\":$page,\"method\":\"tools/list\",\"params\":$params}"
+        let r=mcp_request(s.peer,s.token,s.version,.Post,body,15000)?
+        let result=rpc_result(r.text() catch { _ => fail prefect.problem("invalid tool response") },page)?
+        for tool in items(val(result,"tools"))? {
+            let name=prefect.field(tool,"name")?
+            let route="${s.peer.name}:$name"
+            for prior in tools { if route==prior { fail prefect.problem("duplicate tool $route") } }
+            tools.push(route)
+        }
+        cursor=txt(result,"nextCursor")
+        if cursor.is_empty() {
+            return Finding {name:s.peer.name.clone(),healthy:true,detail:"connect ${whole(s.latency*1000.0)}ms, protocol ${s.version}, ${tools.len()} tools"}
+        }
+    }
+    fail prefect.problem("MCP pagination limit")
+}
+fn discover_mcp(sessions:Vec<Session>) -> Vec<Finding> needs { http.Client,std.tasks.Tasks } fails { prefect.Problem } {
+    let results=std.tasks.par_map(sessions,{ s => try tools_for(s) })
+    let findings:Vec<Finding>=[]
+    for result in results {
+        match result {
+            .Ok(f) => findings.push(f.clone()),
+            .Err(e) => fail e.clone(),
+        }
+    }
+    findings
+}
+fn cleanup(sessions:Vec<prefect.Output<Session>>) needs { http.Client } {
+    for item in sessions { end_session(item.value.peer,item.value.token,item.value.version) }
+}
+fn sweep_mcp(options:FleetOptions) -> Vec<Finding> needs { http.Client,std.tasks.Tasks,std.sys.Clock,std.sys.Random,prefect.Report } fails { prefect.Problem } {
+    let fleet=prefect.retry_task("fetch_fleet",.None,[2,5,10],true,{ _ => try atlas(options.atlas_url) })?
+    let results=std.tasks.par_map(fleet.value,{ peer =>
+        try prefect.retry_task("connect_server",.Some(fleet.producer.clone()),[10],false,{ _ => try connect(peer,options.connect_timeout_s) })
+    })
+    let sessions:Vec<prefect.Output<Session>>=[]
+    let findings:Vec<Finding>=[]
+    for i in 0..results.len() {
+        match results[i] {
+            .Ok(s) => sessions.push(s.clone()),
+            .Err(e) => findings.push(Finding {name:fleet.value[i].name.clone(),healthy:false,detail:e.message.clone()}),
+        }
+    }
+    defer cleanup(sessions)
+    if !sessions.is_empty() {
+        let out=prefect.join(sessions,"discover",{ active,_ => try discover_mcp(active) })?
+        for f in out.value { findings.push(f.clone()) }
+    }
+    findings
+}
+
+fn mcp_report(findings:Vec<Finding>, quiet:Vec<str>,old:std.json.Value,at:f64,link:str) -> Changes fails { prefect.Problem } {
+    let rows:Vec<str>=[]
+    let names:Vec<str>=[]
+    let issues:Vec<str>=[]
+    for f in findings {
+        let muted=false
+        for q in quiet { if q==f.name { muted=true } }
+        if !f.healthy && !muted { names.push(f.name.clone()); issues.push("${f.name}: ${f.detail}") }
+        let label=if f.healthy { "ok" } else if muted { "down (quiet)" } else { "**DOWN**" }
+        rows.push("| ${f.name} | $label | ${f.detail} |")
+    }
+    rows.sort()
+    names.sort()
+    issues.sort()
+    let report="| server | status | detail |\n| --- | --- | --- |\n${std.text.join(rows,"\n")}"
+    let events:Vec<std.json.Value>=[]
+    let state=old.clone()
+    let group=prefect.json(names)
+    if names.is_empty() { state=prefect.parse("{}")? }
+    else if val(old,"failing").encode()!=group || at-(num(old,"paged") ?? 0.0)>=86400.0 {
+        let summary="${shorten(std.text.join(issues,"\n"),1660)}\nrun: $link"
+        let payload=prefect.parse("{\"summary\":${prefect.json(summary)},\"unhealthy\":${prefect.json(issues)}}")?
+        events.push(alert("mcp-fleet-health","mcp-fleet-health","fleet-health.unhealthy","$group:${val(old,"paged").encode()}:$link",at,payload)?)
+        state=prefect.parse("{\"failing\":$group,\"paged\":${seed_time(at)}}")?
+    }
+    Changes {state,events,report}
+}
+fn mcp_health(options:FleetOptions) -> prefect.Finish needs { std.sys.Net,std.sys.Poll,std.sys.TlsRoots,http.HostLookup,std.tasks.Tasks,std.sys.Clock,std.sys.Random,prefect.Report,prefect.Api } fails { prefect.Problem } {
+    // Atlas controls destinations. Allow only public HTTPS inside the sweep.
+    let findings=provide { http.ClientFetch(http.ClientFetchConfig {}) } {
+        sweep_mcp(options)?
+    }
+    let old=load_state("mcp-fleet-health")?
+    let quiet:Vec<str> =options.quiet ?? ["Atmosphere MCP"]
+    let result=mcp_report(findings,quiet,old,epoch(),run_link())?
+    let healthy=0u64
+    for f in findings {
+        if f.healthy { healthy+=1 }
+        else { prefect.log(.None,30,"${f.name}: ${f.detail}")? }
+    }
+    prefect.log(.None,20,"$healthy/${findings.len()} servers healthy")?
+    let artifact=prefect.parse("{\"type\":\"markdown\",\"key\":\"mcp-fleet-health\",\"description\":\"latest mcp fleet health sweep\",\"flow_run_id\":${prefect.json(prefect.Report.flow_id())},\"data\":${prefect.json(result.report)}}")?
+    let _=prefect.Api.post("/artifacts/",artifact.encode())?
+    if prefect.same_checkpoint(old,result.state) { return prefect.Finish {} }
+    publish_changes("mcp-fleet-health",result)?
+}
+
+test "quiet failures, daily reminder, recovery and SSE request IDs" {
+    let rows:Vec<Finding>=[Finding {name:"A",healthy:false,detail:"timeout"}]
+    let empty=prefect.parse("{}")?
+    assert mcp_report(rows,["A"],empty,100.0,"")?.events.is_empty()
+    let first=mcp_report(rows,[],empty,100.0,"")?
+    assert first.events.len()==1
+    assert mcp_report(rows,[],first.state,200.0,"")?.events.is_empty()
+    assert mcp_report(rows,[],first.state,86500.0,"")?.events.len()==1
+    assert mcp_report(rows,["A"],first.state,300.0,"")?.state.len()==0
+    let msg=r#"{"jsonrpc":"2.0","id":1,"result":{}}"#
+    assert rpc_result("event: message\ndata: $msg\n\n",1)?.is_object()
+    assert (try rpc_result(msg,2)) is .Err
+}

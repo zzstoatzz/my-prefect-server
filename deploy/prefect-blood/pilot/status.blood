@@ -1,0 +1,86 @@
+namespace pilot
+
+@derive(std.Json)
+struct StatusPage { page:str="", feed:str="" }
+fn status_form() -> prefect.Form<StatusPage> {
+    prefect.Form { defaults: StatusPage {}, fields:[
+        prefect.Field {name:"page",kind:.RequiredText},
+        prefect.Field {name:"feed",kind:.RequiredText},
+    ] }
+}
+fn status_options(params:std.json.Value) -> StatusPage fails { prefect.Problem } {
+    let o=prefect.bind(status_form(),params)?
+    // The worker has access to private hosts. Only fetch the reviewed endpoint.
+    if o.page!="bluesky" || o.feed!="https://status.bsky.app/history.atom" { fail prefect.problem("unapproved status feed") }
+    o
+}
+fn clean_update(html:str) -> str {
+    let parts=html.split("<")
+    let text=parts[0].clone()
+    for i in 1..parts.len() {
+        let body=parts[i].split(">")
+        if body.len()>1 { text.push(" "); text.push(body[1]) }
+    }
+    let decoded=text.replace("&lt;","<").replace("&gt;",">").replace("&quot;","\"").replace("&#39;","'").replace("&apos;","'").replace("&nbsp;"," ").replace("&amp;","&")
+    std.text.join(decoded.split_whitespace()," ")
+}
+fn status_step(page:str, old:std.json.Value, feed:str, at:f64) -> Changes fails { prefect.Problem } {
+    if !feed.contains("http://www.w3.org/2005/Atom") || !feed.trim().ends_with("</feed>") { fail prefect.problem("invalid status feed") }
+    let state=prefect.parse("{}")?
+    let events:Vec<std.json.Value>=[]
+    let rows=feed.split("<entry>")
+    if rows.len()==1 && (feed.contains("<entry") || old.len()>0) { fail prefect.problem("missing Atom entries") }
+    for i in 1..rows.len() {
+        let row=rows[i]
+        let id=fragment(row,":Incident/","</id>")
+        if id.is_empty() { continue }
+        let title=clean_update(fragment(row,"<title>","</title>"))
+        let url=fragment(row,"href=\"","\"")
+        let updated=fragment(row,"<updated>","</updated>")
+        let _=stamp(updated)?
+        let update=fragment(row,"</small>","</p>")
+        let status=clean_update(fragment(update,"<strong>","</strong>"))
+        let parts=update.split("</strong>")
+        if !row.contains("</entry>") || status.is_empty() || parts.len()<2 || !parts[1].trim().starts_with("-") || !val(state,id).is_null() {
+            fail prefect.problem("unreadable update for $id")
+        }
+        let rest=parts[1].trim()
+        let body=shorten(clean_update(rest[1..]),500)
+        let label=std.text.ascii_lower_str(status)
+        let closed=label=="completed" || label=="resolved"
+        let prev=val(old,id)
+        let entry=prefect.parse("{\"updated\":${prefect.json(updated)},\"closed\":$closed}")?
+        state=put(state,id,entry)?
+        if closed && (prev.is_null() || flag(prev,"closed")) { continue }
+        if txt(prev,"updated")==updated && flag(prev,"closed")==closed { continue }
+        let kind=if closed { "status-page.recovered" } else { "status-page.incident" }
+        let resource="status-page.$page.$id"
+        let summary="$page · $title · $status: $body $url"
+        let payload=prefect.parse("{\"summary\":${prefect.json(summary)},\"status\":${prefect.json(status)},\"updated\":${prefect.json(updated)}}")?
+        let event=alert(resource,"$page: $title",kind,updated,at,payload)?
+        events.push(put(event,"id",.Str(event_id("$resource:$updated")))?)
+    }
+    Changes {state,events}
+}
+fn status_watch(o:StatusPage) -> Changes needs { http.Client,prefect.Api,prefect.Report,std.sys.Clock,std.sys.Random } fails { prefect.Problem } {
+    let old=load_state("status-page-${o.page}")?
+    prefect.retry_task("read_feed",.None,[2,5,10],true,{ _ => try {
+        let r=request_web(.Get,o.feed,.Null,"",15000,false)?
+        if r.status!=200 { fail prefect.problem("status HTTP ${r.status}") }
+        let feed=std.text.from_utf8(r.body) catch { _ => fail prefect.problem("invalid Atom encoding") }
+        status_step(o.page,old,feed,epoch())?
+    } })?.value
+}
+test "Atom incidents replay, close and seed silently" {
+    let feed=r#"<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>tag:x:Incident/test</id><updated>2026-01-01T00:00:00Z</updated><title>Feed</title><content><![CDATA[<small>now</small><br/><strong>Investigating</strong> - issue</p>]]></content></entry></feed>"#
+    let empty=prefect.parse("{}")?
+    let opened=status_step("x",empty,feed,123.0)?
+    assert opened.events.len()==1
+    assert status_step("x",opened.state,feed,124.0)?.events.is_empty()
+    let closed=feed.replace("Investigating","Resolved").replace("00:00:00","00:01:00")
+    assert status_step("x",empty,closed,125.0)?.events.is_empty()
+    let ended=status_step("x",opened.state,closed,125.0)?
+    assert txt(ended.events[0],"event")=="status-page.recovered"
+    assert status_step("x",ended.state,closed.replace("00:01","00:02"),126.0)?.events.is_empty()
+    assert (try status_step("x",opened.state,feed.replace("</small>",""),126.0)) is .Err
+}

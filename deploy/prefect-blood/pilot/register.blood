@@ -4,13 +4,18 @@ fn deployment(policy: std.json.Value, current: std.json.Value, version: str) -> 
     let name = prefect.field(policy, "name")?
     let form = form_schema(name)?
     let params = prefect.member(policy, "parameters")?
-    if name == "diagnostics" { let _ = prefect.bind(diagnostics_form(), params)? }
-    else if name == "archive-key-watch" { let _ = archive_keys(params)? }
-    else if name == "ecosystem-watch" || name == "fleet-health" || name == "relay-health" || name == "watch-stream" { let _ = prefect.bind(fleet_form(), params)? }
-    else { let _ = prefect.bind(backup_form(), params)? }
-    let owner = if name == "archive-key-watch" || name == "relay-health" || name == "watch-stream" {
-        "heavypad-pool"
-    } else { "blood-home" }
+    match name {
+        "diagnostics" => { let _ = prefect.bind(diagnostics_form(), params)? }
+        "backup-freshness" => { let _ = prefect.bind(backup_form(), params)? }
+        "mcp-fleet-health" => { let _ = prefect.bind(mcp_form(), params)? }
+        "status-page-bluesky" => { let _ = status_options(params)? }
+        "archive-key-watch" => { let _ = archive_keys(params)? }
+        _ => { let _ = prefect.bind(fleet_form(), params)? }
+    }
+    let owner = match name {
+        "status-page-bluesky" | "spindle-ci-watch" | "archive-key-watch" | "relay-health" | "watch-stream" => "heavypad-pool",
+        _ => "blood-home",
+    }
     prefect.deployment(policy, current, version, owner, form)?
 }
 
@@ -18,7 +23,7 @@ fn register(raw: str, version: str, apply: bool) needs { prefect.Api, std.sys.St
     let policy = prefect.parse(raw)?
     let name = prefect.field(policy, "name")?
     let _ = form_schema(name)?
-    let current = prefect.existing(name)?
+    let current = if name=="status-page-bluesky" { prefect.lookup("status-page",name)? } else { prefect.existing(name)? }
     let body = deployment(policy, current, version)?
     if !apply { return prefect.output(body)? }
     let id = prefect.register(current, body)?
@@ -60,4 +65,12 @@ test "fleet registration rejects foreign owners and unexpected parameters" {
     let old = prefect.parse(r#"{"name":"fleet-health","paused":false,"flow_id":"2d33cf97-f404-442e-b131-b694e48d78bf","work_pool_name":"heavypad-pool"}"#)?
     assert (try deployment(policy, old, "test")) is .Err
     assert (try prefect.bind(fleet_form(), prefect.parse(r#"{"command":"oops"}"#)?)) is .Err
+}
+
+test "MCP defaults and an explicitly empty quiet list stay distinct" {
+    let o=prefect.bind(mcp_form(),prefect.parse("{}")?)?
+    assert o.quiet is .None && o.connect_timeout_s==20.0
+    let explicit=prefect.bind(mcp_form(),prefect.parse(r#"{"quiet":[],"connect_timeout_s":2.5}"#)?)?
+    assert explicit.quiet is .Some(q) && q.is_empty()
+    assert (try status_options(prefect.parse("{}")?)) is .Err
 }

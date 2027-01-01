@@ -66,6 +66,30 @@ blood_deployments:
     schedules:
       - schedule: {cron: '*/5 * * * *', timezone: UTC}
         active: true
+  - name: spindle-ci-watch
+    tags: [watch, heavypad]
+    parameters: {}
+    concurrency_limit: 1
+    concurrency_options: {collision_strategy: CANCEL_NEW}
+    schedules:
+      - schedule: {cron: '*/5 * * * *', timezone: UTC}
+        active: true
+  - name: status-page-bluesky
+    tags: [watch, heavypad]
+    parameters: {page: bluesky, feed: https://status.bsky.app/history.atom}
+    concurrency_limit: 1
+    concurrency_options: {collision_strategy: CANCEL_NEW}
+    schedules:
+      - schedule: {cron: '*/5 * * * *', timezone: UTC}
+        active: true
+  - name: mcp-fleet-health
+    tags: [watch, heavypad]
+    parameters: {}
+    concurrency_limit: 1
+    concurrency_options: {collision_strategy: CANCEL_NEW}
+    schedules:
+      - schedule: {cron: '12 * * * *', timezone: UTC}
+        active: true
 
 deployments:
   - name: phone-presence
@@ -147,35 +171,6 @@ deployments:
       collision_strategy: CANCEL_NEW
     schedules:
       - cron: "0 3 * * 1"
-        timezone: UTC
-        active: true
-
-  - name: spindle-ci-watch
-    entrypoint: flows/spindle_ci_watch.py:spindle_ci_watch
-    tags: [watch, heavypad]
-    description: Emit alert events when a CI run on heavypad's spindle is stuck
-    work_pool: *heavypad_phi
-    concurrency_limit:
-      limit: 1
-      collision_strategy: CANCEL_NEW
-    schedules:
-      - cron: "*/5 * * * *"
-        timezone: UTC
-        active: true
-
-  - name: status-page-bluesky
-    entrypoint: flows/status_page.py:status_page
-    tags: [watch, heavypad]
-    description: Emit alert events for new updates to incidents on status.bsky.app
-    work_pool: *heavypad_phi
-    parameters:
-      page: bluesky
-      feed: https://status.bsky.app/history.atom
-    concurrency_limit:
-      limit: 1
-      collision_strategy: CANCEL_NEW
-    schedules:
-      - cron: "*/5 * * * *"
         timezone: UTC
         active: true
 
@@ -379,37 +374,6 @@ deployments:
     schedules:
       - cron: "0 8 * * *"
         timezone: UTC
-
-  - name: mcp-fleet-health
-    entrypoint: flows/mcp_fleet_health.py:mcp_fleet_health
-    tags: [watch, heavypad]
-    # The Python engine executes both steps inside its isolated workspace.
-    # The trusted registration clone already has the exact commit.
-    pull:
-      - prefect.deployments.steps.run_shell_script:
-          stream_output: true
-          script: |
-            bash -eo pipefail -c 'mkdir flow-source && git -C "$HOME/.local/share/prefect-home/registration/source" archive "${MPS_PIN#@}" flows | tar -x -C flow-source'
-      - prefect.deployments.steps.set_working_directory:
-          directory: flow-source
-    work_pool:
-      name: blood-home
-      job_variables:
-        command: >-
-          uv run --no-project --with prefect==3.9.3
-          --with fastmcp==4.1.3 --with fastmcp-slim==4.1.3
-          prefect flow-run execute
-        env:
-          MPS_PIN: "{{ $MPS_PIN }}"
-          PREFECT_UI_URL: https://prefect-server.waow.tech
-          PREFECT_LOCAL_STORAGE_PATH: /home/stoat/.local/share/prefect-home/results
-    concurrency_limit:
-      limit: 1
-      collision_strategy: CANCEL_NEW
-    schedules:
-      - cron: '12 * * * *'
-        timezone: UTC
-        active: true
 
   - name: bufo-traffic
     entrypoint: flows/bufo_traffic.py:bufo_traffic

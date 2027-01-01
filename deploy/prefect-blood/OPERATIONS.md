@@ -6,7 +6,7 @@ both run parameters and the UI schema. Steps return typed values and
 `after` records their dependency automatically. Context attaches log lines and artifacts
 to the current task. The compiled worker also supplies the CLI.
 
-* `worker schema NAME` works offline for all six native flows.
+* `worker schema NAME` works offline for all native flows.
 * `worker plan VERSION POLICY_JSON` resolves an existing HeavyPad deployment
   and prints its proposed registration. `worker register VERSION POLICY_JSON`
   upserts that deployment by name and flow ID. Both refuse paused deployments. Registration requires the blood-home pool. These commands target the local Zig API on HeavyPad.
@@ -67,22 +67,30 @@ uses a trusted absolute BLOOD_EXECUTOR with one UUID argument. That executor
 owns flow state and environment setup. checks/python_canary.py demonstrates
 this contract on the unscheduled canary. That legacy route is disabled in the installed unit.
 
-## Python process route
+## Native monitoring
 
-mcp-fleet-health retains its Python client, concurrency limit and hourly
-schedule. ops/routes.json binds the deployment UUID to a trusted absolute uv
-binary and argument vector. The deployment command must match. The worker
-merges approved environment keys, sets Prefect run identity, creates a private
-temporary working directory and controls output streaming. Python's
-`prefect flow-run execute` handles pull steps and flow execution. Its first
-step extracts the flows subtree at MPS_PIN from the trusted registration Git
-clone. Its second selects flow-source. Keep that clone and the uv cache
-available. Treat deployment edits as code execution privileges.
+* `spindle-ci-watch` reads the active spindle-kube journal. A waiting slot counts
+  until workflow start. After 15 minutes, check last output using a short-lived
+  offline Alpine container reading only file metadata from the private log tree.
+  Keep the pinned local image available. Finished logs disappear, so the fixed
+  fallback replaces the old history-based silence threshold. The held and
+  stalled limits remain 45 and 20 minutes. Missing evidence fails the check.
+* `status-page-bluesky` stays under the flow named `status-page`. The Atom
+  reader accepts the reviewed Bluesky feed. Checkpoint and event identifiers
+  match the previous deployment. Missing updates fail before checkpointing.
+* `mcp-fleet-health` initializes public Atlas peers in parallel. Successful
+  connections feed one discovery task. The default quiet list includes
+  Atmosphere MCP. An explicit empty list reports every failure. Check the
+  markdown artifact, negotiated versions and per-server tool counts.
+  Cloud recovery still uses the Python definition.
 
-To return just this flow to Python's worker, restore the mcp-fleet-health
-block from 4096785, push both mirrors and verify the next scheduled runs
-on heavypad-pool after green registration. The old route is then inert.
-Never change a pool while the affected flow is running.
+Use `worker preview-spindle`, `worker preview-status` and `worker preview-mcp`
+with the worker environment for live reads without writes to Prefect.
+Before rollback, drain both pools and restore the three YAML blocks and
+matching units and routes from 2f6f479. The old Spindle source is stale.
+Keep the Kubernetes reader or replace that monitor before relying on it.
+
+## Resource samples
 
 To compare releases run `uv run --no-project python ops/profile.py` on the
 host before and after. Save stdout outside the checkout. The first record
@@ -110,7 +118,7 @@ allows room for the Python supervisor and engine and is not reserved RAM.
   and restore the prior release with its matching unit, routes and any matching dependencies.
   Verify that it supports every assigned deployment first.
 * To return deployments to the Python pool, follow the [fleet](FLEET.md)
-  and [MCP](#python-process-route) instructions separately. The old
+  and [MCP](#native-monitoring) instructions separately. The old
   diagnostics and backup definitions and Python manifest blocks are
   in 316c192. Remove only the corresponding native policies when restoring
   those definitions. Keep the native registration bridge and worker while
@@ -128,7 +136,7 @@ and a manual Blood canary. These are the main capabilities to add by workload.
 * archive-key-watch, relay-health, watch-stream, spindle-ci-watch, albedo-alert-check,
   status-page-bluesky and energy-report need durable checkpoints, HTTP retries,
   variables and event publication.
-* mcp-atlas, strata-hourly, ingest, classify-emails and the Python mcp-fleet-health client
+* mcp-atlas, strata-hourly, ingest, classify-emails and mcp-fleet-health
   motivate concurrent submission, fan-out, joins and partial failure handling.
 * analytics-maintenance, transform, costs, bufo-traffic, brief, docket and the email
   jobs need data access, leases, snapshots and external clients. Dagster retains dbt.

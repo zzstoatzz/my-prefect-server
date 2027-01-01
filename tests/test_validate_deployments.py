@@ -3,7 +3,6 @@
 import copy
 import importlib.util
 import json
-import shlex
 from pathlib import Path
 
 import pytest
@@ -232,21 +231,20 @@ def test_blood_rejects_a_second_schedule_or_python_entrypoint(config):
     assert any("unexpected Blood policy field" in e for e in errors)
 
 
-def test_blood_process_route_matches_the_live_python_environment(config):
-    dep = deployment(config, "mcp-fleet-health")
-    routes = json.loads((ROOT / "deploy/prefect-blood/ops/routes.json").read_text())
-    route = routes["05b19ef0-225e-4a4e-96af-e28971d5f91a"]
-    pool = dep["work_pool"]
-    assert pool["name"] == "blood-home"
-    variables = pool["job_variables"]
-    assert route["command"] == variables["command"]
-    assert [Path(route["program"]).name, *route["args"]] == shlex.split(variables["command"])
-    assert set(route["env_keys"]) == set(variables["env"])
-    assert "fastmcp==4.1.3" in route["args"] and "fastmcp-slim==4.1.3" in route["args"]
-    assert route["args"][-3:] == ["prefect", "flow-run", "execute"]
-    assert dep["concurrency_limit"] == {"limit": 1, "collision_strategy": "CANCEL_NEW"}
-    assert dep["schedules"] == [{"cron": "12 * * * *", "timezone": "UTC", "active": True}]
-    checkout, cd = dep["pull"]
-    script = checkout["prefect.deployments.steps.run_shell_script"]["script"]
-    assert 'archive "${MPS_PIN#@}" flows' in script
-    assert cd["prefect.deployments.steps.set_working_directory"]["directory"] == "flow-source"
+def test_trio_keeps_one_native_route_and_schedule(config):
+    native = {d["name"]: d for d in config["blood_deployments"]}
+    ops = ROOT / "deploy/prefect-blood/ops"
+    assert json.loads((ops / "routes.json").read_text()) == {}
+    for name in ("spindle-ci-watch", "status-page-bluesky", "mcp-fleet-health"):
+        mcp = name == "mcp-fleet-health"
+        unit = ops / ("prefect-blood.service" if mcp else "process-worker.conf")
+        line = next(v for v in unit.read_text().splitlines() if "BLOOD_NATIVE_ROUTES=" in v)
+        routes = json.loads(line.split("BLOOD_NATIVE_ROUTES=")[1].rstrip("'"))
+        assert list(routes.values()).count(name) == 1
+        dep = native[name]
+        assert dep["concurrency_limit"] == 1
+        assert dep["concurrency_options"] == {"collision_strategy": "CANCEL_NEW"}
+        cron = "12 * * * *" if mcp else "*/5 * * * *"
+        assert dep["schedules"] == [
+            {"schedule": {"cron": cron, "timezone": "UTC"}, "active": True}
+        ]

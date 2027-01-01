@@ -1,0 +1,149 @@
+namespace pilot
+
+// Only the controller knows about queued pipelines. Waiting for a slot
+// inside a pipeline is a separate wait, ending at workflow start.
+struct Board {
+    running: std.json.Value
+    waiting: std.json.Value
+    finish: f64
+}
+fn attr(line:str,key:str) -> str {
+    for field in line.split_whitespace() {
+        if field.starts_with("$key=") { return field[key.len()+1..].clone() }
+    }
+    ""
+}
+fn board(raw:str) -> Board fails { prefect.Problem } {
+    let running=prefect.parse("{}")?
+    let waiting=prefect.parse("{}")?
+    let finish=0.0
+    for line in raw.lines() {
+        let parts=line.split_whitespace()
+        if parts.is_empty() { continue }
+        let t=std.num.parse_f64(parts[0]) ?? fail prefect.problem("invalid journal timestamp")
+        let id=attr(line,"workflow_id")
+        if line.contains("Started Tangled Spindle") || line.contains("Stopped Tangled Spindle") {
+            running=prefect.parse("{}")?
+            let .Object { keys,values }=waiting.clone() else { fail prefect.problem("bad queue") }
+            for i in 0..keys.len() {
+                if keys[i].starts_with("slot:") { waiting=put(waiting,keys[i],.Null)? }
+            }
+        } else if line.contains("pipeline enqueued successfully") {
+            let key=attr(line,"id")
+            if key.is_empty() { fail prefect.problem("missing pipeline") }
+            waiting=put(waiting,key,numeric(t)?)?
+        } else if line.contains("job/engine: starting all workflows") {
+            waiting=put(waiting,attr(line,"pipeline"),.Null)?
+        } else if line.contains("job/engine: waiting for slot") {
+            waiting=put(waiting,"slot:$id",numeric(t)?)?
+        } else if line.contains("job/engine: workflow started") {
+            if id.is_empty() || attr(line,"engine")!="kubernetes" { fail prefect.problem("unexpected spindle workflow") }
+            waiting=put(waiting,"slot:$id",.Null)?
+            let job=attr(line,"job_id")
+            let label="${attr(line,"repo")} ${attr(line,"workflow")}"
+            running=put(running,id,prefect.parse("{\"job\":${prefect.json(job)},\"since\":${prefect.json(t)},\"label\":${prefect.json(label)}}")?)?
+        } else if line.contains("job/engine: workflow finished") {
+            if id.is_empty() { fail prefect.problem("missing finished workflow") }
+            waiting=put(waiting,"slot:$id",.Null)?
+            running=put(running,id,.Null)?
+            finish=t
+        } else if line.contains("job/engine: all workflows completed") {
+            let job=attr(line,"job_id")
+            let .Object { keys,values }=running.clone() else { fail prefect.problem("bad workflow state") }
+            for j in 0..keys.len() {
+                if !job.is_empty() && txt(values[j],"job")==job { running=put(running,keys[j],.Null)? }
+            }
+        }
+    }
+    if finish==0.0 { fail prefect.problem("no spindle-kube completions in journal") }
+    Board {running,waiting,finish}
+}
+fn ci_board() -> Board needs { std.sys.Process } fails { prefect.Problem } {
+    let filter="job/engine: (starting all workflows|waiting for slot|workflow started|workflow finished|all workflows completed)|pipeline enqueued successfully|^(Started|Stopped) Tangled Spindle"
+    let raw=run_command("journalctl",["-u","spindle-kube","--since","14 days ago","--no-pager","-o","short-unix","--grep",filter],30)?
+    let b=board(raw)?
+    if run_command("systemctl",["is-active","spindle-kube"],5)? !="active" { fail prefect.problem("spindle-kube offline") }
+    b
+}
+
+// The controller's private state directory is inaccessible to the worker.
+// Read only mtimes and filenames from its logs via a fixed, offline helper.
+fn log_times() -> str needs { std.sys.Process } fails { prefect.Problem } {
+    let data=run_command("docker",["-H","unix:///var/run/docker.sock","run","--rm","--pull=never","--network=none","--read-only","--cap-drop=ALL","--cap-add=DAC_OVERRIDE","--security-opt=no-new-privileges","--memory=32m","--pids-limit=16","--mount","type=bind,src=/var/lib/private/spindle-kube/logs/logs,dst=/logs,readonly","sha256:3ea06e4cb95e726ea6c6cc4377570ac4c4050d78710004cbd631ca809daf7e8e","sh","-ec","find /logs -type f -exec stat -c '%Y %n' {} + && echo OK"],15)?
+    if !data.ends_with("OK") { fail prefect.problem("spindle log timestamps unavailable") }
+    data
+}
+fn ci_step(b:Board, times:str, old:std.json.Value, now:f64) -> Changes fails { prefect.Problem } {
+    let found=prefect.parse("{}")?
+    let .Object { keys,values }=b.running else { fail prefect.problem("invalid board") }
+    for i in 0..keys.len() {
+        let since=num(values[i],"since")?
+        let last=since
+        for line in times.lines() {
+            if line.ends_with("/${keys[i]}.log") {
+                let t=std.num.parse_f64(line.split_whitespace()[0]) ?? fail prefect.problem("invalid mtime")
+                if t>last { last=t }
+            }
+        }
+        let reason=if now-last>=900.0 { "silent for ${whole((now-last)/60.0)} min" } else if now-since>=2700.0 { "running for ${whole((now-since)/60.0)} min" } else { continue }
+        found=put(found,"spindle.run.${keys[i]}",.Str("CI ${txt(values[i],"label")} $reason on heavypad, started ${minute(since)}, ${b.waiting.len()} waiting. Workflow ${keys[i]}."))?
+    }
+    let .Object {keys: ids,values: stamps}=b.waiting else { fail prefect.problem("invalid queue") }
+    let stalled_since=now
+    for j in 0..stamps.len() { let t=stamps[j]
+        let start=t.as_f64() ?? fail prefect.problem("invalid queue timestamp")
+        if start<stalled_since { stalled_since=start }
+    }
+    if stalled_since<b.finish { stalled_since=b.finish }
+    if now-stalled_since>=1200.0 {
+        found=put(found,"spindle.queue",.Str("HeavyPad Spindle has ${ids.len()} waiting with no completions for ${whole((now-stalled_since)/60.0)} min."))?
+    }
+    let next=prefect.parse("{}")?
+    let events:Vec<std.json.Value>=[]
+    let .Object { keys: resources,values: summaries }=found else { fail prefect.problem("invalid incidents") }
+    for i in 0..resources.len() {
+        let key=resources[i]
+        let since=num(old,key) ?? now
+        let onset=if key=="spindle.queue" { stalled_since } else { num(val(b.running,key[12..]),"since")? }
+        next=put(next,key,numeric(since)?)?
+        if val(old,key).is_null() {
+            events.push(alert(key,key,"spindle.ci.stuck",seed_time(onset),now,put(prefect.parse("{}")?,"summary",summaries[i])?)?)
+        }
+    }
+    let .Object { keys: prior,values: starts }=old else { fail prefect.problem("bad spindle state") }
+    for j in 0..prior.len() { let key=prior[j]
+        let since=num(old,key)?
+        if val(next,key).is_null() {
+            let message="$key is no longer stuck, after ${whole((now-since)/60.0)} min."
+            events.push(alert(key,key,"spindle.ci.recovered",seed_time(since),now,put(prefect.parse("{}")?,"summary",.Str(message))?)?)
+        }
+    }
+    Changes {state:next,events,report:"spindle-kube last finish ${minute(b.finish)}, ${keys.len()} running, ${ids.len()} waiting"}
+}
+fn spindle_watch() -> Changes needs { prefect.Api,prefect.Report,std.sys.Clock,std.sys.Random,std.sys.Process } fails { prefect.Problem } {
+    let b=prefect.step("read_board",{ => try ci_board() })?.value
+    let times=""
+    let .Object {keys,values}=b.running else { fail prefect.problem("invalid spindle board") }
+    for j in 0..values.len() { let v=values[j]; if epoch()-num(v,"since")? >=900.0 { times=log_times()?; break } }
+    let changes=ci_step(b,times,load_state("spindle-ci-watch")?,epoch())?
+    prefect.log(.None,20,changes.report)?
+    changes
+}
+
+test "Spindle distinguishes a waiting slot from silent, active and recovered runs" {
+    let history="1 job/engine: workflow finished workflow_id=old\n2 pipeline enqueued successfully id=p\n3 job/engine: starting all workflows pipeline=p\n4 job/engine: waiting for slot workflow_id=r"
+    let empty=prefect.parse("{}")?
+    assert ci_step(board(history)?,"",empty,1300.0)?.events.len()==1
+    let b=board("$history\n5 job/engine: workflow started workflow_id=r engine=kubernetes repo=test workflow=check")?
+    assert b.waiting.len()==0
+    assert ci_step(b,"1299 /logs/a/r.log",empty,1300.0)?.events.is_empty()
+    let stuck=ci_step(b,"",empty,1300.0)?
+    assert stuck.events.len()==1
+    assert txt(stuck.events[0],"id")==txt(ci_step(b,"",empty,1400.0)?.events[0],"id")
+    assert board("$history\n6 Started Tangled Spindle restricted Kubernetes pilot.")?.waiting.len()==0
+    assert ci_step(b,"",stuck.state,1400.0)?.events.is_empty()
+    let recovered=ci_step(b,"1499 /logs/a/r.log",stuck.state,1500.0)?
+    assert txt(recovered.events[0],"event")=="spindle.ci.recovered"
+    assert ci_step(b,"2999 /logs/a/r.log",empty,3000.0)?.events.len()==1
+    assert (try board("")) is .Err
+}
