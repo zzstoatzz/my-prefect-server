@@ -5,6 +5,7 @@ import os
 import subprocess
 import time
 import urllib.request
+from uuid import UUID
 
 
 def api(path, data=None):
@@ -82,6 +83,10 @@ def run():
             timeout=60,
             check=attempt > 0,
         )
+        states = api(f"flow_run_states/?flow_run_id={rid}")
+        running = [s for s in states if s["type"] == "RUNNING"]
+        assert len(running) == 1
+        assert UUID(running[0]["state_details"]["transition_id"]).version == 4
         if attempt == 0:
             assert api(path)["state_type"] == "FAILED"
             assert api("variables/name/archive-key-watch")["value"]["makeworld"]["status"] == "idle"
