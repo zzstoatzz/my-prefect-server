@@ -1,0 +1,71 @@
+namespace pilot
+
+// This is Dagster's existing handoff contract. It owns its lock, job launch,
+// and reattachment by Prefect UUID. Never infer a new ID on a retry.
+priv const HUB_RELEASE: str = "/home/stoat/dagster-hub/current"
+
+fn dagster_job(id: str, root: str, base: std.sys.EnvMap) -> std.sys.Command fails { prefect.Problem } {
+    let checked = prefect.checked(id)?
+    let bin = "$root/.venv/bin"
+    let cmd = std.sys.command("$bin/python")
+    for arg in ["-m","hub_dagster.bridge",checked.clone()] { std.sys.arg(mut cmd,arg) }
+    std.sys.in_dir(mut cmd,root)
+    std.sys.timeout(mut cmd,1740_000_000_000)
+    let path = base.get("PATH") ?? ""
+    let env = base.clone()
+    for (key,value) in [
+        ("PATH","$bin:$path"),
+        ("HUB_DAGSTER_ROOT",root.clone()),
+        ("DAGSTER_HOME","/home/stoat/.local/share/dagster-hub"),
+        ("ANALYTICS_DB_PATH","/home/stoat/prefect-analytics/analytics.duckdb"),
+        ("LLM_SPEND_LOG_PATH","/home/stoat/prefect-analytics/llm-spend.jsonl"),
+        ("PREFECT_UI_URL","https://prefect-server.waow.tech"),
+        ("PREFECT__FLOW_RUN_ID",checked.clone()),
+    ] {
+        env = (move env).set(key,value) catch { _ => fail prefect.problem("invalid bridge environment") }
+    }
+    let entries: Vec<str> = []
+    for pair in env.entries_bytes() {
+        let key = pair.key.to_str() ?? fail prefect.problem("invalid environment key")
+        let value = pair.value.to_str() ?? fail prefect.problem("invalid environment value")
+        entries.push("$key=$value")
+    }
+    cmd.env = .Some(entries)
+    cmd
+}
+
+fn run_bridge() -> prefect.Finish needs { std.sys.Process, prefect.Report, prefect.Settings } fails { prefect.Problem } {
+    let cmd = dagster_job(prefect.Report.flow_id(), HUB_RELEASE, prefect.Settings.snapshot())?
+    let options = std.sys.SpawnOptions.piped()
+    // Stay in the worker-managed process group so cancellation reaches the bridge.
+    options.own_group = false
+    options.stdout = .Inherit
+    options.stderr = .Inherit
+    let child = std.sys.spawn_io(cmd,options) catch { _ => fail prefect.problem("cannot start Dagster bridge") }
+    let status = child.close_exit() catch { _ => fail prefect.problem("Dagster bridge timed out or failed to exit") }
+    match status {
+        .Code { code } => if code != 0 { fail prefect.problem("Dagster bridge exited $code") },
+        .Signal { number } => fail prefect.problem("Dagster bridge stopped by signal $number"),
+        .Unknown => fail prefect.problem("unknown Dagster bridge exit"),
+    }
+    prefect.Finish {}
+}
+
+test "Dagster handoff preserves the Prefect run ID and prepends the release path" {
+    let id = "aa0a8e3b-2cbb-4c20-b91b-0ada53c0f671"
+    let base = std.sys.EnvMap.empty().set("PATH","/bin")?
+    let cmd = dagster_job(id,"/fixture",base)?
+    assert cmd.program == "/fixture/.venv/bin/python"
+    assert cmd.args == ["-m","hub_dagster.bridge",id.clone()]
+    assert cmd.cwd == "/fixture" && cmd.timeout_ns == 1740_000_000_000
+    let env = cmd.env ?? fail prefect.problem("missing environment")
+    assert env.contains("PATH=/fixture/.venv/bin:/bin") && env.contains("PREFECT__FLOW_RUN_ID=$id")
+    assert (try dagster_job("bad","/fixture",base)) is .Err
+}
+
+fn transform() -> prefect.Finish needs { std.sys.Process, prefect.Report, prefect.Settings, std.sys.Clock, std.tasks.Tasks } fails { prefect.Problem } {
+    let result = with_timeout(std.time.seconds(1800)) { try run_bridge() } catch { _ =>
+        fail prefect.Problem { cause: .TimedOut, message: "Flow run exceeded timeout of 1800 seconds" }
+    }
+    result?
+}

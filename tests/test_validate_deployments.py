@@ -300,3 +300,24 @@ def test_home_canary_stays_manual(config):
     assert policies["canary"]["schedules"] == []
     policies["canary"]["schedules"] = policies["phi-curation"]["schedules"]
     assert any("canary: trigger-only" in error for error in check(config)[0])
+
+
+def test_transform_requires_one_unchanged_automation(config):
+    from scripts.process_routes import SPECIAL, check_triggers
+
+    policy = next(d for d in config["blood_deployments"] if d["name"] == "transform")
+    trigger = dict(policy["triggers"][0], posture="Reactive", threshold=1)
+    action = {"type": "run-deployment", "deployment_id": SPECIAL["background"]["transform"]}
+    row = {"enabled": True, "trigger": trigger, "actions": [action]}
+    check_triggers([policy], [row])
+    for bad in [
+        [],
+        [row, row],
+        [dict(row, enabled=False)],
+        [dict(row, trigger=dict(trigger, expect=["prefect.flow-run.Failed"]))],
+        [dict(row, actions=[dict(action, schedule_after=30)])],
+    ]:
+        with pytest.raises(ValueError):
+            check_triggers([policy], bad)
+    policy["triggers"] = []
+    assert any("classify-emails" in error for error in check(config)[0])

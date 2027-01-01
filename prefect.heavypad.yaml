@@ -11,6 +11,21 @@ pull:
 # The Blood CLI supplies entrypoints and OpenAPI schemas from its typed flows.
 # Only the Python list below is consumed by prefect deploy --all.
 blood_deployments:
+  - name: transform
+    tags: [pipeline, heavypad]
+    description: "None"
+    parameters: {}
+    concurrency_limit: 1
+    concurrency_options: {collision_strategy: CANCEL_NEW}
+    schedules: []
+    # Preserve the existing server automation and verify its target at each registration.
+    triggers:
+      - type: event
+        expect: [prefect.flow-run.Completed]
+        match_related:
+          prefect.resource.name: classify-emails
+          prefect.resource.role: deployment
+        enabled: true
   - name: mcp-atlas
     tags: [publish, heavypad]
     description: "None"
@@ -570,36 +585,6 @@ deployments:
           ANALYTICS_DB_PATH: /home/stoat/prefect-analytics/analytics.duckdb
           LLM_SPEND_LOG_PATH: /home/stoat/prefect-analytics/llm-spend.jsonl
           PREFECT_LOCAL_STORAGE_PATH: /home/stoat/prefect-analytics/storage
-          PREFECT_UI_URL: https://prefect-server.waow.tech
-  - name: transform
-    tags:
-    - pipeline
-    - heavypad
-    entrypoint: flows/transform.py:transform
-    path: /home/stoat/dagster-hub/current
-    concurrency_limit:
-      limit: 1
-      collision_strategy: CANCEL_NEW
-    triggers:
-    - type: event
-      expect:
-      - prefect.flow-run.Completed
-      match_related:
-        prefect.resource.name: classify-emails
-        prefect.resource.role: deployment
-      enabled: true
-    pull:
-    - prefect.deployments.steps.set_working_directory:
-        directory: /home/stoat/dagster-hub/current
-    work_pool:
-      name: heavypad-background-pool
-      job_variables:
-        command: /home/stoat/dagster-hub/current/.venv/bin/prefect flow-run execute
-        env:
-          HUB_DAGSTER_ROOT: /home/stoat/dagster-hub/current
-          DAGSTER_HOME: /home/stoat/.local/share/dagster-hub
-          ANALYTICS_DB_PATH: /home/stoat/prefect-analytics/analytics.duckdb
-          LLM_SPEND_LOG_PATH: /home/stoat/prefect-analytics/llm-spend.jsonl
           PREFECT_UI_URL: https://prefect-server.waow.tech
   - name: brief
     tags:

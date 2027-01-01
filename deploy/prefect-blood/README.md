@@ -6,6 +6,8 @@ The client and process worker live in [prefect-blood](https://knotless.dev/zzsto
 
 The [default process pool](PROCESS.md) runs watch-stream, relay-health and archive-key-watch natively alongside the remaining Python deployments.
 
+[Transform](pilot/transform.blood) runs on the background worker when `classify-emails` completes. Blood passes the Prefect run ID to Dagster’s existing Python bridge so a retry can reattach. Registration checks the original automation before and after updating the deployment. Install [the background routes](ops/background-native.conf) alongside `special-worker.conf` only on `prefect-heavypad-worker@background.service`. Keep the old process route until registration verifies the native entrypoint.
+
 ## check a build
 
 On HeavyPad, use Blood 0.0.19 with Clang and LLD. The package manifest pins a Knotless commit and the lockfile verifies its contents.

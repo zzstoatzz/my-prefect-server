@@ -32,6 +32,7 @@ def main():
             "deploy/prefect-blood/ops/prefect-blood.service",
             "deploy/prefect-blood/ops/routes.json",
             "deploy/prefect-blood/ops/process-worker.conf",
+            "deploy/prefect-blood/ops/*-native.conf",
         ],
         check=True,
     )
@@ -44,6 +45,11 @@ def main():
         or drop_in.read_bytes() != Path("deploy/prefect-blood/ops/process-worker.conf").read_bytes()
     ):
         raise RuntimeError("Install the matching process worker and native routes first")
+    for policy in Path("deploy/prefect-blood/ops").glob("*-native.conf"):
+        kind = policy.name.removesuffix("-native.conf")
+        unit = drop_in.parent.parent / f"prefect-heavypad-worker@{kind}.service.d"
+        if (unit / policy.name).read_bytes() != policy.read_bytes():
+            raise RuntimeError(f"Install the matching {kind} native routes first")
     config = yaml.safe_load(Path("prefect.heavypad.yaml").read_text())
     policies = config["blood_deployments"]
     if not policies:

@@ -108,13 +108,27 @@ def test_native_cutover_requires_the_prior_approved_route():
 
 
 def test_special_routes_isolated_and_overlap():
-    from scripts.process_routes import DAGSTER, SPECIAL, compile_route, pool_name
+    from scripts.process_routes import DAGSTER, SPECIAL, compile_route, native_routes, pool_name
 
     assert set(SPECIAL) == {"background", "build", "interactive", "gardener"}
     seen = set(NATIVE) | set(contracts("@" + "a" * 40))
     rows = []
     for kind in SPECIAL:
         current = contracts("@" + "a" * 40, kind)
+        for key, name in native_routes(kind).items():
+            assert key not in seen
+            seen.add(key)
+            rows.append(
+                {
+                    "id": key,
+                    "name": name,
+                    "work_pool_name": pool_name(kind),
+                    "work_queue_name": "default",
+                    "entrypoint": "blood:" + name,
+                    "job_variables": {},
+                    "pull_steps": [],
+                }
+            )
         assert current and not seen.intersection(current)
         seen.update(current)
         for key, (d, route) in current.items():
@@ -131,9 +145,6 @@ def test_special_routes_isolated_and_overlap():
                     },
                 }
             )
-            if d["name"] == "transform":
-                assert route["program"] == DAGSTER
-                assert route["args"] == ["flow-run", "execute"]
             if d["name"] == "merge-approved":
                 assert d["pull"] == []
                 assert route["args"][-4:] == ["python", "-I", "-m", "prefect.engine"]
@@ -149,6 +160,19 @@ def test_special_routes_isolated_and_overlap():
             check_live(current, wrong, kind)
         with pytest.raises(ValueError):
             overlapping(new, staged, wrong, kind)
+    transform = SPECIAL["background"]["transform"]
+    assert native_routes("background")[transform] == "transform"
+    prior = compile_route(
+        {"command": DAGSTER + " flow-run execute", "env": {}}, "@" + "a" * 40, transform=True
+    )
+    assert prior["program"] == DAGSTER and prior["args"] == ["flow-run", "execute"]
+    current = contracts("@" + "a" * 40, "background")
+    live = next(r for r in rows if r["id"] == transform)
+    live["entrypoint"] = "flows/transform.py:transform"
+    live["job_variables"] = {"command": prior["command"], "env": {}}
+    assert overlapping(current, {transform: prior}, rows, "background")[transform] == prior
+    with pytest.raises(ValueError, match="unapproved migration"):
+        overlapping(current, {}, rows, "background")
     for cmd in [DAGSTER + " flow-run execute --extra", "/tmp/prefect flow-run execute"]:
         with pytest.raises(ValueError):
             compile_route({"command": cmd, "env": {}}, "@" + "a" * 40, transform=True)

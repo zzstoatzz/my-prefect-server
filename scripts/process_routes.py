@@ -17,13 +17,21 @@ OPS = ROOT / "deploy/prefect-blood/ops"
 POOL = "heavypad-pool"
 SPECIAL = json.loads((OPS / "special-deployments.json").read_text())
 DAGSTER = "/home/stoat/dagster-hub/current/.venv/bin/prefect"
-NATIVE = json.loads(
-    next(
-        line.removeprefix("Environment='BLOOD_NATIVE_ROUTES=").removesuffix("'")
-        for line in (OPS / "process-worker.conf").read_text().splitlines()
+
+
+def native_routes(kind):
+    path = OPS / ("process-worker.conf" if kind == "default" else f"{kind}-native.conf")
+    if kind in SPECIAL and not path.exists():
+        return {}
+    (line,) = [
+        line
+        for line in path.read_text().splitlines()
         if line.startswith("Environment='BLOOD_NATIVE_ROUTES=")
-    )
-)
+    ]
+    return json.loads(line.removeprefix("Environment='BLOOD_NATIVE_ROUTES=").removesuffix("'"))
+
+
+NATIVE = native_routes("default")
 UV = "/home/stoat/.local/bin/uv"
 EXTERNAL = "evergreen-timeline"
 # Separately registered by evergreen. Only authorize its reviewed launch contract.
@@ -104,7 +112,7 @@ def contracts(pin, kind="default"):
         if kind == "default"
         else SPECIAL[kind].copy()
     )
-    native = NATIVE if kind == "default" else {}
+    native = native_routes(kind)
     policies = {d["name"] for d in config["blood_deployments"]}
     for key, name in native.items():
         if name not in policies or ids.pop(name, None) != key:
@@ -132,7 +140,7 @@ def contracts(pin, kind="default"):
 
 
 def check_live(expected, rows, kind="default"):
-    native = NATIVE if kind == "default" else {}
+    native = native_routes(kind)
     live = {d["id"]: d for d in rows if d["work_pool_name"] == pool_name(kind)}
     if live.keys() != expected.keys() | native.keys():
         raise ValueError(f"{kind} pool membership changed")
@@ -160,10 +168,10 @@ def check_live(expected, rows, kind="default"):
             raise ValueError(f"launch contract differs for {definition['name']}")
 
 
-def live_rows():
+def live_rows(collection="deployments"):
     token = base64.b64encode(os.environ["PREFECT_API_AUTH_STRING"].encode()).decode()
     request = urllib.request.Request(
-        "http://127.0.0.1:14200/api/deployments/filter",
+        f"http://127.0.0.1:14200/api/{collection}/filter",
         data=b'{"limit":200}',
         headers={"Authorization": "Basic " + token, "Content-Type": "application/json"},
     )
@@ -173,9 +181,44 @@ def live_rows():
         return json.load(r)
 
 
+def check_triggers(policies, automations):
+    """Keep existing server automations intact. No delete/recreate gap."""
+    ids = {name: key for kind in ("default", *SPECIAL) for key, name in native_routes(kind).items()}
+    for policy in policies:
+        if not policy.get("triggers"):
+            continue
+        name = policy["name"]
+        target = ids[name]
+        matches = [
+            a
+            for a in automations
+            if a["enabled"]
+            and any(action.get("deployment_id") == target for action in a["actions"])
+        ]
+        if len(matches) != 1 or len(matches[0]["actions"]) != 1:
+            raise ValueError(f"{name}: expected exactly one active automation and action")
+        action = matches[0]["actions"][0]
+        trigger = matches[0]["trigger"]
+        (expected,) = policy["triggers"]
+        if (
+            action.get("type") != "run-deployment"
+            or action.get("parameters")
+            or action.get("job_variables")
+            or action.get("schedule_after")
+            or trigger.get("posture") != "Reactive"
+            or trigger.get("threshold") != 1
+            or trigger.get("match")
+            or trigger.get("after")
+            or trigger.get("for_each")
+            or trigger.get("within")
+            or any(trigger.get(key) != expected[key] for key in ("type", "match_related", "expect"))
+        ):
+            raise ValueError(f"{name}: automation differs from deployment policy")
+
+
 def overlapping(expected, previous, rows, kind="default"):
     """Only carry forward the approved version actually live at registration time."""
-    native = NATIVE if kind == "default" else {}
+    native = native_routes(kind)
     live = {d["id"]: d for d in rows if d["work_pool_name"] == pool_name(kind)}
     if live.keys() != expected.keys() | native.keys():
         raise ValueError(f"review {kind} pool membership before registration")
@@ -241,6 +284,8 @@ def main():
     if args.stage and not args.output:
         parser.error("--stage requires --output")
     rows = live_rows()
+    policies = yaml.safe_load((ROOT / "prefect.heavypad.yaml").read_text())["blood_deployments"]
+    check_triggers(policies, live_rows("automations"))
     pending = {}
     for kind in ("default", *SPECIAL):
         expected = contracts(os.environ["MPS_PIN"], kind)

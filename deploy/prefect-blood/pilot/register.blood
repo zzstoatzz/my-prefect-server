@@ -20,6 +20,7 @@ fn deployment(policy: std.json.Value, current: std.json.Value, version: str) -> 
         _ => { let _ = prefect.bind(fleet_form(), params)? }
     }
     let owner = match name {
+        "transform" => "heavypad-background-pool",
         "mcp-atlas" | "watch-tangled-pulls" | "canary" | "status-page-bluesky" | "spindle-ci-watch" | "archive-key-watch" | "relay-health" | "watch-stream" => "heavypad-pool",
         _ => "blood-home",
     }

@@ -104,10 +104,26 @@ def validate_deployments(config: dict, *, root: Path, release_pin: str | None = 
             "concurrency_limit",
             "concurrency_options",
             "description",
+            "triggers",
         }:
             errors.append(f"{name}: unexpected Blood policy field")
         schedules = dep.get("schedules")
-        if name in {"phi-pull-review", "canary"}:
+        if name == "transform":
+            if dep.get("triggers") != [
+                {
+                    "type": "event",
+                    "enabled": True,
+                    "expect": ["prefect.flow-run.Completed"],
+                    "match_related": {
+                        "prefect.resource.role": "deployment",
+                        "prefect.resource.name": "classify-emails",
+                    },
+                }
+            ]:
+                errors.append("transform: expected the classify-emails completion trigger")
+        elif "triggers" in dep:
+            errors.append(f"{name}: unreviewed native trigger")
+        if name in {"phi-pull-review", "canary", "transform"}:
             if schedules != []:
                 errors.append(f"{name}: trigger-only deployment must have no schedules")
         elif (

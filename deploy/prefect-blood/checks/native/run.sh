@@ -22,6 +22,9 @@ sed -i 's|https://plc.directory/|http://127.0.0.1:24973/doc/|;s|https://relay.wa
 sed -i 's|https://mcp.waow.tech/api/atlas.json|http://127.0.0.1:24973/ingest|;s/allow_http: true }/allow_http: true, allow_private_ips: true }/;s/delays: \[10,20\]/delays: [0,0]/g;s/delays: \[15\]/delays: [0]/' pilot/atlas.blood
 grep -q '127.0.0.1:24973/ingest' pilot/atlas.blood
 ! grep -Eq 'https://(plc.directory|relay[.1]|mcp.waow.tech/api)' pilot/atlas*.blood || exit 1
+sed -i "s|/home/stoat/dagster-hub/current|$dir/fixture|g" pilot/transform.blood
+grep -Fq "$dir/fixture" pilot/transform.blood
+! grep -Fq "/home/stoat/dagster-hub/current" pilot/transform.blood || exit 1
 blood build pilot -o fake
 container=$(docker run --pull=never --rm -d -p 127.0.0.1:24970:4200 --memory 512m --cpus 1 "$image")
 curl -fsS --noproxy '*' --retry-all-errors --retry 6 --retry-delay 1 http://127.0.0.1:24970/api/health >/dev/null
@@ -30,3 +33,4 @@ uv run --offline --no-project python "$base/checks/native/verify.py"
 uv run --offline --no-project python "$base/checks/native/home.py"
 uv run --offline --no-project python "$base/checks/native/pulls.py"
 uv run --offline --no-project python "$base/checks/native/atlas.py"
+uv run --offline --no-project python "$base/checks/native/transform.py"

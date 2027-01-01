@@ -48,6 +48,7 @@ fn workflow(name: str, params: std.json.Value, host: HostInputs) -> prefect.Fini
         return result?
     }
     match name {
+        "transform" => { let _ = prefect.bind(fleet_form(),params)?; transform()? }
         "mcp-atlas" => { let _ = prefect.bind(fleet_form(), params)?; crawl_atlas()? }
         "watch-tangled-pulls" => {
             let _ = prefect.bind(fleet_form(), params)?
@@ -83,7 +84,7 @@ fn form_schema(name: str) -> str fails { prefect.Problem } {
         "archive-key-watch" => prefect.schema(archive_form())?,
         "mcp-fleet-health" => prefect.schema(mcp_form())?,
         "status-page-bluesky" => prefect.schema(status_form())?,
-        "mcp-atlas" | "watch-tangled-pulls" | "canary" | "spindle-ci-watch" | "ecosystem-watch" | "watch-stream" | "relay-health" | "fleet-health" => prefect.schema(fleet_form())?,
+        "transform" | "mcp-atlas" | "watch-tangled-pulls" | "canary" | "spindle-ci-watch" | "ecosystem-watch" | "watch-stream" | "relay-health" | "fleet-health" => prefect.schema(fleet_form())?,
         "diagnostics" => prefect.schema(diagnostics_form())?,
         "backup-freshness" => prefect.schema(backup_form())?,
         _ => fail prefect.problem("unknown workflow"),
