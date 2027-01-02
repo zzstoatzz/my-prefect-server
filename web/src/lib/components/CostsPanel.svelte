@@ -35,18 +35,14 @@
 		return repo ? `https://tangled.org/zzstoatzz.io/${repo}` : null;
 	};
 
-	// LLM flows are Prefect flows defined in this repo's flows/ dir; link each to
-	// its source. Most map name→name.py; a few have differently-named files.
-	const FLOW_FILE = new Map<string, string>([
-		['rebuild-atlas', 'atlas.py'],
-		['pub-search-atlas', 'atlas.py'],
-		['phi-atlas', 'phi_atlas.py'],
-		['pds-records', 'pds_records.py'],
-		['phi-tag-maintenance', 'morning.py'],
-		['phi-memory-synthesis', 'compact.py']
+	// Historical spend can include retired deployments. Only link known sources.
+	const FLOW_FILE = new Map([
+		['classify-emails', 'classify'],
+		['docket', 'docket'],
+		['phi-atlas', 'memory'],
+		['phi-tag-maintenance', 'memory'],
+		['pub-search-atlas', 'pub_atlas']
 	]);
-	const flowUrl = (name: string) =>
-		`https://tangled.org/zzstoatzz.io/my-prefect-server/blob/main/flows/${FLOW_FILE.get(name) ?? name.replace(/-/g, '_') + '.py'}`;
 
 	// why thousands of calls cost a few dollars: prompt caching. cache reads bill
 	// at 0.1× input price, so the dollar figure is meant to look tiny next to the
@@ -204,11 +200,16 @@
 						<div>
 							<div class="flex items-baseline justify-between gap-3 text-sm">
 								<span class="truncate">
-									<span class="mr-1.5 text-xs text-gray-600">{i + 1}</span><a
-										href={flowUrl(f.flow_name)}
-										target="_blank"
-										rel="noopener"
-										class="text-gray-200 underline-offset-2 hover:text-white hover:underline">{f.flow_name}</a>
+									<span class="mr-1.5 text-xs text-gray-600">{i + 1}</span>
+									{#if FLOW_FILE.has(f.flow_name)}
+										<a
+											href={`https://tangled.org/zzstoatzz.io/my-prefect-server/blob/main/deploy/prefect-blood/pilot/${FLOW_FILE.get(f.flow_name)}.blood`}
+											target="_blank"
+											rel="noopener"
+											class="text-gray-200 underline-offset-2 hover:text-white hover:underline">{f.flow_name}</a>
+									{:else}
+										{f.flow_name}
+									{/if}
 								</span>
 								<span class="shrink-0 font-medium tabular-nums text-gray-50">{dollars(f.cost_usd)}</span>
 							</div>
