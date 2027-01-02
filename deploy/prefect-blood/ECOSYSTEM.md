@@ -10,7 +10,7 @@ Configure the site, namespace prefix, topical words, Tangled repository and coun
 
 Each source initializes silently on its first success. A failed source makes the run fail after saving available findings. No cursor is advanced for that source. The project variable stores seen URL hashes, pending signals and last counts. It grows with distinct matches. Search and feeds are bounded snapshots, so bursts, delayed indexing, edits to known links and older replies outside the search window may be missed. The first successful search for a new term also seeds silently.
 
-The flow saves pending signals before delivery. At most one per pass goes to Phi on loopback. Only the project, reason code and canonical URL cross the boundary. Phi checks policy and deduplicates private delivery by project and URL. A blocked decision is recorded as withheld. Uncertain receipts require inspection and are never automatically resent by Phi. Check the private receipt journal before clearing a pending signal. Never delete the checkpoint to force delivery. There is no public trigger.
+The flow saves pending signals before delivery. At most one per pass goes to Phi on loopback. Only the project, reason code and canonical URL cross the boundary. The watcher never writes to the operator. Phi reads the link and decides whether he hears about it, in her own words. She takes each project and URL once: `accepted` and `running` mean her run has it, `seen` means it finished. Never delete the checkpoint to force delivery. There is no public trigger.
 
 ## Experimental local replay
 

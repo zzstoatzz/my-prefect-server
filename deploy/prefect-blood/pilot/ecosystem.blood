@@ -164,10 +164,13 @@ fn deliver_signal(item:std.json.Value) -> str needs { prefect.Api,http.Client } 
     let token=block_token("phi-control-token")?
     let headers=put(plain_headers("Authorization","Bearer $token"),"Content-Type",.Str("application/json"))?
     let res=request_web(.Post,"http://127.0.0.1:8801/api/control/ecosystem",headers,item.encode(),25000,false)?
-    if res.status!=200 { fail prefect.problem("private report HTTP ${res.status}") }
-    let body=std.text.from_utf8(res.body) catch { _ => fail prefect.problem("invalid operator receipt") }
+    if res.status!=200 { fail prefect.problem("phi signal HTTP ${res.status}") }
+    let body=std.text.from_utf8(res.body) catch { _ => fail prefect.problem("invalid phi signal receipt") }
     let status=prefect.field(prefect.parse(body)?,"state")?
-    if status!="sent" && status!="withheld" { fail prefect.problem("unconfirmed operator receipt") }
+    // Phi reads the signal and decides what the operator hears. "accepted" and
+    // "running" mean her run has it; "seen" means it already finished. "sent"
+    // and "withheld" are the receipts of the Phi release before 2027-01-02.
+    if status!="accepted" && status!="running" && status!="seen" && status!="sent" && status!="withheld" { fail prefect.problem("unconfirmed phi signal receipt") }
     status
 }
 
