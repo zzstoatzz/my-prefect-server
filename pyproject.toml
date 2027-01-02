@@ -56,6 +56,7 @@ packages = ["packages/mps/src/mps", "hub_dagster"]
 mps = { workspace = true }
 prefect-sprites = { workspace = true }
 prefect-exe = { workspace = true }
+mcp-atlas = { git = "https://tangled.org/zzstoatzz.io/mcp-atlas.git", rev = "238d50fc7b97fd57129f787f1be2460f3c1a1614" }
 
 [tool.uv.workspace]
 members = ["packages/*"]
@@ -80,6 +81,9 @@ dev = [
     "umap-learn>=0.5",
     "prefect-sprites",
     "prefect-exe",
+    # The Spindle seed includes this Git distribution. Remove it when the
+    # seed is refreshed, or the offline resolver tries to rebuild sprites-py.
+    "mcp-atlas",
     "json5>=0.17.3",
     "pytest-xdist>=3.8.0",
 ]

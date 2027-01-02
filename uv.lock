@@ -2217,6 +2217,16 @@ wheels = [
 ]
 
 [[package]]
+name = "mcp-atlas"
+version = "0.1.0"
+source = { git = "https://tangled.org/zzstoatzz.io/mcp-atlas.git?rev=238d50fc7b97fd57129f787f1be2460f3c1a1614#238d50fc7b97fd57129f787f1be2460f3c1a1614" }
+dependencies = [
+    { name = "certifi" },
+    { name = "httpx" },
+    { name = "prefect" },
+]
+
+[[package]]
 name = "mcp-types"
 version = "2.3.0"
 source = { registry = "https://pypi.org/simple" }
@@ -2473,6 +2483,7 @@ dev = [
     { name = "fastmcp", extra = ["events"] },
     { name = "hdbscan" },
     { name = "json5" },
+    { name = "mcp-atlas" },
     { name = "numpy" },
     { name = "prefect-exe" },
     { name = "prefect-sprites" },
@@ -2517,6 +2528,7 @@ dev = [
     { name = "fastmcp", extras = ["events"], specifier = "==4.2.6" },
     { name = "hdbscan", specifier = ">=0.8.40" },
     { name = "json5", specifier = ">=0.17.3" },
+    { name = "mcp-atlas", git = "https://tangled.org/zzstoatzz.io/mcp-atlas.git?rev=238d50fc7b97fd57129f787f1be2460f3c1a1614" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "prefect-exe", editable = "packages/prefect-exe" },
     { name = "prefect-sprites", editable = "packages/prefect-sprites" },
