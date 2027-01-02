@@ -87,15 +87,13 @@ fn fly_resources(token:str) -> Vec<FlyInventory> needs { http.Client,std.tasks.T
     let names:Vec<str>=[]
     for app in items(val(cost_get("$FLY_APPS?org_slug=personal",token)?,"apps"))? { names.push(prefect.field(app,"name")?) }
     let out:Vec<FlyInventory>=[]
-    let start=0u64
-    while start<names.len() {
-        let end=std.num.min(start+8,names.len())
-        let batch=std.tasks.par_map(names[start..end],{ app => try fly_inventory(app,token) })
-        for result in move batch {
-            match move result { .Ok(inv) => out.push(move inv), .Err(e) => fail e }
-        }
-        start=end
-    }
+    let slots=std.sync.Semaphore.new(8)
+    let results=std.tasks.par_map_dynamic(names,1,{ app =>
+        slots.acquire(1)
+        defer slots.release(1)
+        try fly_inventory(app,token)
+    })
+    for result in move results { out.push(result?) }
     out
 }
 

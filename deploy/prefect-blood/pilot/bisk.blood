@@ -74,23 +74,12 @@ fn bisk_queries(ids:Vec<str>,path:str,key:str) -> Vec<str> {
 
 // Match the reference flow's best-effort policy for profile and feed HTTP
 // errors only. A successful malformed response still fails the task.
-fn bisk_batch(urls:[str],limit:u64) -> Vec<Result<http.ClientResponse,http.ClientError>>
-    needs { http.Client } fails { prefect.Problem } {
-    let requests:Vec<http.ClientRequest>=[]
-    for url in urls {
-        let req=http.ClientRequest.new(.Get,url)
-            .with_timeout(http.ClientTimeout { connect_ms:30000,headers_ms:30000,idle_ms:30000,total_ms:30000 })
-            .with_max_response_bytes(4194304)
-            .with_header("User-Agent","bisk-snapshot (zzstoatzz.io)") catch { _ => fail prefect.problem("bad Bisk request") }
-        requests.push(move req)
-    }
-    provide { http.Client.Redirects(http.RedirectConfig {}) } {
-        http.Client.execute_all(requests,limit)
-    }
-}
-
-fn bisk_optional(response:Result<http.ClientResponse,http.ClientError>) -> std.json.Value fails { prefect.Problem } {
-    let r=match response { .Ok(value) => value, .Err(_) => return std.json.Value.Null }
+fn bisk_optional(url:str) -> std.json.Value needs { http.Client } fails { prefect.Problem } {
+    let req=http.ClientRequest.new(.Get,url)
+        .with_timeout(http.ClientTimeout { connect_ms:30000,headers_ms:30000,idle_ms:30000,total_ms:30000 })
+        .with_max_response_bytes(4194304)
+        .with_header("User-Agent","bisk-snapshot (zzstoatzz.io)") catch { _ => fail prefect.problem("bad Bisk request") }
+    let r=http.execute_with_redirects(req,http.RedirectConfig {}) catch { _ => return std.json.Value.Null }
     if r.status<200 || r.status>=300 { return std.json.Value.Null }
     std.json.Value.parse_bytes(r.body) catch { _ => fail prefect.problem("invalid Bisk response") }
 }
@@ -98,20 +87,20 @@ fn bisk_optional(response:Result<http.ClientResponse,http.ClientError>) -> std.j
 fn bisk_profiles(ids:Vec<str>) -> Map<str,BiskProfile> needs { http.Client,std.tasks.Tasks } fails { prefect.Problem } {
     let queries=bisk_queries(ids,"app.bsky.actor.getProfiles","actors")
     let profiles=Map.new<str,BiskProfile>()
-    let offset=0u64
-    while offset<queries.len() {
-        let end=std.num.min(offset+8,queries.len())
-        let batch=bisk_batch(queries[offset..end],8)?
-        for result in move batch {
-            let body=bisk_optional(result)?
-            if body.is_null() { continue }
-            for profile in items(val(body,"profiles"))? {
-                let did=prefect.field(profile,"did")?
-                profiles.insert(did.clone(),BiskProfile { did,handle:prefect.field(profile,"handle")?,
-                    displayName:val(profile,"displayName"),avatar:val(profile,"avatar"),followers:val(profile,"followersCount").as_u64() ?? 0u64 })
-            }
+    let slots=std.sync.Semaphore.new(8)
+    let results=std.tasks.par_map_dynamic(queries,1,{ url =>
+        slots.acquire(1)
+        defer slots.release(1)
+        try bisk_optional(url)
+    })
+    for result in move results {
+        let body=result?
+        if body.is_null() { continue }
+        for profile in items(val(body,"profiles"))? {
+            let did=prefect.field(profile,"did")?
+            profiles.insert(did.clone(),BiskProfile { did,handle:prefect.field(profile,"handle")?,
+                displayName:val(profile,"displayName"),avatar:val(profile,"avatar"),followers:val(profile,"followersCount").as_u64() ?? 0u64 })
         }
-        offset=end
     }
     profiles
 }
@@ -151,26 +140,29 @@ fn bisk_posts(profile:BiskProfile,body:std.json.Value,start:f64) -> Vec<BiskPost
     posts
 }
 
+fn bisk_feed(profile:BiskProfile,start:f64) -> Vec<BiskPost> needs { http.Client } fails { prefect.Problem } {
+    let url="$BISK_BSKY/app.bsky.feed.getAuthorFeed?actor=${bisk_param(profile.did)}&limit=60&filter=posts_no_replies"
+    bisk_posts(profile,bisk_optional(url)?,start)?
+}
+
 fn bisk_window(pool:Vec<BiskProfile>,now:f64) -> Vec<BiskPost> needs { http.Client,std.tasks.Tasks,prefect.Report,std.sys.Clock } fails { prefect.Problem } {
     let start=bisk_round(now)
     let posts:Vec<BiskPost>=[]
     let authors=Set.new<str>()
-    let pos=0u64
-    while pos<pool.len() {
-        let end=std.num.min(pos+40,pool.len())
-        let urls:Vec<str>=[]
-        for p in pool[pos..end] {
-            urls.push("$BISK_BSKY/app.bsky.feed.getAuthorFeed?actor=${bisk_param(p.did)}&limit=60&filter=posts_no_replies")
+    // Claim one feed at a time. Parse it before releasing the slot so slow
+    // authors never fence off the next 40 and raw bodies stay bounded.
+    let slots=std.sync.Semaphore.new(40)
+    let results=std.tasks.par_map_dynamic(pool,1,{ profile =>
+        slots.acquire(1)
+        defer slots.release(1)
+        try bisk_feed(profile,start)
+    })
+    for result in move results {
+        let entries=result?
+        for entry in move entries {
+            let _=authors.insert(entry.did.clone())
+            posts.push(move entry)
         }
-        let results=bisk_batch(urls,40)?
-        for i in 0..results.len() {
-            let body=bisk_optional(results[i])?
-            for entry in bisk_posts(pool[pos+i],body,start)? {
-                let _=authors.insert(entry.did.clone())
-                posts.push(entry.clone())
-            }
-        }
-        pos=end
     }
     posts.sort_by(|a:BiskPost,b:BiskPost| -> std.Ordering {
         if a.likes>b.likes { return .Less }

@@ -30,6 +30,9 @@ actors = [f"did:plc:test{i:04d}" for i in range(781)]
 ports = set()
 lock = threading.Lock()
 active = peak = 0
+feeds = set()
+refilled = threading.Event()
+stalled = threading.Event()
 
 
 class Server(BaseHTTPRequestHandler):
@@ -98,9 +101,15 @@ class Server(BaseHTTPRequestHandler):
                 did = params["actor"][0]
                 with lock:
                     ports.add(self.client_address[1])
+                    feeds.add(did)
+                    if len(feeds) > 40:
+                        refilled.set()
                     active += 1
                     peak = max(peak, active)
                 try:
+                    # A straggler in the first 40 must not block the 41st feed.
+                    if did == actors[0] and not refilled.wait(timeout=3):
+                        stalled.set()
                     time.sleep(0.02)
                     post = {
                         "uri": f"at://{did}/post/a",
@@ -249,6 +258,8 @@ with Fixture(("127.0.0.1", 24976), Server) as server:
         len(ports),
         "feed sockets",
     )
+    assert not stalled.is_set(), "feed requests waited for a whole batch"
+    assert feeds == set(actors)
     assert 8 <= peak <= 40 and len(ports) <= 48
     assert len(writes) == 2 and writes[0] == writes[1]
     snapshot = json.loads(writes[0])

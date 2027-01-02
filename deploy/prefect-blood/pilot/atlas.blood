@@ -85,16 +85,12 @@ fn atlas_sweep() -> (u64,prefect.Output<Vec<Probed>>)
     let relay = prefect.Retry { delays: [10,20], jitter: true }
     let dids = relay.step("enumerate_dids",{ => try atlas_dids() })?
     let retry = prefect.Retry { delays: [15] }
-    let replies: Vec<Result<prefect.Output<Vec<AtlasRecord>>,prefect.Problem>> = []
-    let offset = 0u64
-    while offset < dids.value.len() {
-        let end = std.num.min(offset+12,dids.value.len())
-        let group = std.tasks.par_map(dids.value[offset..end], { did =>
-            try retry.child(dids,"fetch_repo_records",{ => try atlas_records(did) })
-        })
-        for reply in move group { replies.push(move reply) }
-        offset = end
-    }
+    let slots=std.sync.Semaphore.new(12)
+    let replies = std.tasks.par_map_dynamic(dids.value,1,{ did =>
+        slots.acquire(1)
+        defer slots.release(1)
+        try retry.child(dids,"fetch_repo_records",{ => try atlas_records(did) })
+    })
     let batch = prefect.collect(move replies)
     if !batch.errors.is_empty() { fail batch.errors[0].error.clone() }
     let probes = batch.join("probe_liveness",{ rows => try atlas_probe(rows) })?
