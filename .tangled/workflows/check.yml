@@ -15,6 +15,9 @@ steps:
       set -euo pipefail
       source /opt/ci/setup
       ci_asset 5865049646dd7f7b7598309ee8231fd4ce5208588504c46d6cba1a51f98ad66b
+      # This seed predates the native Atlas crawl. Drop its extra Git package
+      # before resolution so uv can reuse the pinned sprites-py build.
+      uv pip uninstall --python .venv/bin/python mcp-atlas
       ci_asset b98d22d7f4aa6e3c93d9db3694c201276ed823b7a3eaa056aafe90b7888c3a01
       # The seed is a starting point. Verify new packages against the checkout.
       ci_asset 57951b03b251b5a11a85e099ebffe6ffd7626b14a34768a3aa1ab658ff33b4c8
