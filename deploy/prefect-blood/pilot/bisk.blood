@@ -74,13 +74,18 @@ fn bisk_queries(ids:Vec<str>,path:str,key:str) -> Vec<str> {
 
 // Match the reference flow's best-effort policy for profile and feed HTTP
 // errors only. A successful malformed response still fails the task.
-fn bisk_optional(url:str) -> std.json.Value needs { http.Client } fails { prefect.Problem } {
+fn bisk_response(url:str) -> Option<http.ClientResponse> needs { http.Client } fails { prefect.Problem } {
     let req=http.ClientRequest.new(.Get,url)
         .with_timeout(http.ClientTimeout { connect_ms:30000,headers_ms:30000,idle_ms:30000,total_ms:30000 })
         .with_max_response_bytes(4194304)
         .with_header("User-Agent","bisk-snapshot (zzstoatzz.io)") catch { _ => fail prefect.problem("bad Bisk request") }
-    let r=http.execute_with_redirects(req,http.RedirectConfig {}) catch { _ => return std.json.Value.Null }
-    if r.status<200 || r.status>=300 { return std.json.Value.Null }
+    let r=http.execute_with_redirects(req,http.RedirectConfig {}) catch { _ => return .None }
+    if r.status<200 || r.status>=300 { return .None }
+    .Some(move r)
+}
+
+fn bisk_optional(url:str) -> std.json.Value needs { http.Client } fails { prefect.Problem } {
+    let .Some(r)=bisk_response(url)? else { return .Null }
     std.json.Value.parse_bytes(r.body) catch { _ => fail prefect.problem("invalid Bisk response") }
 }
 
@@ -126,23 +131,35 @@ fn bisk_pool() -> Vec<BiskProfile> needs { http.Client,std.tasks.Tasks,prefect.R
 @derive(std.Json)
 struct BiskPost { uri:str, did:str, handle:str, avatar:std.json.Value, likes:u64 }
 
-fn bisk_posts(profile:BiskProfile,body:std.json.Value,start:f64) -> Vec<BiskPost> fails { prefect.Problem } {
+// Validate the whole document, then read just the fields used in the race.
+fn bisk_posts(profile:BiskProfile,body:[u8],start:f64) -> Vec<BiskPost> fails { prefect.Problem } {
+    let root=std.json.Cursor.new(body)
+    root.skip_value() catch { _ => fail prefect.problem("invalid Bisk feed") }
+    if !root.at_end() { fail prefect.problem("trailing data in Bisk feed") }
+    bisk_entries(profile,std.json.Cursor.new(body),start) catch { _ => fail prefect.problem("invalid Bisk post") }
+}
+
+fn bisk_entries(profile:BiskProfile,doc:std.json.Cursor,start:f64) -> Vec<BiskPost> fails { std.json.Bad } {
     let posts:Vec<BiskPost>=[]
-    if body.is_null() || val(body,"feed").is_null() { return posts }
-    for item in items(val(body,"feed"))? {
-        let post=val(item,"post")
-        if prefect.field(val(post,"author"),"did")?!=profile.did { continue }
-        let created=stamp(txt(val(post,"record"),"createdAt")) ?? continue
-        let likes=val(post,"likeCount").as_u64() ?? 0u64
-        if created<start || created>=start+86400.0 || likes<1 { continue }
-        posts.push(BiskPost { uri:prefect.field(post,"uri")?,did:profile.did.clone(),handle:profile.handle.clone(),avatar:profile.avatar.clone(),likes })
+    if doc.kind()? is .Null { return posts }
+    let .Some(feed)=doc.opt_field("feed")? else { return posts }
+    while feed.next_elem()? is .Some(item) {
+        let post=item.field("post")?
+        if post.field("author")?.field("did")?.as_str()?!=profile.did { continue }
+        let likes=post.u64_or("likeCount",0) ?? 0u64
+        if likes<1 { continue }
+        let record=post.field("record") ?? continue
+        let created=stamp(record.str_or("createdAt","") ?? "") ?? continue
+        if created<start || created>=start+86400.0 { continue }
+        posts.push(BiskPost { uri:post.field("uri")?.as_str()?,did:profile.did.clone(),handle:profile.handle.clone(),avatar:profile.avatar.clone(),likes })
     }
     posts
 }
 
 fn bisk_feed(profile:BiskProfile,start:f64) -> Vec<BiskPost> needs { http.Client } fails { prefect.Problem } {
     let url="$BISK_BSKY/app.bsky.feed.getAuthorFeed?actor=${bisk_param(profile.did)}&limit=60&filter=posts_no_replies"
-    bisk_posts(profile,bisk_optional(url)?,start)?
+    let .Some(r)=bisk_response(url)? else { return [] }
+    bisk_posts(profile,r.body,start)?
 }
 
 struct AuthorFeed { index:u64, posts:Vec<BiskPost> }
@@ -265,16 +282,28 @@ test "Bisk overtime excludes next-day posts, reposts and zero likes" {
     assert bisk_round(midnight+21599.0)==midnight-86400.0
     assert bisk_round(midnight+21600.0)==midnight
     let p=BiskProfile { did:"d",handle:"h",avatar:.Null,displayName:.Null,followers:1 }
-    let body=prefect.parse(r#"{"feed":[
+    let body=r#"{"feed":[
         {"post":{"author":{"did":"d"},"record":{"createdAt":"2026-12-31T18:00:00-06:00"},"uri":"inside","likeCount":1}},
         {"post":{"author":{"did":"x"},"record":{"createdAt":"2027-01-01T00:00:00Z"},"uri":"repost","likeCount":9}},
         {"post":{"author":{"did":"d"},"record":{"createdAt":"2027-01-02T00:00:00Z"},"uri":"next","likeCount":8}},
         {"post":{"author":{"did":"d"},"record":{"createdAt":"2027-01-01T12:00:00Z"},"uri":"zero","likeCount":0}}
-    ]}"#)?
-    let kept=bisk_posts(p,body,midnight)?
+    ]}"#
+    let kept=bisk_posts(p,std.bytes.of_str(body),midnight)?
     assert kept.len()==1 && kept[0].uri=="inside"
     let crown=bisk_crown(prefect.parse(r#"{"text":"New Top Chicken got 1,234 likes","embed":{"record":{"uri":"at://d/post/1"}}}"#)?) ?? fail prefect.problem("missing winner")
     assert crown.did=="d" && crown.likes==1234
+}
+
+test "Bisk skips irrelevant feed fields but validates the entire response" {
+    let p=BiskProfile { did:"d",handle:"h",avatar:.Null,displayName:.Null,followers:1 }
+    let empty=r#"{"feed":[{"post":{"author":{"did":"d"},"likeCount":0,"embed":{"images":[{},{}]}}}]}"#
+    assert bisk_posts(p,std.bytes.of_str(empty),0.0)?.is_empty()
+    for value in ["null","{}",r#"{"feed":null}"#] {
+        assert bisk_posts(p,std.bytes.of_str(value),0.0)?.is_empty()
+    }
+    for value in [r#"{"feed":[]}{}"#,r#"{"feed":[],"ignored":[}"#,r#"{"feed":[{"post":{}}]}"#,r#"{"feed":false}"#] {
+        assert (try bisk_posts(p,std.bytes.of_str(value),0.0)) is .Err
+    }
 }
 
 fn bisk_publish(body:str) -> str needs { prefect.Api,prefect.Settings,std.sys.Fs,std.sys.Process } fails { prefect.Problem } {

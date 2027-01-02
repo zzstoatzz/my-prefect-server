@@ -3,10 +3,12 @@
 import hashlib
 import json
 import os
+import resource
 import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from verify import api
@@ -119,6 +121,31 @@ class Server(BaseHTTPRequestHandler):
                         "record": {"createdAt": stamp, "text": "x" * 512},
                         "likeCount": 1,
                     }
+                    # Nested fields dominate allocations when materializing a whole feed.
+                    post["author"].update(
+                        handle="fixture.test", viewer={"followedBy": did}, labels=[]
+                    )
+                    post["record"].update(
+                        langs=["en"],
+                        facets=[
+                            {
+                                "index": {"byteStart": 0, "byteEnd": 5},
+                                "features": [{"uri": "z" * 110}],
+                            }
+                        ],
+                    )
+                    post["embed"] = {
+                        "images": [
+                            {
+                                "thumb": "x" * 200,
+                                "fullsize": "y" * 180,
+                                "alt": "alt text",
+                                "aspectRatio": {"width": 400, "height": 300},
+                            }
+                        ]
+                        * 3
+                    }
+                    post["viewer"] = {"like": True, "pinned": False}
                     old = {**post, "likeCount": 0}
                     return self.send({"feed": [{"post": post}] + [{"post": old}] * 59})
                 finally:
@@ -185,13 +212,39 @@ dep = api(
 )["id"]
 
 
+def measure(cmd, env):
+    # wait4's high-water mark can include the Python fixture before exec.
+    # Sample the live Blood executable instead. Only this thread starts children.
+    exe = Path(cmd[0]).resolve()
+    peak_kib = 0
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    deadline = time.monotonic() + 30
+    with subprocess.Popen(cmd, env=env) as proc:
+        root = Path(f"/proc/{proc.pid}")
+        while proc.poll() is None:
+            if time.monotonic() > deadline:
+                proc.kill()
+                raise subprocess.TimeoutExpired(cmd, 30)
+            try:
+                if (root / "exe").resolve() == exe:
+                    for line in (root / "status").read_text().splitlines():
+                        if line.startswith("VmHWM:"):
+                            peak_kib = max(peak_kib, int(line.split()[1]))
+            except (FileNotFoundError, ProcessLookupError):
+                pass
+            time.sleep(0.01)
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    cpu = after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime
+    return proc.returncode, peak_kib, cpu
+
+
 def run(case):
     global mode
     mode = case
     pages.clear()
     rid = api(f"deployments/{dep}/create_flow_run", {"parameters": {}})["id"]
     api(f"flow_runs/{rid}/set_state", {"state": {"type": "PENDING", "name": "Pending"}})
-    result = subprocess.run(
+    code, peak_kib, cpu = measure(
         ["./fake", "run", rid],
         env={
             "HOME": os.getcwd(),
@@ -200,13 +253,14 @@ def run(case):
             "BLOOD_POOL": "heavypad-pool",
             "BLOOD_API_PORT": "24970",
         },
-        timeout=30,
-        check=False,
     )
+    if case == "scale":
+        assert peak_kib > 0
+        print(f"Bisk flow process: {peak_kib} KiB sampled peak RSS, {cpu:.3f} CPU seconds")
     state = api("flow_runs/" + rid)["state"]
     print("bisk", case, rid, state["name"], pages, len(writes), flush=True)
     assert state["type"] == ("FAILED" if case == "failed" else "COMPLETED"), state
-    assert result.returncode == 0 or case == "failed"
+    assert code == 0 or case == "failed"
     assert pages == ["", "a+b="] * (4 if case == "failed" else 2)
     if case == "failed":
         assert not writes

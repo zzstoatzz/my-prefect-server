@@ -149,6 +149,11 @@ group for cancellation.
   results. Verify the single PUT of `bisk/bisk.json`, JSON content type and
   60-second cache policy. Trading resets at 06:00 UTC. Compare the pool,
   live entries and viewable crownings against recent runs in the same round.
+  The scale replay includes nested posts and delayed feeds. It samples the
+  running flow's Linux VmHWM every 10 ms after exec. A short-lived peak can
+  escape sampling. A launcher or child resource counter can include the
+  Python fixture's memory before exec. Compare the same fixture under the
+  worker's one-core quota and check a scheduled run for real HTTPS costs.
 
 Use `checks/native/run.sh` for replay checks. It builds a disposable worker
 with loopback providers and separate storage. Keep the production schedule
