@@ -22,9 +22,14 @@ fn bisk_param(value:str) -> str {
     out
 }
 
-fn bisk_get(url:str) -> std.json.Value needs { http.Client } fails { prefect.Problem } {
+fn bisk_http(url:str) -> http.ClientResponse needs { http.Client } fails { prefect.Problem } {
     let r=request_web(.Get,url,.Null,"",30000,true,"bisk-snapshot (zzstoatzz.io)")?
     if r.status<200 || r.status>=300 { fail prefect.problem("HTTP ${r.status} fetching Bisk data") }
+    r
+}
+
+fn bisk_get(url:str) -> std.json.Value needs { http.Client } fails { prefect.Problem } {
+    let r=bisk_http(url)?
     std.json.Value.parse_bytes(r.body) catch { _ => fail prefect.problem("invalid Bisk response") }
 }
 
@@ -43,7 +48,7 @@ fn bisk_pages(url:str) -> Vec<std.json.Value> needs { http.Client } fails { pref
     let next=url.clone()
     loop {
         let page=bisk_get(next)?
-        for row in items(val(page,"records"))? { output.push(row.clone()) }
+        for row in array_field(page,"records")? { output.push(row.clone()) }
         let cursor=txt(page,"cursor")
         if cursor.is_empty() { return output }
         if !seen.insert(cursor.clone()) { fail prefect.problem("Bisk pagination loop") }
@@ -101,7 +106,7 @@ fn bisk_profiles(ids:Vec<str>) -> Map<str,BiskProfile> needs { http.Client,std.t
     for result in move results {
         let body=result?
         if body.is_null() { continue }
-        for profile in items(val(body,"profiles"))? {
+        for profile in array_field(body,"profiles")? {
             let did=prefect.field(profile,"did")?
             profiles.insert(did.clone(),BiskProfile { did,handle:prefect.field(profile,"handle")?,
                 displayName:val(profile,"displayName"),avatar:val(profile,"avatar"),followers:val(profile,"followersCount").as_u64() ?? 0u64 })
@@ -239,6 +244,28 @@ fn bisk_crown(value:std.json.Value) -> Option<BiskWinner> {
     .Some(BiskWinner { uri:uri.clone(),did:parts[2].clone(),likes,crownedAt:txt(value,"createdAt") })
 }
 
+// The join only needs author fallbacks and the original publication time.
+struct CrownPost { handle:Option<str>, avatar:std.json.Value, created:Option<str> }
+
+fn crown_posts(bytes:[u8],mut posts:Map<str,CrownPost>) fails { prefect.Problem } {
+    let doc=std.json.Doc.parse_bytes(bytes) catch { _ => fail prefect.problem("invalid Bisk response") }
+    let .Some(rows)=doc.root().get("posts") else { fail prefect.problem("missing posts") }
+    if !rows.is_array() { fail prefect.problem("invalid posts") }
+    let it=rows.elems()
+    while it.next(rows) is .Some(post) {
+        let .Some(uri)=post.get("uri") else { fail prefect.problem("missing post URI") }
+        let handle:Option<str> = .None
+        let avatar=std.json.Value.Null
+        let created:Option<str> = .None
+        if post.get("author") is .Some(author) {
+            if author.get("handle") is .Some(h) { handle=h.as_str() }
+            if author.get("avatar") is .Some(a) { avatar=a.to_value() }
+        }
+        if post.get("record") is .Some(record) && record.get("createdAt") is .Some(date) { created=date.as_str() }
+        posts.insert(uri.as_str() ?? fail prefect.problem("invalid post URI"),CrownPost {handle,avatar,created})
+    }
+}
+
 fn bisk_coop() -> Vec<BiskWinner> needs { http.Client,std.tasks.Tasks,prefect.Report,std.sys.Clock } fails { prefect.Problem } {
     let winners:Vec<BiskWinner>=[]
     let ids=Set.new<str>()
@@ -253,23 +280,22 @@ fn bisk_coop() -> Vec<BiskWinner> needs { http.Client,std.tasks.Tasks,prefect.Re
     let names:Vec<str>=[]
     for id in ids.items_view() { names.push(id.clone()) }
     let profiles=bisk_profiles(names)?
-    let posts=Map.new<str,std.json.Value>()
+    let posts=Map.new<str,CrownPost>()
     for url in bisk_queries(uris,"app.bsky.feed.getPosts","uris") {
-        let result=bisk_get(url)?
-        for post in items(val(result,"posts"))? { posts.insert(prefect.field(post,"uri")?,post.clone()) }
+        let result=bisk_http(url)?
+        crown_posts(result.body,mut posts)?
     }
     let kept:Vec<BiskWinner>=[]
     for original in winners {
         let post=posts.lookup(original.uri) ?? continue
         let winner=original.clone()
-        let author=val(post,"author")
         if profiles.lookup(winner.did) is .Some(profile) {
             winner.handle=profile.handle.clone()
             winner.avatar=profile.avatar.clone()
         }
-        if winner.handle.is_empty() { winner.handle=prefect.field(author,"handle") ?? winner.did.clone() }
-        if winner.avatar.is_null() || winner.avatar.as_str()==.Some("") { winner.avatar=val(author,"avatar") }
-        winner.postedAt=prefect.field(val(post,"record"),"createdAt") ?? winner.crownedAt.clone()
+        if winner.handle.is_empty() { winner.handle=post.handle.clone() ?? winner.did.clone() }
+        if winner.avatar.is_null() || winner.avatar.as_str()==.Some("") { winner.avatar=post.avatar.clone() }
+        winner.postedAt=post.created.clone() ?? winner.crownedAt.clone()
         kept.push(winner)
     }
     kept.sort_by(|a:BiskWinner,b:BiskWinner| -> std.Ordering { std.slice.cmp(std.bytes.of_str(b.crownedAt),std.bytes.of_str(a.crownedAt)) })
@@ -363,4 +389,13 @@ fn bisk_flow() -> prefect.Finish needs { prefect.Api,prefect.Settings,prefect.Re
     } catch { _ => fail prefect.Problem { cause:.TimedOut,message:"Flow run exceeded timeout of 540 seconds" } }
     let _=result?
     prefect.Finish {}
+}
+
+test "crown fallback fields survive the response lifetime" {
+    let posts=Map.new<str,CrownPost>()
+    crown_posts(std.bytes.of_str(r#"{"posts":[{"uri":"x","record":{"createdAt":"t","embed":[1]},"author":{"handle":"h","avatar":"u"}},{"uri":"y"}]}"#),mut posts)?
+    let .Some(x)=posts.lookup("x") else { fail prefect.problem("lost crown") }
+    assert x.handle==.Some("h") && x.created==.Some("t") && x.avatar.as_str()==.Some("u")
+    let .Some(y)=posts.lookup("y") else { fail prefect.problem("lost fallback") }
+    assert y.handle.is_none() && y.created.is_none() && y.avatar.is_null()
 }

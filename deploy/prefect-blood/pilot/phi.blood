@@ -45,7 +45,7 @@ fn trigger_phi(options: PhiOptions) -> prefect.Finish
         let probe = request_web(.Post, "$base/api/control/trigger/__prefect_validate__", headers, "", 30000, false)?
         if probe.status != 404 { fail prefect.problem("unexpected Phi validation HTTP ${probe.status}") }
         let data = std.json.Value.parse_bytes(probe.body) catch { _ => fail prefect.problem("invalid validation response") }
-        for slot in items(val(data, "slots"))? {
+        for slot in array_field(data, "slots")? {
             if slot.as_str() == .Some(options.slot.clone()) {
                 return prefect.Finish { name: "Validated", message: "Authenticated Phi slot ${options.slot}; no pass started" }
             }

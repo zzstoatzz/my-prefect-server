@@ -115,19 +115,22 @@ fn TrafficDay.record(d:TrafficDay, at:str) -> std.json.Value fails { prefect.Pro
     obj.finish()
 }
 
-fn traffic_count(value:std.json.Value) -> u64 fails { prefect.Problem } {
+fn node_count(value:std.json.DocNode) -> u64 fails { prefect.Problem } {
     if value.as_u64() is .Some(n) { return n }
     std.num.parse_u64(value.as_str() ?? "") ?? fail prefect.problem("invalid count in Logfire response")
 }
 
-fn traffic_days(body:std.json.Value) -> Vec<TrafficDay> fails { prefect.Problem } {
-    let data=prefect.member(body,"data")?
+// An indexed document gives us the truncation check before aggregation,
+// without copying the data array or allocating an object per row.
+fn traffic_days(bytes:[u8]) -> (u64,Vec<TrafficDay>) fails { prefect.Problem } {
+    let doc=std.json.Doc.parse_bytes(bytes) catch { _ => fail prefect.problem("invalid Logfire response") }
+    let .Some(data)=doc.root().get("data") else { fail prefect.problem("missing traffic data") }
     if !data.is_array() || data.len()>=10000 { fail prefect.problem("invalid or truncated Logfire result, narrow days_back") }
     let days:Vec<TrafficDay>=[]
     let indexes=Map.new<str,u64>()
-    for i in 0..data.len() {
-        let row=data.at(i) catch { _ => fail prefect.problem("missing traffic row") }
-        let parts=iso(stamp(prefect.field(row,"hour")?)?).split("T")
+    let it=data.elems()
+    while it.next(data) is .Some(row) {
+        let parts=iso(stamp(node_text(row,"hour"))?).split("T")
         let date=parts[0]
         let hour=std.num.parse_u64(parts[1].split(":")[0]) ?? fail prefect.problem("missing hour")
         if hour>=24 { fail prefect.problem("invalid hour") }
@@ -136,25 +139,25 @@ fn traffic_days(body:std.json.Value) -> Vec<TrafficDay> fails { prefect.Problem 
             indexes.insert(date.clone(),index)
             days.push(empty_day(date))
         }
-        let n=traffic_count(val(row,"requests"))?
-        let status=val(row,"status")
-        let bucket=if status.is_null() { "unknown" } else { "${traffic_count(status)?/100}xx" }
-        let client=txt(row,"client")
+        let n=node_count(row.get("requests") ?? fail prefect.problem("missing requests"))?
+        let bucket=if row.get("status") is .Some(status) && !status.is_null() { "${node_count(status)?/100}xx" } else { "unknown" }
+        let client=node_text(row,"client")
         days[index].total+=n
         days[index].hours[hour]+=n
-        days[index].routes.add(normalized_route(txt(row,"path")),n)
+        days[index].routes.add(normalized_route(node_text(row,"path")),n)
         days[index].statuses.add(bucket,n)
         days[index].clients.add(if client.is_empty() { "unknown" } else { client.clone() },n)
     }
     days.sort_by(|a:TrafficDay,b:TrafficDay| -> std.Ordering {
         std.slice.cmp(std.bytes.of_str(a.day),std.bytes.of_str(b.day))
     })
-    days
+    (data.len(),days)
 }
 
 test "traffic keeps UTC buckets across offsets and counts unmatched requests" {
     let data=prefect.parse(r#"{"data":[{"hour":"2026-09-01T00:00:00Z","requests":2,"status":503,"path":"/api/search","client":"bot"},{"hour":"2026-09-01T01:00:00+02:00","requests":"7","status":200,"path":"/e/example.png"},{"hour":"2026-09-01T00:00:00Z","requests":4}]}"#)?
-    let days=traffic_days(data)?
+    let (count,days)=traffic_days(std.bytes.of_str(data.encode()))?
+    assert count==3
     assert days.len()==2 && days[0].day=="2026-08-31" && days[0].hours[23]==7
     assert days[0].routes.total("/e/{name}")==7
     assert days[1].total==6 && days[1].statuses.total("5xx")==2 && days[1].routes.total("unmatched")==4
@@ -175,10 +178,9 @@ fn query_traffic(since:str, until:str) -> Vec<TrafficDay>
     body.push("limit",prefect.parse("10000")?)
     let r=request_web(.Post,"https://logfire-us.pydantic.dev/v2/query",headers,body.finish().encode(),60000,false)?
     if r.status < 200 || r.status >= 300 { fail prefect.problem("Logfire returned ${r.status}") }
-    let result=prefect.parse(std.text.from_utf8(r.body) ?? "")?
-    let rows=val(result,"data").len()
+    let (rows,days)=traffic_days(r.body)?
     prefect.log(.None,20,"logfire: $rows (hour, route, status) rows since $since")?
-    traffic_days(result)?
+    days
 }
 
 fn traffic_table(days:Vec<TrafficDay>,span:str) needs { prefect.Api,prefect.Report } fails { prefect.Problem } {
@@ -252,7 +254,7 @@ test "a truncated query must not be published as a complete day" {
     let data:Vec<u64>=[]
     for _ in 0..10000 { data.push(0) }
     let payload=put(prefect.parse("{}")?,"data",prefect.parse(prefect.json(data))?)?
-    assert (try traffic_days(payload)) is .Err(e) && e.message.contains("truncated")
+    assert (try traffic_days(std.bytes.of_str(payload.encode()))) is .Err(e) && e.message.contains("truncated")
 }
 
 test "traffic config has safe defaults and rejects out-of-range windows" {

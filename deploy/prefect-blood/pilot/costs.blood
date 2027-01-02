@@ -98,12 +98,12 @@ fn reconcile_costs(report:CostReport, inventory:std.json.Value) -> CostReport fa
     let providers=Set.new<str>()
     let seen=Set.new<str>()
     let owners:Vec<CostOwner>=[]
-    for p in items(inventory)? {
+    for p in rows_of(inventory)? {
         let name=prefect.field(p,"name")?
         if !seen.insert(name.clone()) { fail prefect.problem("duplicate cost ownership project") }
         let keys=std.json.decode<Vec<str>>(val(p,"costKeys").encode()) catch { _ => fail prefect.problem("invalid cost keys") }
         owners.push(CostOwner { name,keys })
-        for r in items(val(p,"resources"))? {
+        for r in array_field(p,"resources")? {
             let provider=prefect.field(r,"provider")?
             let state=txt(r,"state")
             if state!="deleted" && state!="retired" && provider!="wisp" { let _=providers.insert(provider) }

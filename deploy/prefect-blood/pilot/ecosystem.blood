@@ -75,6 +75,30 @@ fn forum_feed(p:WatchProject,raw:str) -> Reading fails { prefect.Problem } {
     Reading {links}
 }
 
+// Keep the response alive while the search index borrows its bytes.
+fn search_response(url:str) -> http.ClientResponse needs { http.Client } fails { prefect.Problem } {
+    let r=request_web(.Get,url,.Null,"",20000,true)?
+    if r.status<200 || r.status>=300 { fail prefect.problem("HTTP ${r.status} on $url") }
+    r
+}
+
+fn adoption_count(bytes:[u8]) -> str fails { prefect.Problem } {
+    let doc=prefect.document(bytes)?
+    let extra=if (prefect.read_string(doc,"cursor") ?? "").is_empty() { "" } else { "+" }
+    let fields=doc
+    let count:Option<u64> = .None
+    while (fields.next_field() catch { _ => fail prefect.problem("invalid relay response") }) is .Some(f) {
+        if f.key_eq("repos") {
+            let rows=f.value
+            let n=0u64
+            while (rows.next_elem() catch { _ => fail prefect.problem("invalid repos array") }) is .Some(_) { n+=1 }
+            count=.Some(n)
+        }
+    }
+    let n=count ?? fail prefect.problem("missing repos array")
+    "$n$extra"
+}
+
 fn scan(p:WatchProject,source:str) -> Reading needs { http.Client } fails { prefect.Problem } {
     let links:Vec<Signal>=[]
     let candidates:Vec<str>=[]
@@ -83,10 +107,10 @@ fn scan(p:WatchProject,source:str) -> Reading needs { http.Client } fails { pref
     if source.starts_with("forum-") {
         let query=source[6..].clone()
         let data=read_json("https://discourse.atmosphere.community/search.json?q=$query")?
-        for row in items(val(data,"posts"))? {
+        for row in array_field(data,"posts")? {
             let url=forum(whole(num(row,"topic_id")?),whole(num(row,"post_number")?))?
             let title=""
-            for topic in items(val(data,"topics"))? {
+            for topic in array_field(data,"topics")? {
                 if num(topic,"id")?==num(row,"topic_id")? { title=txt(topic,"title") }
             }
             let body=txt(row,"blurb")
@@ -100,13 +124,16 @@ fn scan(p:WatchProject,source:str) -> Reading needs { http.Client } fails { pref
         }
     } else if source.starts_with("sky-") {
         let query=source[4..].clone()
-        let data=read_json("https://api.bsky.app/xrpc/app.bsky.feed.searchPosts?q=$query&sort=latest&limit=25")?
-        for row in items(val(data,"posts"))? {
-            let path=txt(row,"uri").split("/")
+        let response=search_response("https://api.bsky.app/xrpc/app.bsky.feed.searchPosts?q=$query&sort=latest&limit=25")?
+        let data=std.json.Doc.parse_bytes(response.body) catch { _ => fail prefect.problem("invalid search response") }
+        let .Some(rows)=data.root().get("posts") else { fail prefect.problem("missing posts") }
+        if !rows.is_array() { fail prefect.problem("invalid posts") }
+        let it=rows.elems()
+        while it.next(rows) is .Some(row) {
+            let path=node_text(row,"uri").split("/")
             if path.len()!=5 || !path[2].starts_with("did:plc:") { continue }
             if path[2]=="did:plc:xbtmt2zjwlrfegqvch7fboei" || path[2]=="did:plc:o53crari67ge7bvbv273lxln" { continue }
-            let record=val(row,"record")
-            let body=txt(record,"text")
+            let body=if row.get("record") is .Some(record) { node_text(record,"text") } else { "" }
             let reason=relevance(p,body)
             let quiet=!sky_signal(p,body,reason)
             if reason.is_empty() { continue }
@@ -114,11 +141,16 @@ fn scan(p:WatchProject,source:str) -> Reading needs { http.Client } fails { pref
             links.push(Signal {project:site.clone(),link:url,reason,quiet})
         }
     } else if source=="github" {
-        let data=read_json("https://api.github.com/search/issues?q=%22$site%22+in:title,body&sort=created&order=desc&per_page=20")?
-        for row in items(val(data,"items"))? {
-            let url=prefect.field(row,"html_url")?
+        let response=search_response("https://api.github.com/search/issues?q=%22$site%22+in:title,body&sort=created&order=desc&per_page=20")?
+        let data=std.json.Doc.parse_bytes(response.body) catch { _ => fail prefect.problem("invalid search response") }
+        let .Some(rows)=data.root().get("items") else { fail prefect.problem("missing items") }
+        if !rows.is_array() { fail prefect.problem("invalid items") }
+        let it=rows.elems()
+        while it.next(rows) is .Some(row) {
+            let .Some(link)=row.get("html_url") else { fail prefect.problem("missing html_url") }
+            let url=link.as_str() ?? fail prefect.problem("invalid html_url")
             if url.starts_with("https://github.com/zzstoatzz/$site/") { continue }
-            let reason=relevance(p,"${txt(row,"title")} ${txt(row,"body")}")
+            let reason=relevance(p,"${node_text(row,"title")} ${node_text(row,"body")}")
             if !reason.is_empty() { links.push(Signal {project:site.clone(),link:url,reason}) }
         }
     } else if source=="tangled" {
@@ -133,10 +165,9 @@ fn scan(p:WatchProject,source:str) -> Reading needs { http.Client } fails { pref
         }
     } else if source.starts_with("repos-") {
         let ns=source[6..].clone()
-        let data=read_json("https://bsky.network/xrpc/com.atproto.sync.listReposByCollection?collection=$ns&limit=1000")?
-        let count=items(val(data,"repos"))?.len()
-        let extra=if txt(data,"cursor").is_empty() { "" } else { "+" }
-        return Reading {links,count:"$count$extra"}
+        let r=request_web(.Get,"https://bsky.network/xrpc/com.atproto.sync.listReposByCollection?collection=$ns&limit=1000",.Null,"",20000,true)?
+        if r.status<200 || r.status>=300 { fail prefect.problem("relay HTTP ${r.status}") }
+        return Reading {links,count:adoption_count(r.body)?}
     } else { fail prefect.problem("unknown ecosystem source") }
     Reading {links,candidates}
 }
@@ -409,4 +440,11 @@ test "offline ecosystem decisions match the live outbox, artifact and unavailabl
     assert replay.report == first.report && replay.outbox == first.outbox
     let wrong = put(prefect.parse(first.outbox)?,"replies",.Bool(false))?
     assert !prefect.same_checkpoint(wrong,prefect.parse(first.outbox)?)
+}
+
+test "relay adoption only counts validated rows and preserves the lower bound" {
+    assert adoption_count(std.bytes.of_str(r#"{"repos":[{},{}],"cursor":"more"}"#))?=="2+"
+    assert adoption_count(std.bytes.of_str(r#"{"repos":[]}"#))?=="0"
+    assert (try adoption_count(std.bytes.of_str(r#"{"repos":[],"ignored":[}"#))) is .Err
+    assert (try adoption_count(std.bytes.of_str(r#"{"repos":null}"#))) is .Err
 }

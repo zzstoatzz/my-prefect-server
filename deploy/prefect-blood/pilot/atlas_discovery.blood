@@ -18,7 +18,7 @@ fn atlas_get(url: str, timeout: u64) -> std.json.Value needs { http.Client } fai
         .with_header("User-Agent",ATLAS_USER_AGENT) catch { _ => fail prefect.problem("invalid atlas request") }
     let res = http.Client.execute(req) catch { _ => fail prefect.problem("atlas lookup failed") }
     if res.status < 200 || res.status >= 300 { fail prefect.problem("atlas lookup HTTP ${res.status}") }
-    prefect.parse(std.text.from_utf8(res.body) catch { _ => fail prefect.problem("invalid JSON encoding") })?
+    std.json.Value.parse_bytes(res.body) catch { _ => fail prefect.problem("invalid atlas JSON") }
 }
 
 fn atlas_cursor(page: std.json.Value, mut seen: Set<str>) -> Option<str> fails { prefect.Problem } {
@@ -35,7 +35,7 @@ fn atlas_relay(base: str, mut dids: Set<str>) needs { http.Client } fails { pref
         let query = http.format_query(AtlasQuery { collection: ATLAS_COLLECTION, limit: 500, cursor: cursor.clone() })
         let page = atlas_get("$base/xrpc/com.atproto.sync.listReposByCollection?$query",30000)?
         if page.get_view("repos") is .Some(rows) {
-            for repo in items(rows)? { let _ = dids.insert(prefect.field(repo,"did")?) }
+            for repo in rows_of(rows)? { let _ = dids.insert(prefect.field(repo,"did")?) }
         }
         cursor = atlas_cursor(page,mut seen)?
         if cursor is .None { break }
@@ -61,13 +61,13 @@ fn atlas_dids() -> Vec<str> needs { http.Client, prefect.Report, std.sys.Clock }
 fn atlas_identity(doc: std.json.Value) -> (Option<str>,Option<str>) fails { prefect.Problem } {
     let handle: Option<str> = .None
     if doc.get_view("alsoKnownAs") is .Some(aliases) {
-        for alias in items(aliases)? {
+        for alias in rows_of(aliases)? {
             let s = alias.as_str() ?? continue
             if s.starts_with("at://") { handle = .Some(s[5..].clone()); break }
         }
     }
     if doc.get_view("service") is .Some(services) {
-        for service in items(services)? {
+        for service in rows_of(services)? {
             if txt(service,"id").ends_with("#atproto_pds") {
                 return (handle,atlas_url(txt(service,"serviceEndpoint")))
             }
@@ -90,7 +90,7 @@ fn atlas_records(did: str) -> Vec<AtlasRecord> needs { http.Client } fails { pre
         let page = atlas_get("$base/xrpc/com.atproto.repo.listRecords?$query",15000)?
         let .Some(records) = page.get_view("records") else { break }
         if records.len() == 0 { break }
-        for row in items(records)? {
+        for row in rows_of(records)? {
             if atlas_record(did,handle,txt(row,"uri"),val(row,"value")) is .Some(entry) {
                 entries.push(entry.clone())
             }

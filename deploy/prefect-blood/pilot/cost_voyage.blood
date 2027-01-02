@@ -34,14 +34,19 @@ struct VoyageDay {
     image_pixels:u64
 }
 
+fn voyage_count(value:std.json.Value) -> u64 fails { prefect.Problem } {
+    if value.as_u64() is .Some(n) { return n }
+    std.num.parse_u64(value.as_str() ?? "") ?? fail prefect.problem("invalid count in Voyage response")
+}
+
 fn voyage_day(row:std.json.Value,until:str) -> VoyageDay fails { prefect.Problem } {
     let raw=prefect.field(row,"day")?
     if raw.len()<10 { fail prefect.problem("invalid Voyage date") }
     let day=raw[0..10].clone()
     let _=stamp("${day}T00:00:00Z")?
-    VoyageDay { day,observed_to:until.clone(),spans:traffic_count(val(row,"spans"))?,calls:traffic_count(val(row,"calls"))?,
-        unmetered:traffic_count(val(row,"unmetered"))?,text_tokens:traffic_count(val(row,"text_tokens"))?,
-        image_pixels:traffic_count(val(row,"image_pixels"))? }
+    VoyageDay { day,observed_to:until.clone(),spans:voyage_count(val(row,"spans"))?,calls:voyage_count(val(row,"calls"))?,
+        unmetered:voyage_count(val(row,"unmetered"))?,text_tokens:voyage_count(val(row,"text_tokens"))?,
+        image_pixels:voyage_count(val(row,"image_pixels"))? }
 }
 
 // A re-query can lose spans to retention. Take each counter's high-water mark
@@ -122,7 +127,8 @@ fn voyage_cost(token:str,now:f64) -> CostReport needs { http.Client,std.sys.Proc
     body.push("limit",prefect.parse("100")?)
     let r=request_web(.Post,"https://logfire-us.pydantic.dev/v2/query",headers,body.finish().encode(),60000,false)?
     if r.status!=200 { fail prefect.problem("Voyage query HTTP ${r.status}") }
-    let rows=items(val(prefect.parse(std.text.from_utf8(r.body) ?? "")?,"data"))?
+    let body=std.json.Value.parse_bytes(r.body) catch { _ => fail prefect.problem("invalid Voyage response") }
+    let rows=array_field(body,"data")?
     if rows.len()>=100 { fail prefect.problem("Voyage usage query truncated") }
     let observations:Vec<str>=[]
     for row in rows { observations.push(prefect.json(voyage_day(row,end)?)) }

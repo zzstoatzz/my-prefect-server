@@ -7,7 +7,7 @@ fn attempt(run: prefect.Run, token: str, host: HostInputs)
     }
 }
 
-fn start(args: Vec<str>, token: str) needs { std.sys.Host, prefect.Settings, prefect.Api, http.Client, http.HostLookup, std.tasks.Tasks } fails { prefect.Problem } {
+fn start(args: Vec<str>, token: str) needs { std.sys.Host, prefect.Settings, prefect.Api, prefect.WorkerReads, http.Client, http.HostLookup, std.tasks.Tasks } fails { prefect.Problem } {
     if args.len() == 2 && args[0] == "lifecycle" { return prefect.lifecycle(args[1], token)? }
     if args.len() == 3 && (args[0] == "register" || args[0] == "plan") { return register(args[2], args[1], args[0] == "register")? }
     let home = std.sys.Env.var_non_empty("HOME") ?? fail prefect.problem("missing home")

@@ -22,7 +22,7 @@ mirror = runpy.run_path('scripts/build-streams.py')['mirror']
 print(json.dumps(mirror(json.loads(pathlib.Path(sys.argv[1]).read_text()),pathlib.Path(sys.argv[2]))))"#
     let raw = p.tools.run(p.dir,["uv","run","--offline","--no-project","--python","3.14","python","-I","-c",code,inventory.clone(),p.mirrors.clone()],1800)?
     let stats = prefect.parse(raw)?
-    let failed = items(val(stats,"failed"))?
+    let failed = array_field(stats,"failed")?
     let repos = val(stats,"repos").as_u64() ?? fail prefect.problem("missing mirror count")
     for reason in failed {
         prefect.log(.None,30,"mirror failed, keeping the last copy: ${shorten(reason.as_str() ?? "unknown",512)}")?

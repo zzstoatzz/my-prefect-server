@@ -7,7 +7,7 @@ priv fn hz_pages(token:str,key:str,filters:str) -> Vec<std.json.Value> needs { h
     let rows:Vec<std.json.Value>=[]
     loop {
         let body=cost_get("$HETZNER_BASE/$key?${filters}page=$page&per_page=50",token)?
-        for row in items(val(body,key))? { rows.push(row.clone()) }
+        for row in array_field(body,key)? { rows.push(row.clone()) }
         let next=val(val(val(body,"meta"),"pagination"),"next_page")
         if next.is_null() { break }
         let n=next.as_u64() ?? fail prefect.problem("invalid Hetzner page")
@@ -101,9 +101,9 @@ fn HzInventory.charges(inv:HzInventory,mut seen:Set<str>) -> Vec<CostLine> fails
         let cents=0.0
         let rates=val(inv.pricing,"primary_ips")
         if rates.is_null() { continue }
-        for rate in items(rates)? {
+        for rate in rows_of(rates)? {
             if txt(rate,"type")!=kind { continue }
-            for price in items(val(rate,"prices"))? {
+            for price in array_field(rate,"prices")? {
                 if txt(price,"location")==location { cents=hz_price(price,"price_monthly")? }
             }
         }

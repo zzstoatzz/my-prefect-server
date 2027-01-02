@@ -14,7 +14,7 @@ fn read_stats() -> Stats needs { http.Client, std.sys.Clock } fails { prefect.Pr
     Stats { sample, profile:read_json("https://relay-eval.waow.tech/api/rate-profile")?,verdict:relay_status()? }
 }
 fn expected_rate(profile: std.json.Value, first:f64, last:f64) -> f64 fails { prefect.Problem } {
-    let hours=items(val(profile,"hours"))?
+    let hours=array_field(profile,"hours")?
     let cursor=first
     let total:f64=0.0
     if !(last>first && first>0.0 && last-first<=900.0) { fail prefect.problem("invalid observation interval") }
@@ -34,7 +34,7 @@ fn expected_rate(profile: std.json.Value, first:f64, last:f64) -> f64 fails { pr
 fn usable(verdict: std.json.Value, now:f64) -> (bool,str) fails { prefect.Problem } {
     let healthy=true
     let lines:Vec<str>=[]
-    let relays=items(val(verdict,"relays"))?
+    let relays=array_field(verdict,"relays")?
     for host in ["stream.waow.tech","bsky.network"] {
         let latest=std.json.Value.Null
         for r in relays { if txt(r,"host")==host { latest=val(r,"latest") } }

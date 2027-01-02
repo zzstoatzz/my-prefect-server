@@ -125,7 +125,7 @@ fn cost_get(url:str,token:str) -> std.json.Value needs { http.Client } fails { p
 fn neon_cost(token:str) -> CostReport needs { http.Client } fails { prefect.Problem } {
     let orgs=cost_get("https://console.neon.tech/api/v2/users/me/organizations",token)?
     let report=CostReport {}
-    for org in items(val(orgs,"organizations"))? {
+    for org in array_field(orgs,"organizations")? {
         let name=prefect.field(org,"name")?
         let plan=prefect.field(org,"plan") ?? "unknown"
         report.issues.push("$name ($plan plan): usage-based billing is not reconciled; retired plan minimums and equal project allocations are excluded")

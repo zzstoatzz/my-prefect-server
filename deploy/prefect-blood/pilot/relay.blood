@@ -16,7 +16,7 @@ fn trailing(points: std.json.Value, reference: std.json.Value) -> f64 fails { pr
     if points.is_null() || reference.is_null() { return 0.0 }
     let gaps: Vec<f64> = []
     let ref = items(reference)?
-    for p in items(points)? {
+    for p in rows_of(points)? {
         for r in ref {
             if prefect.field(p,"ts")? == prefect.field(r,"ts")? {
                 gaps.push(num(r,"coverage_pct")?-num(p,"coverage_pct")?)
@@ -41,7 +41,7 @@ fn assess(status: std.json.Value, data: std.json.Value, now: f64) -> Vec<Verdict
         else { "relay-eval is scoring relays again (latest run $until). $site" }
     let out: Vec<Verdict> = [Verdict { host:"relay-eval", firing:stale, at:until, summary:headline }]
     if stale { return out }
-    for relay in items(val(status,"relays"))? {
+    for relay in array_field(status,"relays")? {
         let host = prefect.field(relay,"host")?
         if !watched(host) { continue }
         let latest = val(relay,"latest")
@@ -98,7 +98,7 @@ fn relay_watch() -> Changes needs { prefect.Api, prefect.Report, http.Client, st
     let result = network_retry().step("read_status",{ => try relay_status() })?
     let now=epoch()
     let hosts: Vec<str> = ["bsky.network"]
-    for relay in items(val(result.value,"relays"))? {
+    for relay in array_field(result.value,"relays")? {
         let host = prefect.field(relay,"host")?
         if watched(host) { hosts.push(host) }
     }

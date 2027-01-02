@@ -6,7 +6,7 @@ fn publication_form() -> prefect.Form<PublicationOptions> { prefect.Form { defau
 
 fn promotion_call(request:str) -> std.json.Value needs { Adapter,prefect.Report,std.sys.Clock } fails { prefect.Problem } {
     let row=Adapter.call(request)?
-    for line in items(val(row,"messages"))? {
+    for line in array_field(row,"messages")? {
         prefect.log(.None,num(line,"level")?.to_i64(),prefect.field(line,"message")?)?
     }
     row
@@ -16,7 +16,7 @@ fn judge_cluster(key:str,index:u64,task:str) -> prefect.Completion<bool>
     needs { Adapter,prefect.Report,std.sys.Clock } fails { prefect.Problem } {
     let run=prefect.Report.flow_id()
     let row=promotion_call("{\"op\":\"synth\",\"index\":$index,\"key\":${prefect.json(key)},\"run\":\"$run\"}")?
-    for event in items(val(row,"usage"))? { prefect.log(.Some(task.clone()),20,"llm_usage ${event.encode()}")? }
+    for event in array_field(row,"usage")? { prefect.log(.Some(task.clone()),20,"llm_usage ${event.encode()}")? }
     prefect.Completion { value:flag(row,"emitted"), cached:flag(row,"cached"), metadata:.Some(prefect.member(row,"metadata")?) }
 }
 

@@ -48,16 +48,16 @@ fn zds(token: str, link: str) -> std.json.Value needs { http.Client, std.sys.Clo
     let app = ""
     for p in inventory()? {
         if txt(p,"name") != "zds" { continue }
-        for s in items(val(p,"services"))? {
+        for s in array_field(p,"services")? {
             if txt(s,"url").ends_with("/xrpc/_health") { url = txt(s,"url"); break }
         }
-        for r in items(val(p,"resources"))? {
+        for r in array_field(p,"resources")? {
             if txt(r,"provider") == "fly" && txt(r,"kind") == "app" { app = txt(r,"name"); break }
         }
     }
     let did = read_json("https://plc.directory/did:plc:xbtmt2zjwlrfegqvch7fboei")?
     let base = ""
-    for s in items(val(did,"service"))? {
+    for s in array_field(did,"service")? {
         if txt(s,"id").ends_with("#atproto_pds") && txt(s,"type") == "AtprotoPersonalDataServer" { base = txt(s,"serviceEndpoint") }
     }
     if !base.starts_with("https://") || !url.starts_with("https://") { fail prefect.problem("missing PDS service") }

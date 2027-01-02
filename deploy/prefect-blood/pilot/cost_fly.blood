@@ -67,7 +67,8 @@ struct FlyInventory {
 fn fly_inventory(app:str,token:str) -> FlyInventory needs { http.Client } fails { prefect.Problem } {
     let base="$FLY_APPS/${fly_part(app)?}"
     let inv=FlyInventory { app:app.clone(),machines:items(cost_get("$base/machines",token)?)? }
-    for volume in items(cost_get("$base/volumes",token)?)? {
+    let volumes=cost_get("$base/volumes",token)?
+    for volume in rows_of(volumes)? {
         let id=fly_part(prefect.field(volume,"id")?)?
         let v=if txt(volume,"state")=="waiting_for_detach" { cost_get("$base/volumes/$id",token)? } else { volume.clone() }
         if txt(v,"state")!="pending_destroy" {
@@ -75,7 +76,8 @@ fn fly_inventory(app:str,token:str) -> FlyInventory needs { http.Client } fails 
             inv.gb+=val(v,"size_gb").as_f64() ?? 0.0
             if txt(v,"attached_machine_id").is_empty() { inv.unattached+=1 }
         }
-        for snap in items(cost_get("$base/volumes/$id/snapshots",token)?)? {
+        let snapshots=cost_get("$base/volumes/$id/snapshots",token)?
+        for snap in rows_of(snapshots)? {
             inv.snapshots+=1
             inv.bytes+=(val(snap,"size").as_u64() ?? 0u64).to_i64()
         }
@@ -85,7 +87,8 @@ fn fly_inventory(app:str,token:str) -> FlyInventory needs { http.Client } fails 
 
 fn fly_resources(token:str) -> Vec<FlyInventory> needs { http.Client,std.tasks.Tasks } fails { prefect.Problem } {
     let names:Vec<str>=[]
-    for app in items(val(cost_get("$FLY_APPS?org_slug=personal",token)?,"apps"))? { names.push(prefect.field(app,"name")?) }
+    let catalog=cost_get("$FLY_APPS?org_slug=personal",token)?
+    for app in array_field(catalog,"apps")? { names.push(prefect.field(app,"name")?) }
     let out:Vec<FlyInventory>=[]
     let results:Vec<Result<FlyInventory,prefect.Problem>>=[]
     scope(max_concurrency = 8) {
@@ -121,7 +124,8 @@ fn fly_samples(series:std.json.Value) -> f64 fails { prefect.Problem } {
 fn fly_uptime(token:str) -> Map<str,f64> needs { http.Client } fails { prefect.Problem } {
     let result=fly_series(token,"sum%20by%20(instance)(count_over_time(fly_instance_memory_mem_total%5B7d%3A5m%5D))")?
     let counts=Map.new<str,f64>()
-    for row in items(val(val(result,"data"),"result"))? {
+    let .Some(data)=result.get_view("data") else { fail prefect.problem("missing Fly data") }
+    for row in array_field(data,"result")? {
         let id=txt(val(row,"metric"),"instance")
         if !id.is_empty() { counts.insert(id,fly_samples(row)?.floor()) }
     }
@@ -204,10 +208,10 @@ fn FlyUsage.price(r:FlyUsage) -> i64 fails { prefect.Problem } {
 }
 
 fn fly_usage_day(result:std.json.Value,day:str,end:str,seconds:i64,recurring:Set<str>,temporary:Set<str>) -> FlyDay fails { prefect.Problem } {
-    let data=val(result,"data")
+    let .Some(data)=result.get_view("data") else { fail prefect.problem("missing Fly data") }
     if txt(result,"status")!="success" || flag(result,"isPartial") || txt(data,"resultType")!="vector" { fail prefect.problem("partial Fly compute usage") }
     let rows:Vec<FlyUsage>=[]
-    for series in items(val(data,"result"))? {
+    for series in array_field(data,"result")? {
         let m=val(series,"metric")
         let app=prefect.field(m,"app")?
         let instance=prefect.field(m,"instance")?

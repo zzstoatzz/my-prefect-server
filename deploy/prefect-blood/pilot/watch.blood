@@ -130,7 +130,7 @@ fn verified_delivery(events: Vec<std.json.Value>) -> bool needs { prefect.Api,st
         for i in 0..6 {
             if i>0 { std.sys.Clock.sleep(std.time.millis(300)) }
             let page=prefect.Api.post("/events/filter",filter)?
-            for row in items(val(page,"events"))? {
+            for row in array_field(page,"events")? {
                 if txt(row,"id")==id && txt(row,"event")==txt(event,"event") { saved=true; break }
             }
             if saved { break }

@@ -23,7 +23,7 @@ fn validate_inventory(projects: Vec<std.json.Value>, status: std.json.Value, now
         let project = prefect.field(p,"name")?
         if project.is_empty() || names.contains(project) { fail prefect.problem("empty or duplicate project") }
         names.push(project.clone())
-        for s in items(val(p,"services"))? {
+        for s in array_field(p,"services")? {
             let url = prefect.field(s,"url")?
             let name = prefect.field(s,"name")?
             if !url.starts_with("https://") || name.is_empty() || urls.contains(url) { fail prefect.problem("invalid or duplicate Evergreen URL") }
@@ -35,7 +35,7 @@ fn validate_inventory(projects: Vec<std.json.Value>, status: std.json.Value, now
     let expected = labels.finish()
     let age = now-stamp(prefect.field(status,"checkedAt")?)?
     if age < -30.0 || age > 180.0 { fail prefect.problem("Evergreen status timestamp is stale or invalid") }
-    let results = items(val(status,"results"))?
+    let results = array_field(status,"results")?
     if urls.is_empty() || urls.len() != results.len() { fail prefect.problem("Evergreen result count differs from inventory") }
     let seen: Vec<str> = []
     for r in results {
@@ -56,7 +56,7 @@ fn evergreen() -> std.json.Value needs { http.Client, std.sys.Clock } fails { pr
     let status = prefect.parse(fetch("https://evergreen-proxy.n8-3e9.workers.dev/status",45000)?)?
     let services = validate_inventory(projects,status,epoch())?
     let found: Vec<Finding> = []
-    for r in items(val(status,"results"))? {
+    for r in array_field(status,"results")? {
         let url = txt(r,"url")
         let code = num(r,"status")?
         let seen = "HTTP ${whole(code)}"

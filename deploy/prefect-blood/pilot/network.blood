@@ -2,9 +2,10 @@ namespace pilot
 
 fn val(o: std.json.Value, k: str) -> std.json.Value { o.get(k) ?? .Null }
 fn txt(o: std.json.Value, k: str) -> str { prefect.field(o,k) ?? "" }
-fn flag(o: std.json.Value, k: str) -> bool { val(o,k).as_bool() ?? false }
+fn flag(o: std.json.Value, k: str) -> bool { if o.get_view(k) is .Some(v) { v.as_bool() ?? false } else { false } }
 fn num(o: std.json.Value, k: str) -> f64 fails { prefect.Problem } {
-    let n = val(o,k).as_f64() ?? fail prefect.problem("missing number $k")
+    let .Some(value) = o.get_view(k) else { fail prefect.problem("missing number $k") }
+    let n = value.as_f64() ?? fail prefect.problem("missing number $k")
     if !(n > -1.0e100 && n < 1.0e100) { fail prefect.problem("invalid number $k") }
     n
 }
@@ -84,4 +85,20 @@ fn network_retry() -> prefect.Retry { prefect.Retry { delays: [2, 5, 10], jitter
 
 fn count_field(row:std.json.Value,key:str) -> u64 fails { prefect.Problem } {
     val(row,key).as_u64() ?? fail prefect.problem("invalid count for $key")
+}
+
+// Borrow for iteration. Only use items when the caller retains owned rows.
+fn rows_of(o:std.json.Value) -> [std.json.Value] fails { prefect.Problem } {
+    let .List { items: values } = o else { fail prefect.problem("expected array") }
+    std.buf.view_of(values)
+}
+
+fn array_field(o:std.json.Value,key:str) -> [std.json.Value] from { o } fails { prefect.Problem } {
+    let .Some(list)=o.get_view(key) else {fail prefect.problem("expected array")}
+    rows_of(list)?
+}
+
+fn node_text(obj:std.json.DocNode,key:str) -> str {
+    let .Some(node)=obj.get(key) else { return "" }
+    node.as_str() ?? ""
 }

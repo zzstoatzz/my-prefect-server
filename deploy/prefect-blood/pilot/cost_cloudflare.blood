@@ -23,7 +23,7 @@ priv fn r2_bytes(o:std.json.Value) -> i64 fails { prefect.Problem } {
     total
 }
 
-fn r2_buckets(groups:Vec<std.json.Value>) -> Vec<CostLine> fails { prefect.Problem } {
+fn r2_buckets(groups:[std.json.Value]) -> Vec<CostLine> fails { prefect.Problem } {
     let shares:Vec<BillingShare>=[]
     let idx=Map.new<str,u64>()
     let total=0i64
@@ -80,7 +80,8 @@ priv fn r2_census(token:str) -> u64 needs { http.Client } fails { prefect.Proble
     let seen=Set.new<str>()
     loop {
         let page=cost_get("$CF_BASE/accounts/$CF_ACCOUNT/r2/buckets?per_page=1000$suffix",token)?
-        count+=items(val(val(page,"result"),"buckets"))?.len()
+        let .Some(result)=page.get_view("result") else { fail prefect.problem("missing R2 result") }
+        count+=array_field(result,"buckets")?.len()
         let cursor=txt(val(page,"result_info"),"cursor")
         if cursor.is_empty() { return count }
         if !seen.insert(cursor.clone()) { fail prefect.problem("R2 pagination loop") }
@@ -103,9 +104,11 @@ priv fn r2_analytics(token:str,start:str,end:str) -> Vec<CostLine> needs { http.
     let result=prefect.parse(std.text.from_utf8(r.body) ?? "")?
     let errors=val(result,"errors")
     if !errors.is_null() && errors.len()>0 { fail prefect.problem("R2 storage query failed") }
-    let accounts=items(val(val(val(result,"data"),"viewer"),"accounts"))?
+    let .Some(data)=result.get_view("data") else { fail prefect.problem("missing R2 data") }
+    let .Some(viewer)=data.get_view("viewer") else { fail prefect.problem("missing R2 viewer") }
+    let accounts=array_field(viewer,"accounts")?
     if accounts.is_empty() { return [] }
-    r2_buckets(items(val(accounts[0],"r2StorageAdaptiveGroups"))?)?
+    r2_buckets(array_field(accounts[0],"r2StorageAdaptiveGroups")?)?
 }
 
 priv fn r2_fallback(token:str) -> Vec<CostLine> needs { http.Client } fails { prefect.Problem } {

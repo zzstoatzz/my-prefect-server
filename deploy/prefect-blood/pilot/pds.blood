@@ -2,7 +2,7 @@ namespace pilot
 
 fn account_pds(doc: std.json.Value, did: str) -> str fails { prefect.Problem } {
     if txt(doc,"id") != did { fail prefect.problem("wrong DID document") }
-    for service in items(val(doc,"service"))? {
+    for service in array_field(doc,"service")? {
         let id = txt(service,"id")
         if (id=="#atproto_pds" || id=="$did#atproto_pds") && txt(service,"type")=="AtprotoPersonalDataServer" {
             let base = prefect.field(service,"serviceEndpoint")?
@@ -20,8 +20,12 @@ fn pds_login(did: str, identifier: str, password: str) -> PdsSession needs { htt
     let doc = read_json("https://plc.directory/$did")?
     let base = account_pds(doc,did)?
     if identifier != did {
-        let aliases = items(val(doc,"alsoKnownAs"))?
-        if !aliases.contains(.Str("at://$identifier")) { fail prefect.problem("operator handle no longer bound to DID") }
+        let aliases = array_field(doc,"alsoKnownAs")?
+        let bound = false
+        for alias in aliases {
+            if alias.as_str() == .Some("at://$identifier") { bound = true }
+        }
+        if !bound { fail prefect.problem("operator handle no longer bound to DID") }
     }
     let credentials = std.json.object()
     credentials.push("identifier",.Str(identifier.clone()))

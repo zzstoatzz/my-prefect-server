@@ -55,7 +55,7 @@ fn atlas_record(did: str, handle: Option<str>, uri: str, value: std.json.Value) 
     let tools: Vec<AtlasTool> = []
     if value.get_view("tools") is .Some(raw) && raw.is_array() {
         for i in 0..raw.len() {
-            let t = raw.at(i) ?? continue
+            let t = raw.at_view(i) ?? continue
             let label = t.as_str() ?? txt(t,"name")
             let title = atlas_optional(label,128) ?? continue
             tools.push(AtlasTool { name: title, description: atlas_optional(txt(t,"description"),300) })
@@ -65,7 +65,7 @@ fn atlas_record(did: str, handle: Option<str>, uri: str, value: std.json.Value) 
     let environment: Vec<AtlasEnv> = []
     if value.get_view("environment") is .Some(raw) && raw.is_array() {
         for i in 0..std.num.min(raw.len(),32) {
-            let item = raw.at(i) ?? continue
+            let item = raw.at_view(i) ?? continue
             let key = prefect.field(item,"name") ?? continue
             environment.push(AtlasEnv { name: atlas_text(key,64), required: flag(item,"required"),
                 description: atlas_optional(txt(item,"description"),300) })
@@ -74,7 +74,7 @@ fn atlas_record(did: str, handle: Option<str>, uri: str, value: std.json.Value) 
     let packages: Vec<std.json.Value> = []
     if value.get_view("packages") is .Some(raw) && raw.is_array() {
         for i in 0..std.num.min(raw.len(),8) {
-            let item = raw.at(i) ?? continue
+            let item = raw.at_view(i) ?? continue
             let registry = prefect.field(item,"registry") ?? continue
             let identifier = prefect.field(item,"identifier") ?? continue
             let pkg = std.json.object()

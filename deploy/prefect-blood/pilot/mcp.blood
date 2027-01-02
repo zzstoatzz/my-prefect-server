@@ -17,7 +17,8 @@ struct Peer { name:str, url:str }
 struct Session { peer:Peer, version:str, token:str, latency:f64 }
 fn atlas(url:str) -> Vec<Peer> needs { http.Client } fails { prefect.Problem } {
     let peers:Vec<Peer>=[]
-    for row in items(val(read_json(url)?,"servers"))? {
+    let catalog=read_json(url)?
+    for row in array_field(catalog,"servers")? {
         let endpoint=txt(row,"url")
         if endpoint.is_empty() || flag(row,"authRequired") { continue }
         let name=prefect.field(row,"name")?
@@ -28,18 +29,29 @@ fn atlas(url:str) -> Vec<Peer> needs { http.Client } fails { prefect.Problem } {
     if peers.is_empty() || peers.len()>64 { fail prefect.problem("review fleet size") }
     peers
 }
-fn rpc_result(text:str,id:u64) -> std.json.Value fails { prefect.Problem } {
+fn rpc_id(obj:std.json.Cursor) -> Option<u64> {
+    let it=obj
+    let id:Option<u64> = .None
+    while (it.next_field() catch { _ => return .None }) is .Some(f) {
+        if f.key_eq("id") { id=(try f.value.as_u64()).ok() }
+    }
+    id
+}
+fn rpc_body(text:str,id:u64) -> str fails { prefect.Problem } {
     let raw=text.trim()
     if !raw.starts_with("{") {
         for line in text.lines() {
             if line.starts_with("data:") {
                 let body=line[5..].trim()
-                let .Ok(msg)=(try prefect.parse(body)) else { continue }
-                if val(msg,"id").as_u64()==.Some(id) { raw=body.clone(); break }
+                let .Ok(msg)=(try prefect.document(std.bytes.of_str(body))) else { continue }
+                if rpc_id(msg)==.Some(id) { raw=body.clone(); break }
             }
         }
     }
-    let response=prefect.parse(raw)?
+    raw
+}
+fn rpc_result(text:str,id:u64) -> std.json.Value fails { prefect.Problem } {
+    let response=prefect.parse(rpc_body(text,id)?)?
     if txt(response,"jsonrpc")!="2.0" || val(response,"id").as_u64()!=.Some(id) || !val(response,"error").is_null() { fail prefect.problem("MCP invalid response or remote error") }
     prefect.member(response,"result")?
 }
@@ -57,7 +69,7 @@ fn end_session(peer:Peer,token:str,version:str) needs { http.Client } {
 }
 // Probe the sessionless protocol first, falling back to initialize only when
 // discovery cannot demonstrate a usable modern server.
-fn modern(peer:Peer,method:str,id:u64,cursor:str,ms:u64) -> std.json.Value needs { http.Client } fails { prefect.Problem } {
+fn modern(peer:Peer,method:str,id:u64,cursor:str,ms:u64) -> str needs { http.Client } fails { prefect.Problem } {
     let h=plain_headers("Mcp-Method",method)
     h=put(h,"MCP-Protocol-Version",.Str("2026-07-28"))?
     h=put(h,"Content-Type",.Str("application/json"))?
@@ -67,11 +79,11 @@ fn modern(peer:Peer,method:str,id:u64,cursor:str,ms:u64) -> std.json.Value needs
     let body="{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":${prefect.json(method)},\"params\":$params}"
     let r=request_web(.Post,peer.url,h,body,ms,false)?
     if r.status!=200 { fail prefect.problem("MCP discovery HTTP ${r.status}") }
-    rpc_result(r.text() catch { _ => fail prefect.problem("invalid MCP response") },id)?
+    r.text() catch { _ => fail prefect.problem("invalid MCP response") }
 }
 fn compatible(result:std.json.Value) -> bool {
     if val(result,"ttlMs").as_u64() is .None || txt(result,"cacheScope").is_empty() || txt(result,"resultType").is_empty() || !val(result,"capabilities").is_object() { return false }
-    let .Ok(versions)=(try items(val(result,"supportedVersions"))) else { return false }
+    let .Ok(versions)=(try array_field(result,"supportedVersions")) else { return false }
     for v in versions { if v.as_str()==.Some("2026-07-28") { return true } }
     false
 }
@@ -79,7 +91,7 @@ fn connect(peer:Peer,seconds:f64) -> Session needs { http.Client,std.sys.Clock }
     if seconds<0.001 { fail prefect.problem("connect timeout below one millisecond") }
     let start=epoch()
     let probe=if seconds>10.0 { 10.0 } else { seconds }
-    if (try modern(peer,"server/discover",1,"",(probe*1000.0).to_u64())) is .Ok(result) && compatible(result) {
+    if (try rpc_result(modern(peer,"server/discover",1,"",(probe*1000.0).to_u64())?,1)) is .Ok(result) && compatible(result) {
         return Session {peer:peer.clone(),version:"2026-07-28",token:"",latency:epoch()-start}
     }
     let budget=seconds-(epoch()-start)
@@ -99,25 +111,57 @@ fn connect(peer:Peer,seconds:f64) -> Session needs { http.Client,std.sys.Clock }
     ready=true
     Session { peer:peer.clone(), version:version.clone(), token:token.clone(), latency:epoch()-start }
 }
+// Tool schemas can dwarf the names. Only retain the names and page token.
+struct ToolPage { names:Vec<str>, cursor:str }
+fn tool_names(list:std.json.Cursor) -> Vec<str> fails { prefect.Problem } {
+    let it=list
+    let names:Vec<str>=[]
+    while (it.next_elem() catch { _ => fail prefect.problem("expected tools array") }) is .Some(tool) {
+        names.push(prefect.read_string(tool,"name")?)
+    }
+    names
+}
+fn tool_result(obj:std.json.Cursor) -> ToolPage fails { prefect.Problem } {
+    let it=obj
+    let names:Option<Vec<str>> = .None
+    while (it.next_field() catch { _ => fail prefect.problem("invalid tool result") }) is .Some(f) {
+        if f.key_eq("tools") { names=(try tool_names(f.value)).ok() }
+    }
+    ToolPage { names:names ?? fail prefect.problem("invalid tools"),cursor:prefect.read_string(obj,"nextCursor") ?? "" }
+}
+fn tool_page(text:str,id:u64) -> ToolPage fails { prefect.Problem } {
+    let body=rpc_body(text,id)?
+    let response=prefect.document(std.bytes.of_str(body))?
+    if rpc_id(response)!=.Some(id) || prefect.read_string(response,"jsonrpc")?!="2.0" { fail prefect.problem("MCP invalid response") }
+    let it=response
+    let remote_error=false
+    let page:Option<ToolPage> = .None
+    while (it.next_field() catch { _ => fail prefect.problem("invalid response") }) is .Some(f) {
+        if f.key_eq("error") { remote_error=(try f.value.as_null()) is .Err }
+        if f.key_eq("result") { page=(try tool_result(f.value)).ok() }
+    }
+    if remote_error { fail prefect.problem("MCP remote error") }
+    page ?? fail prefect.problem("invalid tool page")
+}
 fn tools_for(s:Session) -> Finding needs { http.Client } fails { prefect.Problem } {
     let tools:Vec<str>=[]
     let cursor=""
     for page in 2..34u64 {
-        let result=if s.version=="2026-07-28" {
+        let response=if s.version=="2026-07-28" {
             modern(s.peer,"tools/list",page,cursor,15000)?
         } else {
             let params=if cursor.is_empty() { "{}" } else { "{\"cursor\":${prefect.json(cursor)}}" }
             let body="{\"jsonrpc\":\"2.0\",\"id\":$page,\"method\":\"tools/list\",\"params\":$params}"
             let r=mcp_request(s.peer,s.token,s.version,.Post,body,15000)?
-            rpc_result(r.text() catch { _ => fail prefect.problem("invalid tool response") },page)?
+            r.text() catch { _ => fail prefect.problem("invalid tool response") }
         }
-        for tool in items(val(result,"tools"))? {
-            let name=prefect.field(tool,"name")?
+        let result=tool_page(response,page)?
+        for name in result.names {
             let route="${s.peer.name}:$name"
             for prior in tools { if route==prior { fail prefect.problem("duplicate tool $route") } }
             tools.push(route)
         }
-        cursor=txt(result,"nextCursor")
+        cursor=result.cursor.clone()
         if cursor.is_empty() {
             return Finding {name:s.peer.name.clone(),healthy:true,detail:"connect ${whole(s.latency*1000.0)}ms, protocol ${s.version}, ${tools.len()} tools"}
         }
@@ -239,4 +283,14 @@ test "sessionless discovery requires a supported version and complete metadata" 
     assert !compatible(put(result,"ttlMs",.Null)?)
     assert !compatible(put(result,"supportedVersions",prefect.parse("[]")?)?)
     assert !compatible(put(result,"capabilities",.Null)?)
+}
+
+test "tool inventory skips schemas, matches SSE IDs and checks the entire envelope" {
+    let msg=r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"read","inputSchema":{"nested":[1,2]}},{"name":"write"}],"nextCursor":"next"}}"#
+    let page=tool_page("data: {\"id\":1}\ndata: $msg\n",2)?
+    assert page.names==["read","write"] && page.cursor=="next"
+    assert (try tool_page(msg,3)) is .Err
+    assert (try tool_page("$msg false",2)) is .Err
+    assert (try tool_page(r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[]},"error":{}}"#,2)) is .Err
+    assert (try tool_page(r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{}]}}"#,2)) is .Err
 }

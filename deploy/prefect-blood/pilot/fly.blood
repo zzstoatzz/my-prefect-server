@@ -18,13 +18,13 @@ fn machines(app: str, token: str) -> Vec<std.json.Value> needs { http.Client } f
 }
 
 fn memory_report(v: std.json.Value, app: str, machine: str, now: f64) -> str fails { prefect.Problem } {
-    let data = val(v,"data")
+    let .Some(data) = v.get_view("data") else { fail prefect.problem("incomplete Fly memory data") }
     if txt(v,"status") != "success" || flag(v,"isPartial") || txt(data,"resultType") != "vector" { fail prefect.problem("incomplete Fly memory data") }
     let free: f64 = -1.0
     let total: f64 = -1.0
-    for row in items(val(data,"result"))? {
+    for row in array_field(data,"result")? {
         let metric = val(row,"metric")
-        let values = items(val(row,"value"))?
+        let values = array_field(row,"value")?
         if txt(metric,"app") != app || txt(metric,"instance") != machine || values.len() != 2 { fail prefect.problem("mismatched Fly memory sample") }
         let age = now - (values[0].as_f64() ?? fail prefect.problem("missing metric timestamp"))
         let n = std.num.parse_f64(values[1].as_str() ?? "") ?? fail prefect.problem("invalid Fly memory value")
@@ -95,7 +95,7 @@ fn observe_fly(token: str, link: str) -> std.json.Value needs { std.sys.Clock, h
     for p in projects {
         let project = prefect.field(p,"name")?
         if val(p,"resources").is_null() { continue }
-        for r in items(val(p,"resources"))? {
+        for r in array_field(p,"resources")? {
             let app = txt(r,"name")
             let is_app = txt(r,"provider")=="fly" && txt(r,"kind")=="app"
             if txt(r,"monitoring") != "observe" && !(project=="cellar" && app=="zzstoatzz-cellar" && is_app) { continue }

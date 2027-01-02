@@ -55,7 +55,7 @@ fn report_sweep(checks: std.json.Value, link: str) -> Sweep fails { prefect.Prob
     let follow = val(checks,"zds")
     if follow.get_view("row") is .Some {
         rows.push(txt(follow,"row"))
-        for e in items(val(follow,"events"))? { events.push(e.clone()) }
+        for e in array_field(follow,"events")? { events.push(e.clone()) }
     } else { rows.push("| zds follow | **CHECK ERRORED** | ${txt(follow,"error")} |") }
     let fly = val(checks,"fly")
     if !fly.is_array() || fly.len() > 0 {
@@ -66,7 +66,7 @@ fn report_sweep(checks: std.json.Value, link: str) -> Sweep fails { prefect.Prob
         } else {
             let cellar = 0u64
             let recovery = std.json.Value.Null
-            for r in items(fly)? {
+            for r in rows_of(fly)? {
                 rows.push(prefect.field(r,"row")?)
                 if txt(r,"app")=="zzstoatzz-cellar" {
                     cellar += 1

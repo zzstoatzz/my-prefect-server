@@ -84,7 +84,7 @@ fn comment_history() -> Vec<str> needs { prefect.Api } fails { prefect.Problem }
     let value = variable(HANDLED_COMMENTS)?
     let history: Vec<str> = []
     if value.is_array() {
-        for v in items(value)? {
+        for v in rows_of(value)? {
             history.push(v.as_str() ?? fail prefect.problem("invalid handled comment URI"))
         }
     }
@@ -92,7 +92,7 @@ fn comment_history() -> Vec<str> needs { prefect.Api } fails { prefect.Problem }
 }
 
 fn reviewer_pds(doc: std.json.Value) -> str fails { prefect.Problem } {
-    for service in items(val(doc,"service"))? {
+    for service in array_field(doc,"service")? {
         if txt(service,"type") == "AtprotoPersonalDataServer" {
             let base = prefect.field(service,"serviceEndpoint")?
             if !base.starts_with("https://") { fail prefect.problem("invalid reviewer PDS") }
@@ -107,7 +107,7 @@ fn reviewer_comments(did: str) -> Vec<PullComment> needs { http.Client } fails {
     let page = read_json("$base/xrpc/com.atproto.repo.listRecords?repo=$did&collection=sh.tangled.feed.comment&limit=25")?
     let comments: Vec<PullComment> = []
     if page.get_view("records") is .Some(records) {
-        for record in items(records)? {
+        for record in rows_of(records)? {
             if pull_comment(did,record)? is .Some(c) { comments.push(c.clone()) }
         }
     }
