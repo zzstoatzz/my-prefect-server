@@ -87,12 +87,12 @@ fn bisk_optional(url:str) -> std.json.Value needs { http.Client } fails { prefec
 fn bisk_profiles(ids:Vec<str>) -> Map<str,BiskProfile> needs { http.Client,std.tasks.Tasks } fails { prefect.Problem } {
     let queries=bisk_queries(ids,"app.bsky.actor.getProfiles","actors")
     let profiles=Map.new<str,BiskProfile>()
-    let slots=std.sync.Semaphore.new(8)
-    let results=std.tasks.par_map_dynamic(queries,1,{ url =>
-        slots.acquire(1)
-        defer slots.release(1)
-        try bisk_optional(url)
-    })
+    let results:Vec<Result<std.json.Value,prefect.Problem>>=[]
+    scope(max_concurrency = 8) {
+        let jobs:Vec<std.tasks.Task<std.json.Value,prefect.Problem>> = Vec.new_linear()
+        for i in 0..queries.len() { jobs.push_linear(fork { bisk_optional(queries[i])? }) }
+        jobs.drain_with { move job => results.push(job.join()) }
+    }
     for result in move results {
         let body=result?
         if body.is_null() { continue }
@@ -151,12 +151,12 @@ fn bisk_window(pool:Vec<BiskProfile>,now:f64) -> Vec<BiskPost> needs { http.Clie
     let authors=Set.new<str>()
     // Claim one feed at a time. Parse it before releasing the slot so slow
     // authors never fence off the next 40 and raw bodies stay bounded.
-    let slots=std.sync.Semaphore.new(40)
-    let results=std.tasks.par_map_dynamic(pool,1,{ profile =>
-        slots.acquire(1)
-        defer slots.release(1)
-        try bisk_feed(profile,start)
-    })
+    let results:Vec<Result<Vec<BiskPost>,prefect.Problem>>=[]
+    scope(max_concurrency = 40) {
+        let jobs:Vec<std.tasks.Task<Vec<BiskPost>,prefect.Problem>> = Vec.new_linear()
+        for i in 0..pool.len() { jobs.push_linear(fork { bisk_feed(pool[i],start)? }) }
+        jobs.drain_with { move job => results.push(job.join()) }
+    }
     for result in move results {
         let entries=result?
         for entry in move entries {

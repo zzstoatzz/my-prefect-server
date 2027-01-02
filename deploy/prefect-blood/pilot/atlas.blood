@@ -80,17 +80,24 @@ fn atlas_publish(body: str) -> bool needs { prefect.Api, prefect.Settings, http.
     true
 }
 
+fn atlas_fetch(dids: prefect.Output<Vec<str>>,did: str) -> prefect.Output<Vec<AtlasRecord>>
+    needs { http.Client, prefect.Report, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { prefect.Problem } {
+    let retry = prefect.Retry { delays: [15] }
+    retry.child(dids,"fetch_repo_records",{ => try atlas_records(did) })?
+}
+
 fn atlas_sweep() -> (u64,prefect.Output<Vec<Probed>>)
     needs { http.Client, prefect.Report, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { prefect.Problem } {
     let relay = prefect.Retry { delays: [10,20], jitter: true }
     let dids = relay.step("enumerate_dids",{ => try atlas_dids() })?
-    let retry = prefect.Retry { delays: [15] }
-    let slots=std.sync.Semaphore.new(12)
-    let replies = std.tasks.par_map_dynamic(dids.value,1,{ did =>
-        slots.acquire(1)
-        defer slots.release(1)
-        try retry.child(dids,"fetch_repo_records",{ => try atlas_records(did) })
-    })
+    let replies: Vec<Result<prefect.Output<Vec<AtlasRecord>>,prefect.Problem>> = []
+    scope(max_concurrency = 12) {
+        let jobs: Vec<std.tasks.Task<prefect.Output<Vec<AtlasRecord>>,prefect.Problem>> = Vec.new_linear()
+        for i in 0..dids.value.len() {
+            jobs.push_linear(fork { atlas_fetch(dids,dids.value[i])? })
+        }
+        jobs.drain_with { move job => replies.push(job.join()) }
+    }
     let batch = prefect.collect(move replies)
     if !batch.errors.is_empty() { fail batch.errors[0].error.clone() }
     let probes = batch.join("probe_liveness",{ rows => try atlas_probe(rows) })?
