@@ -28,8 +28,28 @@ def deployment(config, name):
     return next(d for d in config["deployments"] if d["name"] == name)
 
 
-def test_no_exe_deployments(config):
-    assert all(d["work_pool"]["name"] != "gardener-exe" for d in config["deployments"])
+def test_home_routes_cover_the_manifest_once(config):
+    from scripts.process_routes import OPS, SPECIAL, native_routes
+
+    assert config["deployments"] == []
+    unit = (OPS / "prefect-blood.service").read_text()
+    (line,) = [v for v in unit.splitlines() if "BLOOD_NATIVE_ROUTES=" in v]
+    pools = [json.loads(line.split("BLOOD_NATIVE_ROUTES=")[1].rstrip("'"))]
+    for kind in ("default", *SPECIAL):
+        routes = native_routes(kind)
+        approved = (
+            json.loads((OPS / "default-deployments.json").read_text())
+            if kind == "default"
+            else SPECIAL[kind]
+        )
+        assert routes == {key: name for name, key in approved.items()}
+        pools.append(routes)
+
+    ids = [key for pool in pools for key in pool]
+    names = [name for pool in pools for name in pool.values()]
+    assert len(ids) == len(set(ids))
+    assert len(names) == len(set(names))
+    assert sorted(names) == sorted(d["name"] for d in config["blood_deployments"])
 
 
 @pytest.fixture
@@ -38,7 +58,7 @@ def wheel_config(config):
     config["deployments"].append(
         {
             "name": "wheel-example",
-            "entrypoint": "flows.watch_tangled_pulls.watch_tangled_pulls",
+            "entrypoint": "flows.pi_agent.pi_agent",
             "pull": [],
             "work_pool": {
                 "job_variables": {
@@ -66,7 +86,7 @@ def test_explicit_empty_pull_overrides_global(wheel_config):
     wheel_config["pull"] = checkout_config(LIGHT)["pull"]
     config = wheel_config
     dep = deployment(config, "wheel-example")
-    dep["entrypoint"] = "flows/watch_tangled_pulls.py:watch_tangled_pulls"
+    dep["entrypoint"] = "flows/pi_agent.py:pi_agent"
     assert check(config)[0]
     del dep["pull"]
     assert not check(config)[0]
@@ -92,7 +112,7 @@ def test_prebuilt_image_file_is_unverified_not_invalid():
 def test_missing_package_and_unshipped_module(wheel_config):
     config = wheel_config
     dep = deployment(config, "wheel-example")
-    dep["entrypoint"] = "flows.phi_trigger.phi_trigger"  # exists locally, absent from mps wheel
+    dep["entrypoint"] = "flows.costs.costs"  # exists locally, absent from mps wheel
     assert any("not declared" in e for e in check(config)[0])
     dep["work_pool"]["job_variables"]["command"] = ""
     dep["work_pool"]["job_variables"]["local_packages"] = ["/releases/other-1.whl"]
@@ -159,7 +179,7 @@ def test_malformed_config(bad):
 def test_explicit_worker_path_with_wheel_is_unverified(wheel_config):
     config = wheel_config
     dep = deployment(config, "wheel-example")
-    dep["entrypoint"] = "flows/watch_tangled_pulls.py:watch_tangled_pulls"
+    dep["entrypoint"] = "flows/pi_agent.py:pi_agent"
     dep["work_pool"]["job_variables"]["working_dir"] = "/opt/flows"
     errors, unverified = check(config)
     assert not errors

@@ -6,7 +6,7 @@ complete protocol negotiation, then the survivors form a ClientGroup for
 namespaced tool discovery. Connections are caller-managed so one dead server is
 a finding, not a failed sweep.
 
-Failure semantics mirror fleet_health.py: unhealthy servers are logged,
+Unhealthy servers are logged,
 recorded in the markdown artifact, and emitted as `fleet-health.unhealthy`
 (resource id `mcp-fleet-health`) so the existing "fleet unhealthy -> discord"
 automation pages on them. Most of the fleet is other people's servers, so a

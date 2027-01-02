@@ -36,5 +36,4 @@ packages = ["src/mps"]
 [tool.hatch.build.targets.wheel.force-include]
 "../../flows/pi_agent.py" = "flows/pi_agent.py"
 "../../flows/pi_pr.py" = "flows/pi_pr.py"
-"../../flows/watch_tangled_pulls.py" = "flows/watch_tangled_pulls.py"
 "../../flows/test_pull_patch.py" = "flows/test_pull_patch.py"

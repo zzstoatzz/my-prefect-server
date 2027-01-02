@@ -56,7 +56,6 @@ packages = ["packages/mps/src/mps", "hub_dagster"]
 mps = { workspace = true }
 prefect-sprites = { workspace = true }
 prefect-exe = { workspace = true }
-mcp-atlas = { git = "https://tangled.org/zzstoatzz.io/mcp-atlas.git", rev = "238d50fc7b97fd57129f787f1be2460f3c1a1614" }
 
 [tool.uv.workspace]
 members = ["packages/*"]
@@ -72,7 +71,7 @@ dev = [
     "numpy>=1.26",
     "hdbscan>=0.8.40",
     "scikit-learn>=1.5",
-    # async tests (e.g. tests/test_bisk_retries.py) need a runner; with
+    # async tests need a runner; with
     # asyncio_mode = "auto" below, no test needs an @pytest.mark.asyncio.
     "pytest-asyncio>=0.24",
     "ruff>=0.16.6",
@@ -81,7 +80,6 @@ dev = [
     "umap-learn>=0.5",
     "prefect-sprites",
     "prefect-exe",
-    "mcp-atlas",
     "json5>=0.17.3",
     "pytest-xdist>=3.8.0",
 ]

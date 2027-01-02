@@ -1,7 +1,6 @@
 import asyncio
 import json
 import time
-from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -10,7 +9,6 @@ from mps import pull_comment_bridge as bridge, pull_comments
 from mps.pull_comments import (
     PULL_PREFIX,
     REVISE_EVENT,
-    created_before,
     relevant_comment,
     subscribe_url,
 )
@@ -21,9 +19,6 @@ from mps.tangled import (
     comment_subject,
     comment_text,
 )
-
-from flows import watch_tangled_pulls
-from tests.harness import prefect_test_harness
 
 PULL = f"{PULL_PREFIX}3abc"
 
@@ -79,47 +74,6 @@ def test_subscribe_url_filters_reviewers_server_side():
     assert f"wantedCollections={FEED_COMMENT_NSID}" in url
     assert url.endswith("&cursor=123")
     assert "cursor" not in subscribe_url(None)
-
-
-def test_created_before_treats_unreadable_timestamps_as_old():
-    now = datetime.now(UTC)
-    assert created_before({"created_at": (now - timedelta(hours=1)).isoformat()}, now)
-    assert not created_before({"created_at": now.isoformat()}, now - timedelta(minutes=1))
-    assert created_before({"created_at": "not a date"}, now)
-    assert created_before({"created_at": "2026-09-01T00:00:00"}, now)
-
-
-def comment(rkey, created_at):
-    event = feed_event(rkey=rkey)
-    event["commit"]["record"]["createdAt"] = created_at
-    return relevant_comment(event)
-
-
-@pytest.mark.integration
-async def test_reconcile_recovers_missed_comments_once(monkeypatch):
-    old = comment("3old", "2026-09-01T00:00:00Z")
-    emitted = []
-    monkeypatch.setattr(watch_tangled_pulls, "reconcile", lambda: [old])
-    monkeypatch.setattr(watch_tangled_pulls, "emit_event", lambda **kw: emitted.append(kw))
-    with prefect_test_harness():
-        first = await watch_tangled_pulls.watch_tangled_pulls(return_state=True)
-        second = await watch_tangled_pulls.watch_tangled_pulls(return_state=True)
-    assert first.name == "Recovered" and old["uri"] in first.message
-    assert second.name == "Completed"
-    assert [e["event"] for e in emitted] == [REVISE_EVENT]
-    assert emitted[0]["payload"]["pull"] == PULL
-
-
-@pytest.mark.integration
-async def test_reconcile_leaves_fresh_comments_to_the_bridge(monkeypatch):
-    fresh = comment("3new", datetime.now(UTC).isoformat())
-    emitted = []
-    monkeypatch.setattr(watch_tangled_pulls, "reconcile", lambda: [fresh])
-    monkeypatch.setattr(watch_tangled_pulls, "emit_event", lambda **kw: emitted.append(kw))
-    with prefect_test_harness():
-        state = await watch_tangled_pulls.watch_tangled_pulls(return_state=True)
-    assert state.name == "Completed"
-    assert emitted == []
 
 
 class FakeHandled:
