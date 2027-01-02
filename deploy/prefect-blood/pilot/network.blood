@@ -53,10 +53,7 @@ fn request_web(method: http.Method, url: str, headers: std.json.Value, body: str
             req = (move req).with_header(keys[i],s) catch { _ => fail prefect.problem("invalid header") }
         }
     }
-    if redirects {
-        return http.execute_with_redirects(req,http.RedirectConfig {}) catch { e => fail prefect.problem("HTTP: ${e.describe()}") }
-    }
-    http.Client.execute(req) catch { e => fail prefect.problem("HTTP: ${e.describe()}") }
+    execute_web(move req,redirects)?
 }
 fn fetch(url: str, timeout: u64) -> str needs { http.Client } fails { prefect.Problem } {
     let r = request_web(.Get,url,.Null,"",timeout,true)?

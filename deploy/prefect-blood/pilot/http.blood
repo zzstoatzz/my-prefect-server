@@ -1,0 +1,86 @@
+namespace pilot
+
+// Only negotiate for complete responses we decode ourselves. A caller that
+// supplies its own encoding or range owns the wire representation.
+fn negotiate_gzip(mut req:http.ClientRequest) -> bool fails { prefect.Problem } {
+    if !(req.method is .Get || req.method is .Post) ||
+        req.headers.contains("Range") || req.headers.contains("Accept-Encoding") { return false }
+    req.headers.append("Accept-Encoding","gzip") catch { _ => fail prefect.problem("invalid encoding header") }
+    true
+}
+
+fn decode_web(mut res:http.ClientResponse, limit:u64) fails { prefect.Problem } {
+    if !res.is_ok() || res.status==204 || res.status==205 || res.status==206 ||
+        !res.headers.contains("Content-Encoding") { return }
+    let encodings=res.headers.get_all("Content-Encoding")
+    if encodings.len()!=1 { fail prefect.problem("invalid HTTP content encoding") }
+    let coding=std.text.ascii_lower_str(encodings[0].trim())
+    if coding=="identity" { return }
+    if coding!="gzip" { fail prefect.problem("unsupported HTTP content encoding") }
+    // The transport already caps compressed bytes. Limit expansion separately,
+    // including across concatenated members, and verify the trailer before use.
+    let decoded=std.compress.gzip.decompress(res.body,limit) catch { _ => fail prefect.problem("invalid or oversized gzip response") }
+    res.body=move decoded
+    res.headers.remove("Content-Encoding")
+    res.headers.remove("Content-Length")
+}
+
+fn execute_web(move req:http.ClientRequest,redirects:bool) -> http.ClientResponse
+    needs { http.Client } fails { prefect.Problem } {
+    let negotiated=negotiate_gzip(mut req)?
+    let res=try {
+        if redirects { http.execute_with_redirects(req,http.RedirectConfig {})? }
+        else { http.Client.execute(req)? }
+    } catch { e => fail prefect.Problem { cause:.Transport,message:"HTTP: ${e.describe()}" } }
+    if negotiated { decode_web(mut res,req.max_response_bytes)? }
+    res
+}
+
+test "request negotiation respects caller encodings, ranges and bodyless checks" {
+    let req=http.ClientRequest.new(.Get,"https://example.org")
+    assert negotiate_gzip(mut req)?
+    assert !negotiate_gzip(mut req)?
+    assert req.headers.get_all("accept-encoding")==["gzip"]
+    let partial=http.ClientRequest.new(.Get,"https://example.org").with_header("range","bytes=0-255")?
+    assert !negotiate_gzip(mut partial)?
+    let plain=http.ClientRequest.new(.Get,"https://example.org").with_header("ACCEPT-ENCODING","identity")?
+    assert !negotiate_gzip(mut plain)?
+    assert plain.headers.get("accept-encoding")==.Some("identity")
+    let head=http.ClientRequest.new(.Head,"https://example.org")
+    assert !negotiate_gzip(mut head)?
+}
+
+test "bounded gzip checks corruption and metadata while leaving identity responses alone" {
+    let res=http.ClientResponse {status:200,body:std.compress.gzip.compress(std.bytes.of_str("hello"))}
+    res.headers.append("content-encoding","GZip")?
+    res.headers.append("Content-Length","${res.body.len()}")?
+    res.headers.append("ETag","example")?
+    let damaged=res.clone()
+    let i=damaged.body.len()-8
+    damaged.body[i]=damaged.body[i] ^ 1u8
+    assert (try decode_web(mut damaged,5)) is .Err
+    assert (try decode_web(mut res,4)) is .Err
+    decode_web(mut res,5)?
+    assert res.text()?=="hello"
+    assert !res.headers.contains("Content-Length") && !res.headers.contains("Content-Encoding")
+    assert res.headers.get("etag")==.Some("example")
+    decode_web(mut res,5)?
+    assert res.text()?=="hello"
+    res.headers.append("Content-Encoding","br")?
+    assert (try decode_web(mut res,100)) is .Err
+}
+
+test "gzip limit spans members and transport errors keep their status" {
+    let res=http.ClientResponse {status:200,body:std.compress.gzip.compress(std.bytes.of_str("one"))}
+    res.headers.append("Content-Encoding","gzip")?
+    for byte in std.compress.gzip.compress(std.bytes.of_str("two")) { res.body.push(byte) }
+    assert (try decode_web(mut res,5)) is .Err
+    decode_web(mut res,6)?
+    assert res.text()?=="onetwo"
+    let truncated=http.ClientResponse {status:200,body:[31,139,8]}
+    truncated.headers.append("Content-Encoding","gzip")?
+    assert (try decode_web(mut truncated,100)) is .Err
+    truncated.status=503
+    decode_web(mut truncated,100)?
+    assert truncated.status==503
+}

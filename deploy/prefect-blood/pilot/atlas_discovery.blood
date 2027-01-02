@@ -16,7 +16,7 @@ fn atlas_get(url: str, timeout: u64) -> std.json.Value needs { http.Client } fai
         .with_timeout(http.ClientTimeout { connect_ms: timeout, headers_ms: timeout, idle_ms: timeout, total_ms: timeout })
         .with_max_response_bytes(8_388_608)
         .with_header("User-Agent",ATLAS_USER_AGENT) catch { _ => fail prefect.problem("invalid atlas request") }
-    let res = http.Client.execute(req) catch { _ => fail prefect.problem("atlas lookup failed") }
+    let res = execute_web(move req,false)?
     if res.status < 200 || res.status >= 300 { fail prefect.problem("atlas lookup HTTP ${res.status}") }
     std.json.Value.parse_bytes(res.body) catch { _ => fail prefect.problem("invalid atlas JSON") }
 }

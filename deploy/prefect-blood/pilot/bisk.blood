@@ -84,7 +84,10 @@ fn bisk_response(url:str) -> Option<http.ClientResponse> needs { http.Client } f
         .with_timeout(http.ClientTimeout { connect_ms:30000,headers_ms:30000,idle_ms:30000,total_ms:30000 })
         .with_max_response_bytes(4194304)
         .with_header("User-Agent","bisk-snapshot (zzstoatzz.io)") catch { _ => fail prefect.problem("bad Bisk request") }
-    let r=http.execute_with_redirects(req,http.RedirectConfig {}) catch { _ => return .None }
+    let r=execute_web(move req,true) catch { e => {
+        if e.cause is .Transport { return .None }
+        fail e
+    } }
     if r.status<200 || r.status>=300 { return .None }
     .Some(move r)
 }

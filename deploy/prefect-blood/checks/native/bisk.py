@@ -1,8 +1,10 @@
 """Replay a round with graph, feed, posting, and object-store failures."""
 
+import gzip
 import hashlib
 import json
 import os
+import random
 import resource
 import subprocess
 import threading
@@ -33,6 +35,11 @@ ports = set()
 lock = threading.Lock()
 active = peak = 0
 feeds = set()
+# Identical text in every post compresses unrealistically well. Vary the
+# text deterministically so the decoder also has to do meaningful work.
+rng = random.Random(73)
+texts = [rng.randbytes(420).hex()[:512] for _ in range(60)]
+feed_sizes = []
 refilled = threading.Condition(lock)
 stalled = threading.Event()
 
@@ -46,7 +53,19 @@ class Server(BaseHTTPRequestHandler):
 
     def send(self, data, status=200):
         payload = json.dumps(data).encode()
+        # Keep the other endpoints on identity to exercise mixed responses.
+        feed = mode == "scale" and status == 200 and "feed" in data
+        if feed:
+            encoded = gzip.compress(payload, compresslevel=4, mtime=0)
+            negotiated = self.headers.get_all("Accept-Encoding", []) == ["gzip"]
+            raw_bytes = len(payload)
+            if negotiated:
+                payload = encoded
+            with lock:
+                feed_sizes.append((raw_bytes, len(payload)))
         self.send_response(status)
+        if feed and negotiated:
+            self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
@@ -146,8 +165,12 @@ class Server(BaseHTTPRequestHandler):
                         * 3
                     }
                     post["viewer"] = {"like": True, "pinned": False}
-                    old = {**post, "likeCount": 0}
-                    return self.send({"feed": [{"post": post}] + [{"post": old}] * 59})
+                    items = []
+                    for i, text in enumerate(texts):
+                        row = {**post, "likeCount": int(i == 0)}
+                        row["record"] = {**post["record"], "text": text}
+                        items.append({"post": row})
+                    return self.send({"feed": items})
                 finally:
                     with lock:
                         active -= 1
@@ -321,4 +344,7 @@ with Fixture(("127.0.0.1", 24976), Server) as server:
     snapshot = json.loads(writes[0])
     assert len(snapshot["pool"]) == 783
     assert sorted(p["did"] for p in snapshot["live"]) == sorted([actor, *actors])
+    raw, wire = map(sum, zip(*feed_sizes, strict=True))
+    print(f"Feed bytes: {wire} transmitted, {raw} decoded")
+    assert len(feed_sizes) == len(actors) + 1 and wire < raw // 2
     server.shutdown()
