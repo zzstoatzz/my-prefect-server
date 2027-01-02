@@ -31,7 +31,7 @@ ports = set()
 lock = threading.Lock()
 active = peak = 0
 feeds = set()
-refilled = threading.Event()
+refilled = threading.Condition(lock)
 stalled = threading.Event()
 
 
@@ -102,14 +102,16 @@ class Server(BaseHTTPRequestHandler):
                 with lock:
                     ports.add(self.client_address[1])
                     feeds.add(did)
-                    if len(feeds) > 40:
-                        refilled.set()
+                    refilled.notify_all()
                     active += 1
                     peak = max(peak, active)
                 try:
-                    # A straggler in the first 40 must not block the 41st feed.
-                    if did == actors[0] and not refilled.wait(timeout=3):
-                        stalled.set()
+                    # Hold a straggler every 40 inputs until a later feed starts.
+                    index = int(did[-4:])
+                    if index % 40 == 0 and index + 40 < len(actors) and not stalled.is_set():
+                        with refilled:
+                            if not refilled.wait_for(lambda: len(feeds) > index + 40, timeout=3):
+                                stalled.set()
                     time.sleep(0.02)
                     post = {
                         "uri": f"at://{did}/post/a",

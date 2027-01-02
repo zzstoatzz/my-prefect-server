@@ -145,23 +145,49 @@ fn bisk_feed(profile:BiskProfile,start:f64) -> Vec<BiskPost> needs { http.Client
     bisk_posts(profile,bisk_optional(url)?,start)?
 }
 
+struct AuthorFeed { index:u64, posts:Vec<BiskPost> }
+
+// Fork only the consumers. A producer blocked on a full scope can run a
+// slow request itself, leaving nobody to refill the other slots.
+fn bisk_reader(pool:[BiskProfile],next:std.sync.Atomic<u64>,start:f64) -> Vec<AuthorFeed>
+    needs { http.Client } fails { prefect.Problem } {
+    let feeds:Vec<AuthorFeed>=[]
+    loop {
+        let i=next.fetch_add(1,.Relaxed)
+        if i>=pool.len() { return feeds }
+        let posts=bisk_feed(pool[i],start)?
+        if !posts.is_empty() { feeds.push(AuthorFeed { index:i,posts:move posts }) }
+    }
+}
+
 fn bisk_window(pool:Vec<BiskProfile>,now:f64) -> Vec<BiskPost> needs { http.Client,std.tasks.Tasks,prefect.Report,std.sys.Clock } fails { prefect.Problem } {
     let start=bisk_round(now)
     let posts:Vec<BiskPost>=[]
     let authors=Set.new<str>()
-    // Claim one feed at a time. Parse it before releasing the slot so slow
-    // authors never fence off the next 40 and raw bodies stay bounded.
-    let results:Vec<Result<Vec<BiskPost>,prefect.Problem>>=[]
-    scope(max_concurrency = 40) {
-        let jobs:Vec<std.tasks.Task<Vec<BiskPost>,prefect.Problem>> = Vec.new_linear()
-        for i in 0..pool.len() { jobs.push_linear(fork { bisk_feed(pool[i],start)? }) }
+    let next:std.sync.Atomic<u64>=std.sync.Atomic.new(0u64)
+    let feeds:Vec<AuthorFeed>=[]
+    let results:Vec<Result<Vec<AuthorFeed>,prefect.Problem>>=[]
+    scope {
+        let jobs:Vec<std.tasks.Task<Vec<AuthorFeed>,prefect.Problem>> = Vec.new_linear()
+        for _ in 0..std.num.min(40u64,pool.len()) {
+            jobs.push_linear(fork { bisk_reader(pool,next,start)? })
+        }
         jobs.drain_with { move job => results.push(job.join()) }
     }
     for result in move results {
-        let entries=result?
-        for entry in move entries {
+        let rows=result?
+        for row in move rows { feeds.push(move row) }
+    }
+    // Retain input order for ties even when the network finishes out of order.
+    feeds.sort_by(|a:AuthorFeed,b:AuthorFeed| -> std.Ordering {
+        if a.index<b.index { return .Less }
+        if a.index>b.index { return .Greater }
+        .Equal
+    })
+    for feed in move feeds {
+        for entry in feed.posts {
             let _=authors.insert(entry.did.clone())
-            posts.push(move entry)
+            posts.push(entry.clone())
         }
     }
     posts.sort_by(|a:BiskPost,b:BiskPost| -> std.Ordering {
