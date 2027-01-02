@@ -66,10 +66,9 @@ curl -s https://hub.waow.tech/api/costs.json | jq '{
 
 Or open the costs panel at https://hub.waow.tech and group **by project**.
 
-Services attributed to this repo include the retired `prefect-server` resource
-and `heavypad-prefect-backups`. Collector project labels live in
-`packages/mps/src/mps/costs/projects.py`; Evergreen reconciles declared ownership
-through its `site/services.json` costKeys. Fix ownership rather than editing amounts.
+HeavyPad [collects provider data](../deploy/prefect-blood/pilot/cost_flow.blood)
+and [assigns project labels](../deploy/prefect-blood/pilot/costs.blood).
+The Python connectors under `packages/mps/src/mps/costs/` support Cloud recovery.
 
 ## attribution
 

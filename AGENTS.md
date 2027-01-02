@@ -3,13 +3,14 @@
 ## access and targets
 
 - `just prefect` and `just kubectl` target production through `deploy/targets.toml`.
-  Prefect credentials come from the canonical SOPS store; cluster access uses
+  Prefect CLI credentials come from the canonical SOPS store; cluster access uses
   the home SSH host explicitly. Never change global client profiles or Kubernetes
   context. An empty shell environment does not mean access is missing. Keep
   private SSH access details and keys out of Git.
-- Runtime flow credentials are Prefect Secret blocks, resolved by
-  `mps.secrets_plugin` or loaded through `mps.blocks`. Never commit or print
-  credential values. `just` loads gitignored `.env` for other local tooling.
+- Home flow definitions live in `deploy/prefect-blood/pilot/`. Inspect
+  `adapters/` beside it before removing Python code. Keep worker credentials
+  and Prefect Secret blocks out of Git, logs and deployment parameters.
+
 - Read `deploy/heavypad-prefect/README.md` before operating the home stack.
   Confirm current runtime and deployment ownership from live state; dated
   migration records in `docs/migrations/` are evidence, not standing policy.
@@ -28,7 +29,7 @@
   mirror. Run `just hooks` once per clone and the appropriate checks from
   `just check` before shipping.
 - Consult the [Prefect source](https://github.com/PrefectHQ/prefect) for API or CLI
-  behavior. Python support starts at 3.13 so dbt flows can select a compatible interpreter.
+  behavior. Python tooling requires 3.13 or newer.
 
 ## deployment contracts
 
@@ -44,7 +45,7 @@
   environment values before launching a process.
 - HeavyPad registration runs on the trusted host after green CI for the exact
   main revision. Follow the registration runbook rather than injecting home
-  credentials into Spindle microVMs.
+  credentials into Spindle CI jobs.
 
 ## retiring shared resources
 

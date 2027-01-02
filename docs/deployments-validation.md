@@ -18,7 +18,18 @@ trusted-host registration service additionally runs `--release` using the same
 full `MPS_PIN` that it registers. See the
 [registration runbook](../deploy/heavypad-prefect/README.md#registering-main-revisions).
 
-## what it checks
+## home deployments
+
+The current manifest uses `blood_deployments`. The validator checks names,
+allowed policy fields, queue selection, schedule shape, event chains and
+the explicit Atlas pause. The [route test](../tests/test_validate_deployments.py)
+also checks each deployment against the committed worker routes. The Blood
+CLI owns form validation and registration. Static checks cannot prove the
+installed binary, active systemd drop-ins or live deployment IDs match.
+
+## Python delivery contracts
+
+These checks apply to entries in `deployments` when present.
 
 - YAML anchors are resolved. Deployment-level `pull: []` replaces the global
   pull steps. A custom work-pool mapping does not inherit the environment of
@@ -38,13 +49,9 @@ full `MPS_PIN` that it registers. See the
   module-level imports, so imports inside functions and `TYPE_CHECKING` blocks
   are allowed. Other third-party packages are not checked.
 
-This catches the 2026-11-07 mcp-fleet-health crash, where a shared helper
-module gained an mps import and the light deployment failed while loading.
-It also catches the September 11 reconciliation regression: converting a wheel's
-`flows.watch_tangled_pulls.watch_tangled_pulls` into
-`flows/watch_tangled_pulls.py:watch_tangled_pulls` while keeping `pull: []`.
-The inventory renderer accepts both forms; documentation formatting must never
-choose the runtime's loading mode.
+The [fixture tests](../tests/test_validate_deployments.py) cover transitive
+imports and wheel-only loading. Changing a dotted entrypoint to a file path
+while retaining `pull: []` can leave a worker without the file it needs.
 
 ## what remains unverified
 
@@ -59,16 +66,12 @@ credentials, import side effects and flow behavior require other checks. The
 current checkout's wheel manifest does not prove an older wheel contains a
 module. No Prefect schema compatibility or flow signature validation is claimed.
 
-The next layers should inspect the exact deployed artifact, then load the flow
-inside the intended worker environment using Prefect's loader with placeholder
-fallback disabled. Keep the source checkout off the import path; never invoke a
-flow body merely to test its entrypoint. These layers are not implemented yet.
-
 ## registration and runtime verification
 
-Spindle runs the source checks in a NixOS microVM. It does not register
-production deployments. HeavyPad waits for green CI for the exact main revision,
-validates the target and release pin, and registers the home manifest.
+Spindle checks the exact main revision in Kubernetes. The trusted HeavyPad
+timer validates the release pin and runs the [registration bridge](../scripts/register_blood.py).
+Use [the home runbook](../deploy/heavypad-prefect/README.md#registering-main-revisions)
+to verify the receipt and the next scheduled execution.
 
 Standalone automation writes remain a separate operation. This validator does
 not check notification routing, automation diffs or live pause state. Preserve

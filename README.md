@@ -1,44 +1,27 @@
 # my-prefect-server
 
-Personal workflows for activity briefings, agent jobs, analytics, and published
-snapshots. Python flows use [Prefect](https://github.com/PrefectHQ/prefect), backed
-by a self-hosted [Zig control plane](https://tangled.org/zzstoatzz.io/prefect-server).
+The flows behind [hub.waow.tech](https://hub.waow.tech), fleet monitoring and
+home automation. HeavyPad runs a [Zig Prefect server](https://tangled.org/zzstoatzz.io/prefect-server)
+and [Blood process workers](https://knotless.dev/zzstoatzz.io/prefect-blood).
+This repo owns the flows, deployment policy and host configuration.
 
-**live:** [hub.waow.tech](https://hub.waow.tech)
+## check a deployment change
 
-## install
-
-Requires Python 3.13+, [uv](https://docs.astral.sh/uv/), and
-[just](https://just.systems/). Configure [operator access](docs/operations.md)
-before using server commands.
-
-```sh
-uv sync --locked
-just hooks
-```
-
-## use
+With [uv](https://docs.astral.sh/uv/) and [just](https://just.systems/) installed,
+run this from the repo root. It checks the manifest locally without credentials
+or a running server.
 
 ```sh
-just prefect flow-run ls
-just prefect deployment run 'diagnostics/diagnostics' --watch
+just validate-deployments
 ```
 
-## develop
+## find a flow
 
-```sh
-just check  # run repository checks
-```
+- [Home manifest](prefect.heavypad.yaml) sets schedules, triggers and concurrency.
+- [Blood definitions](deploy/prefect-blood/pilot/definitions.blood) map deployment names
+  to functions. Some call [Python adapters](deploy/prefect-blood/adapters/).
+- [Build and test](deploy/prefect-blood/README.md) explains how to inspect a flow's
+  parameter schema without starting a run.
 
-See [testing](docs/testing.md) for focused commands and [AGENTS.md](AGENTS.md)
-for repository conventions.
-
-## docs
-
-Start with [operations](docs/operations.md) for production access and deployment.
-[docs/](docs/) contains design notes, migration records, and audits.
-Service-specific installation and recovery instructions live with [deploy/](deploy/).
-
-## license
-
-[MIT](LICENSE)
+See [testing](docs/testing.md) before contributing and [operations](docs/operations.md)
+before touching a live deployment. [MIT license](LICENSE).

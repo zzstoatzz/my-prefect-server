@@ -88,15 +88,15 @@ Preserve the old local image if it was an emergency build absent from the regist
 
 ## workers and flow interpreters
 
-The default `prefect-heavypad-worker.service` and the background, build,
-interactive and gardener instances of `prefect-heavypad-worker@.service` run
-process jobs. Their [base units](worker@.service) and `worker-*.conf` overrides
-own slot and resource limits; the corresponding pools must agree. The default
-worker has its own [unit](worker.service). Read the deployment's pool before
-choosing a worker to inspect.
+The [Blood service](../prefect-blood/ops/prefect-blood.service) serves
+`blood-home`. The [default](../prefect-blood/ops/process-worker.conf)
+and [specialized](../prefect-blood/ops/special-worker.conf) systemd drop-ins
+replace the launch commands in the base units with the same Blood executable.
+Inspect the merged unit and [pool policy](../prefect-blood/PROCESS.md)
+before changing limits or restarting a worker.
 
 ```sh
-ssh stoat@heavypad 'systemctl --user list-units "prefect-heavypad-worker*" --all --no-pager'
+ssh stoat@heavypad 'systemctl --user list-units "prefect-blood.service" "prefect-heavypad-worker*" --all --no-pager'
 ssh stoat@heavypad 'journalctl --user -u prefect-heavypad-worker@background -n 100 --no-pager'
 just prefect work-pool ls
 ```
@@ -226,7 +226,7 @@ registration runs on the trusted HeavyPad host, using its existing
 fetches GitHub main into a dedicated clean clone, requires `check.yml` and
 `integration.yml` to pass in the matching Tangled push pipeline, verifies the existing HeavyPad process
 pool, then validates and registers `prefect.heavypad.yaml` with the exact
-`MPS_PIN=@<SHA>`. The Python CLI sees only `deployments`. The same gate then passes
+`MPS_PIN=@<SHA>`. The gate skips the Python deploy CLI when `deployments` is empty. It passes
 `blood_deployments` to the [Blood worker CLI](../prefect-blood/README.md).
 Install the matching pinned worker first when its code or unit changes.
 A failed native plan or registration leaves the receipt unchanged.

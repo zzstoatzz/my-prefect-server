@@ -2,8 +2,7 @@
 
 [albedo](https://tangled.org/okami.mom/albedo) runs model-driven jobs on heavypad inside a bwrap sandbox. albedo's agents get an unrestricted Python kernel and shell, so the sandbox is what makes a job safe: the agent sees `/nix`, `/usr` and `/etc` read-only plus `~/albedo-sandbox/{home,work}`, and none of the real home (no sops keys, no `~/.config/prod-worker/env`, no other checkouts). Network is shared because the model is remote; staying off other hosts is an instruction in the prompt, not an enforced rule.
 
-`flows/albedo_drift_audit.py` is an on-demand drift-audit flow. It has no
-registered production deployment or weekly schedule as of the November 15 audit. It compares heavypad's user units with `deploy/` and `docs/`, archives the report under `~/prefect-analytics/albedo-drift-audit/`, and hands it to phi's `drift-audit` slot.
+The [phone service](../albedo-phone/) uses this sandbox.
 
 ## one-time setup
 

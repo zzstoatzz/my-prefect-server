@@ -6,9 +6,11 @@ description: Read or debug cost snapshots, provider coverage and resource owners
 # infrastructure costs
 
 Read [cost coverage and attribution](../../../../docs/costs.md) before comparing
-snapshots or changing a connector. `flows/costs.py` owns collection and
-publication; `packages/mps/src/mps/costs/` owns connectors and attribution.
-The current schedule and runtime credentials are in `prefect.heavypad.yaml`.
+snapshots or changing a connector. For HeavyPad, start with
+[collection](../../../../deploy/prefect-blood/pilot/cost_flow.blood) and
+[attribution](../../../../deploy/prefect-blood/pilot/costs.blood).
+`prefect.heavypad.yaml` owns the schedule. The Python costs flow and
+connectors support Cloud recovery.
 
 Prefer the connected PDSX tools to read `io.zzstoatzz.cost.snapshot` records.
 Resolve the account's current PDS if using raw HTTP. Snapshots contain

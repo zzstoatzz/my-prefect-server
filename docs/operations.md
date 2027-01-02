@@ -1,9 +1,6 @@
 # operations
 
-Production runs on HeavyPad. The old Prefect Hetzner server (142141293), its
-150 GB volume and two primary IPs were deleted on October 27, 2026, after
-migration; see the [retirement receipt](audits/2026-10-27-prefect-retirement.md).
-The removed setup commands and deployment definitions belonged to that node.
+HeavyPad runs the Zig Prefect server and Blood process workers.
 
 ## access
 
@@ -23,8 +20,7 @@ SOPS store using the operator's existing age identity. Kubernetes access uses
 SSH and kubectl inside the home k3d node; it does not use a root `kubeconfig.yaml`.
 Do not print credentials to diagnose access. `just` also loads the gitignored
 `.env` for tools with their own operator environment, including the MCP plugin.
-Runtime credentials are Prefect Secret blocks, resolved at run startup by
-`mps.secrets_plugin` or loaded explicitly through `mps.blocks`.
+The [Blood application](../deploy/prefect-blood/) uses the worker environment and Prefect Secret blocks. Keep secrets out of deployment parameters and logs.
 
 For SDK operations that need the same authenticated target, write a script and
 run `just prefect --script /path/to/script.py`. Prefer the connected read-only
@@ -45,9 +41,12 @@ worker operations, server rollout and backup/recovery. A successful registration
 is not proof of successful execution: verify the intended worker, real run and
 output before calling a change shipped.
 
-Git-backed deployments pull their declared revision. Wheel/image-backed jobs
-keep their own immutable artifacts. A source push does not update an older
-wheel. [Deployment validation](deployments-validation.md) explains these contracts.
+The [registration bridge](../scripts/register_blood.py) checks the installed
+release against the source, then runs the Blood CLI to plan and register
+the manifest. A push does not replace worker binaries. For a runtime change,
+follow [release and rollback](../deploy/prefect-blood/OPERATIONS.md#release-and-rollback).
+Python still supports adapters, tooling and the separate [Cloud recovery
+manifest](../prefect.cloud-recovery.yaml).
 
 Prefect coordinates ingestion and downstream workflows. Dagster owns dbt asset
 execution and metadata; see [analytics](analytics.md) and the

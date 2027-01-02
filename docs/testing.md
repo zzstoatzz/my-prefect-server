@@ -1,6 +1,10 @@
 # testing
 
-Run these from the repository root after installing the project with uv.
+Run `just hooks` once per clone. For the Python suite use uv and Python 3.13+
+from the repository root. Start with `just validate-deployments` for a local
+manifest check. For flow changes, also run the [Blood build and fixture
+checks](../deploy/prefect-blood/README.md#check-a-build) on Linux. The Python
+suite does not compile the worker.
 
 | Command | What it runs |
 | --- | --- |
@@ -10,13 +14,13 @@ Run these from the repository root after installing the project with uv.
 | `just check` | Deployment contracts, lint, types, both Python groups, and hub and watchdog checks |
 
 Pass pytest arguments through any of the three test recipes. For example,
-`just test-unit -n 0 tests/test_phi_trigger.py` runs a focused file without
+`just test-unit -n 0 tests/test_validate_deployments.py` runs a focused file without
 starting parallel test workers. Use `--durations=20` to find expensive tests.
 
 ## what belongs in each group
 
 Unit tests cover decisions, payloads, parsing, state transitions, and error
-handling. Call a Prefect flow's `.fn` when checking its own decisions and
+handling. For Python recovery flows, call the flow’s `.fn` when checking its own decisions and
 stub external calls at the boundary. Fast component checks can use small
 in-process fixtures such as a temporary DuckDB database.
 

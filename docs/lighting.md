@@ -74,7 +74,7 @@ just prefect deployment run lighting/home \
 
 ## Code
 
-- `flows/lighting.py`: the flow, lock and retries.
+- [Blood lighting](../deploy/prefect-blood/pilot/hue.blood): the flow, lock and retries.
 - `packages/mps/src/mps/home_lighting.py`: `LightChange`, `plan_changes`, and
   the readback contract.
 - `packages/mps/src/mps/lighting.py`: smart-home MCP execution shared with

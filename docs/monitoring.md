@@ -81,9 +81,8 @@ State is the Prefect Variable `archive-key-watch`.
 `spindle-ci-watch` runs on heavypad every five minutes, folds spindle's journal
 into what is running and waiting, and emits `spindle.ci.stuck` for:
 
-- a run whose log has been silent for twice the longest silence in that
-  workflow's last ten passing runs, never under 10 or over 20 minutes (15 when
-  fewer than three have passed)
+- a running job whose log has been silent for 15 minutes, as checked by
+  the [Kubernetes Spindle monitor](../deploy/prefect-blood/pilot/spindle.blood)
 - a run that has held its job for 45 minutes
 - pipelines waiting with nothing finished for 20 minutes
 

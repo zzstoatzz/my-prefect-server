@@ -15,16 +15,16 @@ to the current task. The compiled worker also supplies the CLI.
   source pin and translates YAML to JSON. It imports no flow or Prefect SDK.
   Native registration currently requires preprovisioned IDs in the service unit.
   New field kinds need explicit schema and binding rules in the standalone prefect package and pilot/definitions.blood.
-  The separate Cloud recovery rehearsal retains a standalone Python probe.
+  The separate [Cloud recovery manifest](../../prefect.cloud-recovery.yaml) uses Python.
 
 The worker uses a local deployment-ID allowlist.
-The worker never passes a server-provided command to a shell. Diagnostics and backup freshness need no Python runtime. [Fleet health](FLEET.md) and the three stream monitors run entirely in Blood. Python deployments use an operator-approved process route.
+The worker never passes a server-provided command to a shell. Diagnostics and backup freshness need no Python runtime. [Fleet health](FLEET.md) and the three stream monitors run entirely in Blood. Adapters run as children of the native flow.
 
 ## Execution
 
 One control connection negotiates worker.hello.v1, heartbeats and pool
 snapshots over WebSocket. Disconnects use HTTP heartbeats and a pool read
-until reconnection. Slots query the default queue via HTTP with ten seconds
+until reconnection. Slots query their configured queues via HTTP with ten seconds
 of lookahead. Slots wait on the first positive capacity snapshot before polling.
 The worker checks for a missing deployment before Pending. This avoids
 repeatedly picking up orphaned retries, as in [Prefect issue 16213](https://github.com/PrefectHQ/prefect/issues/16213).
@@ -34,7 +34,7 @@ must reach the child. The final run read checks the claim, routing and latest
 job overrides before spawning. Changes after that read can still race spawn.
 The worker sends launch logs asynchronously and records the PID on the run.
 
-The service uses one slot. BLOOD_SLOTS accepts 1–8, subject to pool capacity.
+The blood-home service uses one slot. BLOOD_SLOTS accepts 1–8, subject to pool capacity.
 A local lock serializes claims. Native children default to a 300-second process
 deadline. The local unit can set BLOOD_NATIVE_TIMEOUT_SECONDS by flow name.
 For example, watch-tangled-pulls has a 300-second flow timeout and a
@@ -64,11 +64,7 @@ reporting completion. Producers wait for space at 256 queued records.
 If delivery exhausts retries, the sender closes the channel to release
 waiting producers and fails the run. The in-memory queue cannot survive a hard kill.
 
-Python reference points are workers/base.py, flow_engine.py, task_engine.py,
-utilities/engine and events/clients.py. The optional BLOOD_EXTERNAL deployment
-uses a trusted absolute BLOOD_EXECUTOR with one UUID argument. That executor
-owns flow state and environment setup. checks/python_canary.py demonstrates
-this contract on the unscheduled canary. That legacy route is disabled in the installed unit.
+The [client and worker repository](https://knotless.dev/zzstoatzz.io/prefect-blood) owns the worker parity and Hegel recovery suites.
 
 ## Native monitoring
 
@@ -101,7 +97,7 @@ identifies the binary. Seven samples cover the worker PID alone. Three
 fresh inspect probes measure native client CPU microseconds and peak
 cgroup bytes with no API writes. Compare equivalent loads, check PID
 continuity and report thread churn separately. The 512 MiB service limit
-allows room for the Python supervisor and engine and is not reserved RAM.
+is a ceiling shared by the worker and its children.
 
 ## Release and rollback
 
@@ -120,33 +116,9 @@ allows room for the Python supervisor and engine and is not reserved RAM.
 * For a binary rollback, drain the service, verify that no receipt remains,
   and restore the prior release with its matching unit, routes and any matching dependencies.
   Verify that it supports every assigned deployment first.
-* To return deployments to the Python pool, follow the [fleet](FLEET.md)
-  and [MCP](#native-monitoring) instructions separately. The old
-  diagnostics and backup definitions and Python manifest blocks are
-  in 316c192. Remove only the corresponding native policies when restoring
-  those definitions. Keep the native registration bridge and worker while
-  any deployment still uses them. Check the same IDs, schedules and queue
-  assignments after registration. Never replay effects blindly.
-
-## Remaining coverage
-
-The December inventory comprised 45 managed deployments, external evergreen-timeline
-and a manual Blood canary. These are the main capabilities to add by workload.
-
-* phone-presence and home need serialized effects, concurrency and event triggers.
-* Stream-admission needs secrets, remote execution, idempotency and trigger payloads.
-* archive-key-watch, relay-health, watch-stream, spindle-ci-watch,
-  status-page-bluesky and energy-report need durable checkpoints, HTTP retries,
-  variables and event publication.
-* mcp-atlas, strata-hourly, ingest, classify-emails and mcp-fleet-health
-  motivate concurrent submission, fan-out, joins and partial failure handling.
-* analytics-maintenance, transform, costs, bufo-traffic, docket and the email
-  jobs need data access, leases, snapshots and external clients. Dagster retains dbt.
-* atproto-docs, pub-search-atlas, pub-search-snapshot and bisk-snapshot
-  need pinned builds or artifact delivery. Retain paused schedules.
-* Keep the independent diagnostics canary separate from the manual home flow. Coordinate timeline changes with Evergreen.
-
-The worker parity and Hegel recovery suites live in the standalone prefect-blood repository. Test HeavyPad behavior with the [isolated sweep](FLEET.md).
+* Restore a worker and the matching deployment policies together. A Python
+  launcher cannot run a Blood entrypoint. Preserve deployment IDs, schedules,
+  queues and checkpoints. Verify effects on the next scheduled run.
 
 ## Measurement
 

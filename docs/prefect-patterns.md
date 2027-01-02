@@ -1,80 +1,34 @@
-# prefect patterns
+# flow states and retries
 
-Conventions in `AGENTS.md` state the rule; this explains the mechanism, with
-citations into `~/github.com/prefecthq/prefect` so the next person can check
-rather than trust.
+## partial results
 
-## named states of a COMPLETED type
+A run can finish with type `COMPLETED` and name `Degraded`. Use this when
+the flow saved useful results but an optional source failed. Report the missing
+source in the message. A required write that failed must still fail the run.
+See [ingest](../deploy/prefect-blood/pilot/ingest.blood) and the
+[diagnostics finish state](../deploy/prefect-blood/pilot/flows.blood).
 
-A state's `name` is independent of its `type`. `Cached` and `RolledBack` are
-stock COMPLETED-type states carrying their own names
-(`docs/v3/concepts/states.mdx`), so a custom name is a sanctioned mechanism and
-not a hack.
-
-Returning a manually-constructed `State` from a task or flow makes the run
-enter that state **verbatim**, name included — see `return_value_to_state` in
-`src/prefect/states.py`, which uses the returned state as-is when it has no
-run ids on it (i.e. when the user built it).
-
-Use it when a run genuinely did its job but with something missing:
-
-```python
-if degraded:
-    return Completed(
-        name="Degraded",
-        message=f"persisted what we could; unavailable: {', '.join(degraded)}",
-    )
-```
-
-This beats the two obvious alternatives. A boolean return leaves the run
-looking identical to a clean one. Swallowing the error silently loses the fact
-that a source was down.
-
-**It also controls alerting.** The state-change event is named
-`prefect.flow-run.{state.name}` (`src/prefect/server/models/events.py`), and
-our `flow-run failure -> discord` automation expects exactly
-`prefect.flow-run.{Failed,TimedOut,Crashed}`. So a `Degraded` run stays visible
-and filterable in the UI without paging anyone. To opt a custom state *into*
-alerting, add its name to that automation's `expect` list.
-
-**The same naming cuts the other way for chained deployments.** A downstream
-trigger that expects only `prefect.flow-run.Completed` never fires after a
-`Degraded` upstream run. `classify-emails` (and so `transform`)
-sat idle for three days in September 2026 while `ingest` was Degraded on a
-dead email source. Every trigger chained off a flow that can return a custom
-Completed name must list that name too:
+Prefect names the event after the state **name**. A trigger that accepts
+only `prefect.flow-run.Completed` will skip a degraded upstream. This once
+left classification idle for three days. The [classification trigger](../prefect.heavypad.yaml)
+accepts both outcomes because it can use partial input.
 
 ```yaml
 expect:
-  - "prefect.flow-run.Completed"
-  - "prefect.flow-run.Degraded"
+  - prefect.flow-run.Completed
+  - prefect.flow-run.Degraded
 ```
 
-## retries on anything that touches the network
+Review [notification rules](../deploy/automations.yaml) separately. A flow
+can successfully report an outage while the monitored service is down.
 
-House policy:
+## retries
 
-```python
-NETWORK_RETRIES = {
-    "retries": 3,
-    "retry_delay_seconds": [2, 5, 10],
-    "retry_jitter_factor": 1,
-}
-```
+Let transient errors reach the task retry policy. Use delays of 2, 5 and 10
+seconds with jitter for network failures. Decide at the join whether an
+exhausted source is optional. Returning an empty result inside the task
+would suppress retries and hide the outage.
 
-The trap: **do not `try/except` a transient error inside the task.** Prefect
-retries on a raised exception, so catching it is what prevents the retry you
-wanted. Let it raise, and make the degrade-or-fail decision at the join point,
-where you know whether that source is load-bearing for the run.
-
-`flows/ingest.py` shows the shape — `_tolerate()` resolves a future with
-`result(raise_on_failure=False)`, which returns the exception object rather
-than raising it (`_get_state_result` in `src/prefect/states.py`), substitutes an
-empty default, and records the source so the flow can finish `Degraded`.
-
-## why this exists
-
-`ingest` had 16 tasks, 15 of them a bare `@task` with no retries, each joined
-with `.result()`. Any single blip discarded the whole run including the sources
-that had already succeeded — 7 failures in 337 runs over a month, from three
-different call sites. See `docs/incidents/2026-08-16-ingest-single-blip.md`.
+For effects, preserve the request identity across attempts and advance
+checkpoints only after delivery. The [stream monitors](../deploy/prefect-blood/FLEET.md)
+exercise failed delivery and recovery with local fixtures.
